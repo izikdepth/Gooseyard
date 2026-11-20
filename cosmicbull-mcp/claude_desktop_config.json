@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "gno-readonly": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/Nubia/dist/src/index.js"
+      ],
+      "env": {
+        "GNO_RPC_URL": "https://rpc.onyx.testnets.gno.land:443",
+        "GNO_CHAIN_ID": "onyx-1",
+        "GNO_ALLOWED_REALMS": "gno.land/r/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/invoices",
+        "GNO_ALLOWED_FUNCS": "InvoiceInfo,StatusOf,HasInvoice,OpenOf,RecordsOf,IssuedOf,BalanceOf,Address,Height,Render"
+      }
+    }
+  }
+}

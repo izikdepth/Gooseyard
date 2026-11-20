@@ -1,0 +1,37 @@
+package openai
+
+import (
+	"testing"
+)
+
+func TestQuavenceProviderUsesQuavenceEndpointAndGPT6Default(t *testing.T) {
+	provider, err := QuavenceProvider("qvnc_live_test", "")
+	if err != nil {
+		t.Fatalf("unexpected provider error: %v", err)
+	}
+	if provider.endpoint() != "https://quavence.com/v1/chat/completions" {
+		t.Fatalf("unexpected endpoint: %s", provider.endpoint())
+	}
+	if provider.Name() != "gpt-6" {
+		t.Fatalf("unexpected model: %s", provider.Name())
+	}
+}
+
+func TestOpenAIProviderSupportsCustomBaseURL(t *testing.T) {
+	provider, err := OpenAIProvider("sk-test", "gpt-6", "https://quavence.com/v1")
+	if err != nil {
+		t.Fatalf("unexpected provider error: %v", err)
+	}
+	if provider.endpoint() != "https://quavence.com/v1/chat/completions" {
+		t.Fatalf("unexpected endpoint: %s", provider.endpoint())
+	}
+}
+
+func TestProvidersFailWithoutRequestCredentials(t *testing.T) {
+	if _, err := QuavenceProvider("", "gpt-6"); err == nil {
+		t.Fatal("Quavence provider must fail without an API key")
+	}
+	if _, err := OpenAIProvider("", "gpt-6", "https://api.openai.com/v1"); err == nil {
+		t.Fatal("OpenAI provider must fail without an API key")
+	}
+}

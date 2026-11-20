@@ -1,0 +1,10 @@
+{
+  "name": "nubia",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:mcp": "tsc -p cosmicbull-mcp/tsconfig.json",
+    "test:mcp": "npm run build:mcp --prefix cosmicbull-mcp && node --test test/read-only-guard.test.mjs",
+    "test": "npm run test:mcp"
+  }
+}

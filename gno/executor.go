@@ -1,0 +1,125 @@
+package gno
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+type Result struct {
+	Status  string `json:"status"`
+	Command string `json:"command,omitempty"`
+	Output  string `json:"output,omitempty"`
+	Error   string `json:"error,omitempty"`
+	URL     string `json:"url,omitempty"`
+}
+
+func validateName(name string) error {
+	if !safeName.MatchString(strings.TrimSpace(name)) {
+		return errors.New("name must contain only letters, numbers, underscores, or hyphens")
+	}
+	return nil
+}
+
+func writeSource(name, source string) (string, error) {
+	if err := validateName(name); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(source) == "" {
+		return "", errors.New("source is required")
+	}
+	base := os.Getenv("GNO_WORKDIR")
+	if base == "" {
+		base = filepath.Join(os.TempDir(), "nubia-gno")
+	}
+	pkgDir := filepath.Join(base, name)
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "gno.mod"), []byte("module gno.land/r/nubia/"+name+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "realm.gno"), []byte(source), 0o600); err != nil {
+		return "", err
+	}
+	return pkgDir, nil
+}
+
+func runCommand(ctx context.Context, timeout time.Duration, name string, args ...string) Result {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	output, err := cmd.CombinedOutput()
+	command := strings.Join(append([]string{name}, args...), " ")
+	text := strings.TrimSpace(string(output))
+	if ctx.Err() != nil {
+		return Result{Status: "failed", Command: command, Output: text, Error: "command timed out"}
+	}
+	if err != nil {
+		return Result{Status: "failed", Command: command, Output: text, Error: err.Error()}
+	}
+	return Result{Status: "passed", Command: command, Output: text}
+}
+
+func Build(ctx context.Context, name, source string) Result {
+	pkgDir, err := writeSource(name, source)
+	if err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
+	if gnoBinary == "" {
+		gnoBinary, err = exec.LookPath("gno")
+		if err != nil {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+	}
+	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
+}
+
+func Test(ctx context.Context, name, source string) Result {
+	pkgDir, err := writeSource(name, source)
+	if err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
+	if gnoBinary == "" {
+		gnoBinary, err = exec.LookPath("gno")
+		if err != nil {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+	}
+	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
+}
+
+func Preview(ctx context.Context, name, source string) Result {
+	pkgDir, err := writeSource(name, source)
+	if err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	gnodev := strings.TrimSpace(os.Getenv("GNODEV_BINARY"))
+	if gnodev == "" {
+		gnodev, err = exec.LookPath("gnodev")
+		if err != nil {
+			return Result{Status: "unavailable", Error: "gnodev executable is not installed or GNODEV_BINARY is not configured"}
+		}
+	}
+	url := strings.TrimSpace(os.Getenv("GNODEV_URL"))
+	if url == "" {
+		url = "http://127.0.0.1:8888"
+	}
+	cmd := exec.CommandContext(ctx, gnodev, pkgDir)
+	cmd.Dir = pkgDir
+	if err := cmd.Start(); err != nil {
+		return Result{Status: "failed", Error: fmt.Sprintf("start gnodev: %v", err)}
+	}
+	_ = cmd.Process.Release()
+	return Result{Status: "started", Command: strings.Join(cmd.Args, " "), URL: url, Output: "preview process started"}
+}

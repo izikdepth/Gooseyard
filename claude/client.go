@@ -1,0 +1,151 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"Nubia/llm"
+	mcpclient "Nubia/mcp"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+	"github.com/anthropics/anthropic-sdk-go/v2/shared/constant"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const DefaultModel = "claude-sonnet-4-20250514"
+
+type Provider struct {
+	APIKey string
+	Model  string
+}
+
+func (p Provider) Name() string {
+	if strings.TrimSpace(p.Model) == "" {
+		return DefaultModel
+	}
+	return p.Model
+}
+
+func (p Provider) Client() anthropic.Client {
+	return anthropic.NewClient(option.WithAPIKey(p.APIKey))
+}
+
+func (p Provider) ConvertTools(tools []llm.Tool) any {
+	return convertTools(tools)
+}
+
+func (p Provider) ExecuteTool(ctx context.Context, client *mcpclient.Client, call llm.ToolCall) (string, error) {
+	var args any = map[string]any{}
+	if len(call.Input) > 0 {
+		args = call.Input
+	}
+	return client.CallTool(ctx, call.Name, args)
+}
+
+func ToolsFromMCP(tools []*sdkmcp.Tool) []anthropic.ToolUnionParam {
+	converted := make([]llm.Tool, 0, len(tools))
+	for _, tool := range tools {
+		converted = append(converted, llm.Tool{
+			Name:        tool.Name,
+			Description: tool.Description,
+			InputSchema: tool.InputSchema,
+		})
+	}
+	return convertTools(converted)
+}
+
+func convertTools(tools []llm.Tool) []anthropic.ToolUnionParam {
+	converted := make([]anthropic.ToolUnionParam, 0, len(tools))
+	for _, tool := range tools {
+		converted = append(converted, anthropic.ToolUnionParam{OfTool: &anthropic.ToolParam{
+			Name:        tool.Name,
+			Description: param.NewOpt(tool.Description),
+			InputSchema: ConvertToolInputSchema(tool.InputSchema),
+		}})
+	}
+	return converted
+}
+
+func ConvertToolInputSchema(schema any) anthropic.ToolInputSchemaParam {
+	result := anthropic.ToolInputSchemaParam{Type: "object"}
+
+	if schema == nil {
+		return result
+	}
+
+	raw, err := json.Marshal(schema)
+	if err != nil || len(raw) == 0 || string(raw) == "null" {
+		return result
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		result.ExtraFields = map[string]any{"raw": schema}
+		return result
+	}
+
+	if v, ok := obj["properties"]; ok {
+		result.Properties = v
+	}
+	if v, ok := obj["required"]; ok {
+		switch list := v.(type) {
+		case []any:
+			result.Required = make([]string, 0, len(list))
+			for _, item := range list {
+				if s, ok := item.(string); ok {
+					result.Required = append(result.Required, s)
+				}
+			}
+		case []string:
+			result.Required = append([]string(nil), list...)
+		}
+	}
+	if t, ok := obj["type"].(string); ok && t != "" {
+		result.Type = constant.Object(t)
+	}
+
+	result.ExtraFields = map[string]any{}
+	for key, value := range obj {
+		switch key {
+		case "properties", "required", "type":
+			continue
+		default:
+			result.ExtraFields[key] = value
+		}
+	}
+	if len(result.ExtraFields) == 0 {
+		result.ExtraFields = nil
+	}
+
+	return result
+}
+
+func ExecuteMCPToolCall(ctx context.Context, client *mcpclient.Client, block anthropic.ContentBlockUnion) (string, error) {
+	var args any = map[string]any{}
+	if len(block.Input) > 0 && string(block.Input) != "null" {
+		if err := json.Unmarshal(block.Input, &args); err != nil {
+			return "", fmt.Errorf("decode %s input: %w", block.Name, err)
+		}
+	}
+	return client.CallTool(ctx, block.Name, args)
+}
+
+func PrintTextBlocks(blocks []anthropic.ContentBlockUnion) {
+	for _, block := range blocks {
+		if block.Type == "text" {
+			fmt.Println(block.Text)
+		}
+	}
+}
+
+func SummarizeToolResult(result *sdkmcp.CallToolResult) string {
+	return mcpclient.FormatToolResult(result)
+}
+
+func ContentToText(content string) string {
+	return strings.TrimSpace(content)
+}
