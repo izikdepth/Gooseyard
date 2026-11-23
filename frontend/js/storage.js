@@ -227,7 +227,7 @@ export async function storageStatus() {
 
 // Migrate legacy and fake-v0 keys into the v1 namespace.
 async function migrateLegacyData() {
-  const legacyKeys = ['nubai.network', 'nubai.wallet', 'nubai.wallet.network', 'nubai.backendUrl', 'nubai.projects'];
+  const legacyKeys = ['nubai.network', 'nubai.wallet', 'nubai.wallet.network', 'nubai.backendUrl', 'nubai.projects', 'nubia.network', 'nubia.wallet', 'nubia.wallet.network', 'nubia.backendUrl', 'nubia.projects'];
   try {
     for (const oldKey of legacyKeys) {
       const oldValue = localStorage.getItem(oldKey);
