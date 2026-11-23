@@ -227,18 +227,18 @@ export async function storageStatus() {
 
 // Migrate legacy and fake-v0 keys into the v1 namespace.
 async function migrateLegacyData() {
-  const legacyKeys = ['nubai.network', 'nubai.wallet', 'nubai.wallet.network', 'nubai.backendUrl', 'nubai.projects', 'nubia.network', 'nubia.wallet', 'nubia.wallet.network', 'nubia.backendUrl', 'nubia.projects'];
+  const legacyKeys = ['nubia.network', 'nubia.wallet', 'nubia.wallet.network', 'nubia.backendUrl', 'nubia.projects'];
   try {
     for (const oldKey of legacyKeys) {
       const oldValue = localStorage.getItem(oldKey);
       if (oldValue === null) continue;
-      if (oldKey === 'nubai.network' || oldKey === 'nubai.wallet.network') {
+      if (oldKey === 'nubia.network' || oldKey === 'nubia.wallet.network') {
         await set('settings.network', oldValue);
-      } else if (oldKey === 'nubai.wallet') {
+      } else if (oldKey === 'nubia.wallet') {
         await set('wallet.wasConnectedAddress', oldValue);
-      } else if (oldKey === 'nubai.backendUrl') {
+      } else if (oldKey === 'nubia.backendUrl') {
         await set('settings.backendUrl', oldValue);
-      } else if (oldKey === 'nubai.projects') {
+      } else if (oldKey === 'nubia.projects') {
         try {
           const oldProjects = JSON.parse(oldValue);
           if (Array.isArray(oldProjects)) {
