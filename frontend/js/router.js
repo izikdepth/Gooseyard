@@ -13,7 +13,8 @@ export function onRouteChange(callback) {
 }
 
 export function routePattern(route) {
-  if (route === '/') return 'landing';
+  if (route === '/' || route === '/features' || route === '/how-it-works') return 'landing';
+  if (route === 'features' || route === 'how-it-works') return 'landing';
   if (route === '/app') return 'app';
   if (route === '/settings') return 'settings';
   if (route.startsWith('/app/project/')) return 'project';

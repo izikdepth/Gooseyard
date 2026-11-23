@@ -41,7 +41,18 @@ async function renderRoute() {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }
 
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  const anchor = route === 'features' || route === '/features'
+    ? 'features'
+    : route === 'how-it-works' || route === '/how-it-works'
+      ? 'how-it-works'
+      : null;
+  if (anchor) {
+    requestAnimationFrame(() => {
+      document.getElementById(anchor)?.scrollIntoView({ behavior: 'instant', block: 'start' });
+    });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
 }
 
 window.addEventListener('hashchange', renderRoute);
