@@ -34,14 +34,14 @@ export function renderLanding(app) {
       <section class="cta-section"><div class="cta-glow" aria-hidden="true"></div><div class="eyebrow"><span></span> Your next contract starts here</div><h2>Think it. Build it.<br />Ship it on Gno.</h2><a class="button button-primary" href="#/app">Open workspace <span aria-hidden="true">→</span></a></section>
     </main>
     <footer class="site-footer">
-      <p>
-        Brought to you by <span class="brand">&lt;IZIK/&gt;&deg;</span>
+      <p class="footer-credit">
+        Brought to you by <span class="footer-highlight">&lt;IZIK/&gt;&deg;</span>
         in collaboration with
-        <a href="https://cosmicbull.net" target="_blank" rel="noopener noreferrer">CosmicBull</a>
+        <a class="footer-highlight" href="https://cosmicbull.net" target="_blank" rel="noopener noreferrer">CosmicBull</a>
         and
-        <a href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
+        <a class="footer-highlight" href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
         &mdash; &copy; 2026
-       </p>
+      </p>
       <p class="legal">&copy; 2026 Nubia. All rights reserved.</p>
     </footer>
   `;
