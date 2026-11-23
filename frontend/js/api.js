@@ -2,16 +2,18 @@
 // Change this one value to point the frontend at another Nubia server.
 export const DEFAULT_BACKEND_URL = 'http://localhost:8080';
 
-export function getBackendUrl() {
-  return (localStorage.getItem('nubai.backendUrl') || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+import * as storage from './storage.js';
+
+export async function getBackendUrl() {
+  return (await storage.get('settings.backendUrl', DEFAULT_BACKEND_URL)).replace(/\/+$/, '');
 }
 
-export function setBackendUrl(url) {
-  localStorage.setItem('nubai.backendUrl', url.replace(/\/+$/, ''));
+export async function setBackendUrl(url) {
+  await storage.set('settings.backendUrl', url.replace(/\/+$/, ''));
 }
 
 async function request(path, options = {}) {
-  const baseUrl = getBackendUrl();
+  const baseUrl = await getBackendUrl();
   let response;
 
   try {
@@ -69,4 +71,14 @@ export function deployContract(payload) {
 
 export function chat(payload) {
   return request('/api/chat', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+import { getNetwork } from './config/networks.js';
+
+export async function getActiveBackendNetwork() {
+  return getNetwork(await storage.get('settings.network', 'testnet'));
+}
+
+export function normalizeDeployNetwork(networkKey) {
+  return getNetwork(networkKey).chainId;
 }

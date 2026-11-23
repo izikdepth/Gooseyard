@@ -1,0 +1,37 @@
+import * as storage from './storage.js';
+
+// Browser-local state for projects and settings. AI keys are never stored here.
+const PROJECTS_KEY = 'nubai.projects';
+
+export async function loadProjects() {
+  return storage.projects.list();
+}
+
+export async function saveProjects(projects) {
+  for (const project of projects) await storage.projects.save(project);
+}
+
+export async function loadSettings() {
+  return {
+    network: await storage.get('settings.network', 'testnet'),
+    wallet: await storage.get('wallet.wasConnectedAddress', '')
+  };
+}
+
+export async function saveSettings(settings) {
+  if (settings.network === 'testnet' || settings.network === 'mainnet') {
+    await storage.set('settings.network', settings.network);
+  }
+  await storage.set('wallet.wasConnectedAddress', settings.wallet || '');
+}
+
+export function createProject(name) {
+  const now = Date.now();
+  return {
+    id: String(now),
+    name: name.trim() || 'Untitled project',
+    source: '',
+    stage: 'create',
+    updatedAt: now
+  };
+}

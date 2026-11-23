@@ -1,0 +1,160 @@
+import { generateContract } from '../api.js';
+import * as storage from '../storage.js';
+
+function escapeText(value) {
+  const div = document.createElement('div');
+  div.textContent = value;
+  return div.innerHTML;
+}
+
+export async function renderCreate(container, project) {
+  container.innerHTML = `
+    <div class="create-layout">
+      <section class="create-left">
+        <div class="create-heading">
+          <div><div class="eyebrow"><span></span> Create</div><h2>Describe your contract</h2></div>
+          <button id="generate-contract" class="button button-primary" type="button">Generate <span aria-hidden="true">⌘↵</span></button>
+        </div>
+
+        <label class="prompt-label" for="contract-prompt">What should this contract do?</label>
+        <textarea id="contract-prompt" class="contract-prompt" rows="7" placeholder="A Gno realm that lets users deposit and withdraw GNOT, while tracking each depositor’s balance."></textarea>
+
+        <details class="model-details">
+          <summary>AI provider settings</summary>
+          <div class="model-grid">
+            <div class="field-stack"><label for="provider">Provider</label><select id="provider"><option value="claude">Claude</option><option value="openai">ChatGPT</option><option value="quavence">Quavence</option></select></div>
+            <div class="field-stack"><label for="model">Model <span>(optional)</span></label><input id="model" type="text" placeholder="Provider default" autocomplete="off" /></div>
+            <div class="field-stack"><label for="api-key">API key <span>(session only)</span></label><input id="api-key" type="password" placeholder="Enter key for this request" autocomplete="off" /></div>
+          </div>
+          <p class="session-note">Keys are sent only to the backend for this request and are never saved in browser storage.</p>
+        </details>
+
+        <div id="generate-status" class="inline-status" aria-live="polite"></div>
+      </section>
+
+      <section class="editor-section">
+        <div class="editor-tabs"><button class="editor-tab active" type="button">realm.gno</button><span id="editor-save-status" class="editor-save-status">Ready</span></div>
+        <label class="sr-only" for="contract-source">Generated Gno source</label>
+        <textarea id="contract-source" class="contract-editor" spellcheck="false" aria-label="Generated Gno source">${escapeText(project.source || '// Describe a contract, then choose Generate.')}</textarea>
+      </section>
+
+      <aside class="create-results" aria-label="Generation results">
+        <div class="results-heading"><span>Generation</span><span id="generation-status-pill" class="status-pill neutral">Ready</span></div>
+        <div id="generation-output" class="generation-output empty-state"><div class="empty-icon">{ }</div><h3>No source yet</h3><p>Describe the contract and generate a first draft.</p></div>
+      </aside>
+    </div>
+  `;
+
+  const promptInput = container.querySelector('#contract-prompt');
+  const sourceInput = container.querySelector('#contract-source');
+  const generateButton = container.querySelector('#generate-contract');
+  const status = container.querySelector('#generate-status');
+  const output = container.querySelector('#generation-output');
+  const statusPill = container.querySelector('#generation-status-pill');
+  const settings = { network: await storage.get('settings.network', 'testnet') };
+
+  if (project.prompt) promptInput.value = project.prompt;
+
+  sourceInput.addEventListener('input', () => {
+    project.source = sourceInput.value;
+    project.updatedAt = Date.now();
+    storage.projects.save(project).catch((error) => {
+      container.querySelector('#editor-save-status').textContent = error.message || 'Session only';
+    });
+    container.querySelector('#editor-save-status').textContent = 'Saved locally';
+  });
+
+  async function generate() {
+    const prompt = promptInput.value.trim();
+    const provider = container.querySelector('#provider').value;
+    const model = container.querySelector('#model').value.trim();
+    const apiKey = container.querySelector('#api-key').value;
+
+    if (!prompt) {
+      status.className = 'inline-status error';
+      status.textContent = 'Describe the contract before generating.';
+      promptInput.focus();
+      return;
+    }
+    if (!apiKey) {
+      status.className = 'inline-status error';
+      status.textContent = 'Enter an API key in AI provider settings for this request.';
+      container.querySelector('.model-details').open = true;
+      container.querySelector('#api-key').focus();
+      return;
+    }
+
+    project.prompt = prompt;
+
+    generateButton.disabled = true;
+    generateButton.textContent = 'Generating…';
+    status.className = 'inline-status running';
+    status.textContent = 'Generating contract source and test guidance…';
+    statusPill.className = 'status-pill running';
+    statusPill.textContent = 'Running';
+    output.className = 'generation-output loading-state';
+    output.innerHTML = '<div class="skeleton-line wide"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div><p>Waiting for the AI provider…</p>';
+
+    try {
+      const result = await generateContract({
+        network: settings.network || 'onyx',
+        name: project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'nubai-contract',
+        package_path: `gno.land/r/nubia/${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        prompt,
+        provider,
+        api_key: apiKey,
+        model
+      });
+
+      const source = typeof result.source === 'string' ? result.source : '';
+      project.source = source;
+      project.updatedAt = Date.now();
+
+      sourceInput.value = source || '// No source was returned.';
+      status.className = 'inline-status success';
+      status.textContent = 'Contract generated successfully.';
+      statusPill.className = 'status-pill passed';
+      statusPill.textContent = 'Generated';
+      output.className = 'generation-output';
+
+      const message = typeof result.message === 'string' ? result.message : 'Contract source generated.';
+      const testNotes = typeof result.tests === 'string' ? result.tests : 'No separate test notes were returned.';
+      output.replaceChildren();
+
+      const heading = document.createElement('h3');
+      heading.textContent = 'Draft ready';
+      const summary = document.createElement('p');
+      summary.textContent = message;
+      const meta = document.createElement('div');
+      meta.className = 'generation-meta';
+      meta.textContent = `${result.network || 'onyx'} · ${result.package_path || 'Package path generated'}`;
+      const testHeading = document.createElement('h4');
+      testHeading.textContent = 'Test notes';
+      const testText = document.createElement('p');
+      testText.textContent = testNotes;
+      output.append(heading, summary, meta, testHeading, testText);
+
+      container.querySelector('#api-key').value = '';
+    } catch (error) {
+      status.className = 'inline-status error';
+      status.textContent = error.message;
+      statusPill.className = 'status-pill failed';
+      statusPill.textContent = 'Failed';
+      output.className = 'generation-output error-state';
+
+      const heading = document.createElement('h3');
+      heading.textContent = 'Generation failed';
+      const detail = document.createElement('p');
+      detail.textContent = error.message;
+      output.replaceChildren(heading, detail);
+    } finally {
+      generateButton.disabled = false;
+      generateButton.innerHTML = 'Generate <span aria-hidden="true">⌘↵</span>';
+    }
+  }
+
+  generateButton.addEventListener('click', generate);
+  promptInput.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') generate();
+  });
+}

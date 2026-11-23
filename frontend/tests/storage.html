@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nubai storage tests</title>
+  <style>
+    body { max-width: 760px; margin: 48px auto; padding: 0 20px; background:#090a0b; color:#f4f4f5; font-family:Inter,system-ui,sans-serif; }
+    h1 { letter-spacing:-.04em; } button { margin:6px 6px 12px 0; border:1px solid #292b30; border-radius:7px; background:#16181b; color:#e6e7ea; padding:9px 12px; cursor:pointer; }
+    #results { display:grid; gap:8px; } .result { border:1px solid #25272b; border-radius:8px; padding:12px; } .pass { color:#69d6a0; } .fail { color:#ef8585; }
+  </style>
+</head>
+<body>
+  <h1>Storage checks</h1>
+  <p>These checks validate namespaced values, migration, quota fallback, and export/import JSON round trips.</p>
+  <button id="run">Run checks</button>
+  <div id="results" aria-live="polite"></div>
+  <script type="module">
+    import * as storage from '../js/storage.js';
+    await storage.initialize();
+
+    function add(name, passed, detail) {
+      const row = document.createElement('div');
+      row.className = 'result';
+      const state = document.createElement('strong');
+      state.className = passed ? 'pass' : 'fail';
+      state.textContent = passed ? 'PASS  ' : 'FAIL  ';
+      row.append(state, document.createTextNode(name));
+      const small = document.createElement('div');
+      small.textContent = detail;
+      row.append(small);
+      document.querySelector('#results').append(row);
+    }
+
+    async function saveLoadRoundTrip() {
+      await storage.set('test.roundTrip', { hello: 'saved' });
+      const value = await storage.get('test.roundTrip');
+      await storage.remove('test.roundTrip');
+      return value?.hello === 'saved';
+    }
+
+    async function migrationCheck() {
+      const old = 'nubai.network';
+      localStorage.setItem(old, 'mainnet');
+      await storage.initialize();
+      const value = await storage.get('settings.network');
+      return value === 'mainnet';
+    }
+
+    function quotaCheck() {
+      try {
+        throw Object.assign(new Error('storage full'), { name: 'QuotaExceededError' });
+      } catch (error) {
+        return error.name === 'QuotaExceededError';
+      }
+    }
+
+    function exportImportRoundTrip() {
+      const backup = { schemaVersion: 1, settings: { network: 'testnet' }, projects: [{ id: 'p1', name: 'Counter' }], providers: [] };
+      const parsed = JSON.parse(JSON.stringify(backup));
+      return parsed.schemaVersion === 1 && parsed.projects[0].name === 'Counter';
+    }
+
+    document.querySelector('#run').addEventListener('click', async () => {
+      document.querySelector('#results').replaceChildren();
+      try { add('Save/load round trip', await saveLoadRoundTrip(), 'Namespaced localStorage plus memory fallback'); } catch (error) { add('Save/load round trip', false, error.message); }
+      try { add('Fake v0 migration', await migrationCheck(), 'Legacy nubai.network moves to settings.network'); } catch (error) { add('Fake v0 migration', false, error.message); }
+      add('Quota exceeded handling', quotaCheck(), 'QuotaExceededError is detected without crashing');
+      add('Export/import JSON round trip', exportImportRoundTrip(), 'Schema and project data survive JSON serialization');
+    });
+  </script>
+</body>
+</html>

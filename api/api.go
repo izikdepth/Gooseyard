@@ -30,6 +30,9 @@ var supportedGnoNetworks = map[string]struct{}{
 	"onyx-1":      {},
 	"testnet":     {},
 	"gno-testnet": {},
+	"gnoland-1":   {},
+	"gno-mainnet": {},
+	"mainnet":     {},
 }
 
 // ContractDeployRequest is the JSON payload used to queue a contract deployment request.
@@ -414,6 +417,18 @@ func isSupportedNetwork(network string) bool {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodOptions {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.setCORSHeaders(w, r) {
+		return
+	}
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	setNoStoreHeaders(w)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
