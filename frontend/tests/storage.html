@@ -40,7 +40,7 @@
     }
 
     async function migrationCheck() {
-      const old = 'nubai.network';
+      const old = 'nubia.network';
       localStorage.setItem(old, 'mainnet');
       await storage.initialize();
       const value = await storage.get('settings.network');
@@ -64,7 +64,7 @@
     document.querySelector('#run').addEventListener('click', async () => {
       document.querySelector('#results').replaceChildren();
       try { add('Save/load round trip', await saveLoadRoundTrip(), 'Namespaced localStorage plus memory fallback'); } catch (error) { add('Save/load round trip', false, error.message); }
-      try { add('Fake v0 migration', await migrationCheck(), 'Legacy nubai.network moves to Nubia settings.network'); } catch (error) { add('Fake v0 migration', false, error.message); }
+      try { add('Fake v0 migration', await migrationCheck(), 'Legacy nubia.network moves to Nubia settings.network'); } catch (error) { add('Fake v0 migration', false, error.message); }
       add('Quota exceeded handling', quotaCheck(), 'QuotaExceededError is detected without crashing');
       add('Export/import JSON round trip', exportImportRoundTrip(), 'Schema and project data survive JSON serialization');
     });
