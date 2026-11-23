@@ -1,4 +1,4 @@
-// The only Gno networks supported by Nubai.
+// The only Gno networks supported by Nubia.
 // GnoScan links use each network's chain ID in account URLs and Onyx transaction URLs.
 export const NETWORKS = Object.freeze({
   testnet: Object.freeze({

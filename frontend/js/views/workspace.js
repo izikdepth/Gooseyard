@@ -25,7 +25,7 @@ export async function renderWorkspace(app, projectId) {
   app.innerHTML = `
     <div class="workspace-shell">
       <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
-        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">N</span><span>Nubai</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
+        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
         <div class="workspace-control"><button id="new-project" class="button button-secondary new-project-button" type="button"><span aria-hidden="true">＋</span> New project</button></div>
         <div class="sidebar-section-title"><span>Projects</span><span id="project-count">${projects.length}</span></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
@@ -44,7 +44,7 @@ export async function renderWorkspace(app, projectId) {
 
   const title = document.querySelector('#project-title');
   title.textContent = project.name;
-  document.title = `${project.name} — Nubai`;
+  document.title = `${project.name} — Nubia`;
 
   renderProjectList(projects, project.id);
 
@@ -106,6 +106,8 @@ export async function renderWorkspace(app, projectId) {
 
   setActiveStage(project.stage || 'create');
 
+  storage.set('activity.lastProjectId', project.id);
+
   function renameProject(target) {
     const name = window.prompt('Rename project', target.name);
     if (!name || !name.trim()) return;
@@ -118,7 +120,20 @@ export async function renderWorkspace(app, projectId) {
 
   function deleteProject(target) {
     if (!window.confirm(`Delete “${target.name}”?`)) return;
-    storage.projects.delete(target.id).catch(() => {});
+    let undone = false;
+    const toast = document.createElement('div');
+    toast.className = 'toast project-delete-toast';
+    toast.textContent = `Deleted “${target.name}”`;
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.textContent = 'Undo';
+    undo.addEventListener('click', () => { undone = true; toast.remove(); });
+    toast.appendChild(undo);
+    document.querySelector('#toast-region').appendChild(toast);
+    window.setTimeout(async () => {
+      toast.remove();
+      if (!undone) await storage.projects.delete(target.id);
+    }, 10000);
   }
 
   async function setActiveStage(stage) {
@@ -212,4 +227,9 @@ function openCommandPalette(projects = []) {
   input.addEventListener('input', () => renderResults(input.value));
   input.focus();
   palette.addEventListener('click', (event) => { if (event.target === palette) palette.remove(); });
+
+  storage.get('activity.commandHistory', []).then((history) => {
+    const next = [command.label, ...(Array.isArray(history) ? history : [])].filter((label, index, all) => all.indexOf(label) === index).slice(0, 10);
+    storage.set('activity.commandHistory', next);
+  });
 }

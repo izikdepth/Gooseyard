@@ -30,7 +30,12 @@ export function createProject(name) {
   return {
     id: String(now),
     name: name.trim() || 'Untitled project',
+    prompt: '',
     source: '',
+    testResults: null,
+    auditFindings: [],
+    deployHistory: [],
+    history: [],
     stage: 'create',
     updatedAt: now
   };

@@ -1,8 +1,8 @@
-// One client-side persistence layer for Nubai. No other file should access localStorage or IndexedDB.
+// One client-side persistence layer for Nubia. No other file should access localStorage or IndexedDB.
 
-const PREFIX = 'nubai:v1:';
+const PREFIX = 'nubia:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;
-const PROJECT_DB = 'nubai:v1:projects';
+const PROJECT_DB = 'nubia:v1:projects';
 const PROJECT_STORE = 'projects';
 const memory = new Map();
 const subscribers = new Set();
@@ -17,7 +17,7 @@ function memoryGet(key) {
 function emitStorageNotice(message) {
   if (blockedNoticeShown) return;
   blockedNoticeShown = true;
-  window.dispatchEvent(new CustomEvent('nubai:storage-warning', { detail: message }));
+  window.dispatchEvent(new CustomEvent('nubia:storage-warning', { detail: message }));
 }
 
 function friendlyStorageError(error) {
@@ -64,7 +64,7 @@ async function readProjectsFromDb() {
     });
   } catch (error) {
     reportStorageError(error);
-    return memoryGet('nubai:v1:projects:list') || [];
+    return memoryGet('nubia:v1:projects:list') || [];
   }
 }
 
@@ -81,7 +81,7 @@ async function projectsSave(project) {
       existingRequest.onsuccess = () => {
         const existing = existingRequest.result;
         if (existing && Number(existing.updatedAt || 0) > saved.updatedAt) {
-          reject({ name: 'NubaiConflict', existing, incoming: saved });
+          reject({ name: 'NubiaConflict', existing, incoming: saved });
           return;
         }
         store.put(saved);
@@ -91,13 +91,13 @@ async function projectsSave(project) {
       transaction.onabort = () => reject(transaction.error);
     });
   } catch (error) {
-    if (error?.name === 'NubaiConflict') throw error;
+    if (error?.name === 'NubiaConflict') throw error;
     reportStorageError(error);
   }
 
-  memory.set(`nubai:v1:project:${saved.id}`, saved);
-  const projects = await readProjectsFromDb().catch(() => memoryGet('nubai:v1:projects:list') || []);
-  memory.set('nubai:v1:projects:list', projects);
+  memory.set(`nubia:v1:project:${saved.id}`, saved);
+  const projects = await readProjectsFromDb().catch(() => memoryGet('nubia:v1:projects:list') || []);
+  memory.set('nubia:v1:projects:list', projects);
   broadcastChange('project-save', saved);
   return saved;
 }
@@ -114,7 +114,7 @@ async function projectsDelete(id) {
   } catch (error) {
     reportStorageError(error);
   }
-  memory.delete(`nubai:v1:project:${id}`);
+  memory.delete(`nubia:v1:project:${id}`);
   broadcastChange('project-delete', { id });
 }
 
@@ -125,19 +125,19 @@ export const projects = {
       const db = await openDatabase();
       return await new Promise((resolve, reject) => {
         const request = db.transaction(PROJECT_STORE, 'readonly').objectStore(PROJECT_STORE).get(id);
-        request.onsuccess = () => resolve(request.result || memoryGet(`nubai:v1:project:${id}`));
+        request.onsuccess = () => resolve(request.result || memoryGet(`nubia:v1:project:${id}`));
         request.onerror = () => reject(request.error);
       });
     } catch (error) {
       reportStorageError(error);
-      return memoryGet(`nubai:v1:project:${id}`);
+      return memoryGet(`nubia:v1:project:${id}`);
     }
   },
   save: projectsSave,
   delete: projectsDelete,
   versions: async (projectId) => {
     const project = await readProjectsFromDb().then((items) => items.find((item) => item.id === projectId));
-    return project?.history || memoryGet(`nubai:v1:project:${projectId}`)?.history || [];
+    return project?.history || memoryGet(`nubia:v1:project:${projectId}`)?.history || [];
   }
 };
 
@@ -277,7 +277,7 @@ export async function initialize() {
 let broadcastChannel = null;
 function getBroadcastChannel() {
   if (!('BroadcastChannel' in window)) return null;
-  if (!broadcastChannel) broadcastChannel = new BroadcastChannel('nubai:v1:changes');
+  if (!broadcastChannel) broadcastChannel = new BroadcastChannel('nubia:v1:changes');
   return broadcastChannel;
 }
 
@@ -302,3 +302,26 @@ export function subscribe(callback) {
 }
 
 export const storage = { get, set, remove, list, projects, initialize, storageStatus, subscribe };
+
+// Session storage helpers
+
+export async function sessionSet(key, value) {
+  const namespaced = key.startsWith(PREFIX) ? key : `${PREFIX}${key}`;
+  try { sessionStorage.setItem(namespaced, JSON.stringify(value)); } catch (error) { reportStorageError(error); }
+  memory.set(namespaced, value);
+}
+
+export async function sessionGet(key, fallback) {
+  const namespaced = key.startsWith(PREFIX) ? key : `${PREFIX}${key}`;
+  try {
+    const raw = sessionStorage.getItem(namespaced);
+    if (raw !== null) return JSON.parse(raw);
+  } catch (error) { reportStorageError(error); }
+  return memoryGet(namespaced) ?? fallback;
+}
+
+export async function sessionRemove(key) {
+  const namespaced = key.startsWith(PREFIX) ? key : `${PREFIX}${key}`;
+  memory.delete(namespaced);
+  try { sessionStorage.removeItem(namespaced); } catch (error) { reportStorageError(error); }
+}

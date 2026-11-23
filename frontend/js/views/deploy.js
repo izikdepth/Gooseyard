@@ -1,5 +1,6 @@
 import { deployContract, normalizeDeployNetwork } from '../api.js';
 import * as wallet from '../wallet.js';
+import * as storage from '../storage.js';
 import { getAddressExplorerUrl, getNetwork, getTransactionExplorerUrl } from '../config/networks.js';
 
 export function renderDeploy(container, project) {
@@ -86,7 +87,7 @@ export function renderDeploy(container, project) {
       const response = await wallet.connect();
       if (!response.ok) throw new Error(response.error);
       senderInput.value = response.address;
-      window.dispatchEvent(new CustomEvent('nubai:toast', { detail: 'Adena wallet connected' }));
+      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Adena wallet connected' }));
     } catch (error) {
       result.className = 'deploy-result error-state';
       result.innerHTML = '<h3>Wallet connection failed</h3>';
@@ -215,6 +216,23 @@ export function renderDeploy(container, project) {
       }
 
       result.append(heading, statusRow, networkRow, jobRow, packageRow, submitted, links);
+
+      const history = Array.isArray(project.deployHistory) ? project.deployHistory.slice() : [];
+      history.unshift({
+        network: wallet.getState().selectedNetwork,
+        packagePath,
+        txHash: response.tx_hash || response.txHash || response.hash || '',
+        address: response.address || sender,
+        time: Date.now()
+      });
+      project.deployHistory = history.slice(0, 50);
+      project.updatedAt = Date.now();
+      await storage.projects.save(project);
+
+      if (!await storage.get('backup.firstProjectPromptShown', false)) {
+        await storage.set('backup.firstProjectPromptShown', true);
+        window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Export a backup from Settings → Data and storage.' }));
+      }
     } catch (error) {
       showDeployError(error.message);
     } finally {

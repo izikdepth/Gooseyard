@@ -2,7 +2,7 @@
 export function renderLanding(app) {
   app.innerHTML = `
     <header class="site-header">
-      <a class="brand" href="#/" aria-label="Nubai home"><span class="brand-mark" aria-hidden="true">N</span><span>Nubai</span></a>
+      <a class="brand" href="#/" aria-label="Nubia home"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="#features">Features</a><a href="#how-it-works">How it works</a>
         <a class="button button-small button-secondary" href="#/app">Open workspace</a>
@@ -13,13 +13,13 @@ export function renderLanding(app) {
         <div class="hero-glow" aria-hidden="true"></div>
         <div class="eyebrow"><span></span> AI-native Gno development</div>
         <h1 id="hero-title">Build smart contracts<br /><span>without losing control.</span></h1>
-        <p class="hero-copy">Create, test, audit, and deploy Gno contracts from one focused workspace. Nubai keeps your code visible and every action explicit.</p>
+        <p class="hero-copy">Create, test, audit, and deploy Gno contracts from one focused workspace. Nubia keeps your code visible and every action explicit.</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#/app">Start building <span aria-hidden="true">→</span></a>
           <a class="button button-secondary" href="#how-it-works">See how it works</a>
         </div>
-        <div class="app-preview" aria-label="Nubai workspace preview">
-          <div class="preview-sidebar"><div class="preview-brand"><span class="brand-mark mini">N</span><strong>Nubai</strong></div><span class="preview-label">Projects</span><div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span><span class="project-status"></span></div><div class="preview-project"><span class="project-dot violet"></span><span>Gno Faucet</span></div><div class="preview-project"><span class="project-dot blue"></span><span>Ticket Realm</span></div></div>
+        <div class="app-preview" aria-label="Nubia workspace preview">
+          <div class="preview-sidebar"><div class="preview-brand"><span class="brand-mark mini">N</span><strong>Nubia</strong></div><span class="preview-label">Projects</span><div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span><span class="project-status"></span></div><div class="preview-project"><span class="project-dot violet"></span><span>Gno Faucet</span></div><div class="preview-project"><span class="project-dot blue"></span><span>Ticket Realm</span></div></div>
           <div class="preview-workspace"><div class="preview-topbar"><div class="preview-tabs"><span>Deploy</span><span>Test</span><span class="active">Audit</span><span>Create</span></div><div class="preview-user">IZ</div></div><div class="preview-content"><div class="code-panel"><div class="code-toolbar"><span>vault.gno</span><span class="saved-dot">Saved</span></div><pre aria-label="Gno code example"><code><b>package</b> vault
 
 <b>import</b> "std"
@@ -42,7 +42,7 @@ export function renderLanding(app) {
         <a href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
         &mdash; &copy; 2026
        </p>
-      <p class="legal">&copy; 2026 Nubai. All rights reserved.</p>
+      <p class="legal">&copy; 2026 Nubia. All rights reserved.</p>
     </footer>
   `;
 }

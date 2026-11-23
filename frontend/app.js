@@ -8,12 +8,16 @@ const app = document.querySelector('#app');
 
 await persistence.initialize();
 
-window.addEventListener('nubai:storage-warning', (event) => {
+window.addEventListener('nubia:storage-warning', (event) => {
   const toastRegion = document.querySelector('#toast-region');
   if (!toastRegion) return;
   const toast = document.createElement('div');
   toast.className = 'toast storage-warning';
   toast.textContent = event.detail;
+  const manageLink = document.createElement('a');
+  manageLink.href = '#/settings';
+  manageLink.textContent = ' Manage data';
+  toast.appendChild(manageLink);
   toastRegion.appendChild(toast);
   window.setTimeout(() => toast.remove(), 8000);
 });
@@ -23,7 +27,7 @@ async function renderRoute() {
   const pattern = routePattern(route);
 
   if (pattern === 'landing') {
-    document.title = 'Nubai — Build on Gno with AI';
+    document.title = 'Nubia — Build on Gno with AI';
     renderLanding(app);
   } else if (pattern === 'app') {
     renderWorkspace(app);
@@ -31,7 +35,7 @@ async function renderRoute() {
     const projectId = decodeURIComponent(route.split('/').pop());
     renderWorkspace(app, projectId);
   } else if (pattern === 'settings') {
-    document.title = 'Settings — Nubai';
+    document.title = 'Settings — Nubia';
     await renderSettings(app);
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
@@ -41,7 +45,7 @@ async function renderRoute() {
 }
 
 window.addEventListener('hashchange', renderRoute);
-window.addEventListener('nubai:toast', (event) => {
+window.addEventListener('nubia:toast', (event) => {
   const toastRegion = document.querySelector('#toast-region');
   const toast = document.createElement('div');
   toast.className = 'toast';

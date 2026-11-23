@@ -1,4 +1,6 @@
 import { chat } from '../api.js';
+import * as storage from '../storage.js';
+import * as providers from '../providers.js';
 
 export function renderAudit(container, project) {
   container.innerHTML = `
@@ -20,8 +22,24 @@ export function renderAudit(container, project) {
   const results = container.querySelector('#audit-results');
   const source = container.querySelector('#audit-source');
   const count = container.querySelector('#finding-count');
+  const providerSelect = container.querySelector('#audit-provider');
+  const providerKey = container.querySelector('#audit-api-key');
 
   source.addEventListener('click', () => clearHighlights(source));
+
+  providers.getActive().then(async (activeProvider) => {
+    if (!activeProvider) return;
+    providerSelect.value = activeProvider.kind;
+    providerKey.value = await providers.getKey(activeProvider.id) || '';
+  });
+
+  providerSelect.addEventListener('change', async () => {
+    const items = await providers.list();
+    const matching = items.find((item) => item.kind === providerSelect.value);
+    if (!matching) return;
+    await providers.setActive(matching.id);
+    providerKey.value = await providers.getKey(matching.id) || '';
+  });
 
   async function runAudit() {
     if (!source.value.trim() || source.value.startsWith('// Generate or paste')) {
@@ -55,6 +73,9 @@ Source:\n${source.value}`;
       const raw = typeof response.message === 'string' ? response.message : '';
       const findings = extractFindings(raw);
       renderFindings(results, findings, source, count);
+      project.auditFindings = findings;
+      project.updatedAt = Date.now();
+      await storage.projects.save(project);
       container.querySelector('#audit-api-key').value = '';
     } catch (error) {
       count.textContent = '0';

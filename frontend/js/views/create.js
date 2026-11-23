@@ -1,5 +1,6 @@
 import { generateContract } from '../api.js';
 import * as storage from '../storage.js';
+import * as providers from '../providers.js';
 
 function escapeText(value) {
   const div = document.createElement('div');
@@ -33,7 +34,7 @@ export async function renderCreate(container, project) {
       </section>
 
       <section class="editor-section">
-        <div class="editor-tabs"><button class="editor-tab active" type="button">realm.gno</button><span id="editor-save-status" class="editor-save-status">Ready</span></div>
+        <div class="editor-tabs"><button class="editor-tab active" type="button">realm.gno</button><div class="editor-header-actions"><button id="history-button" class="text-button" type="button">History</button><span id="editor-save-status" class="editor-save-status">Ready</span></div></div>
         <label class="sr-only" for="contract-source">Generated Gno source</label>
         <textarea id="contract-source" class="contract-editor" spellcheck="false" aria-label="Generated Gno source">${escapeText(project.source || '// Describe a contract, then choose Generate.')}</textarea>
       </section>
@@ -55,13 +56,31 @@ export async function renderCreate(container, project) {
 
   if (project.prompt) promptInput.value = project.prompt;
 
+  const activeProvider = await providers.getActive();
+  if (activeProvider) {
+    container.querySelector('#provider').value = activeProvider.kind;
+    container.querySelector('#model').value = activeProvider.modelId || '';
+  }
+  const activeKey = activeProvider ? await providers.getKey(activeProvider.id) : '';
+  if (activeKey) container.querySelector('#api-key').value = activeKey;
+
+  let autosaveTimer = null;
   sourceInput.addEventListener('input', () => {
     project.source = sourceInput.value;
     project.updatedAt = Date.now();
-    storage.projects.save(project).catch((error) => {
-      container.querySelector('#editor-save-status').textContent = error.message || 'Session only';
-    });
-    container.querySelector('#editor-save-status').textContent = 'Saved locally';
+    container.querySelector('#editor-save-status').textContent = 'Saving…';
+    window.clearTimeout(autosaveTimer);
+    autosaveTimer = window.setTimeout(async () => {
+      const history = Array.isArray(project.history) ? project.history.slice() : [];
+      history.unshift({ source: project.source, savedAt: Date.now() });
+      project.history = history.slice(0, 10);
+      try {
+        await storage.projects.save(project);
+        container.querySelector('#editor-save-status').textContent = 'Saved';
+      } catch (error) {
+        container.querySelector('#editor-save-status').textContent = error.message || 'Session only';
+      }
+    }, 500);
   });
 
   async function generate() {
@@ -85,6 +104,7 @@ export async function renderCreate(container, project) {
     }
 
     project.prompt = prompt;
+    await storage.projects.save(project);
 
     generateButton.disabled = true;
     generateButton.textContent = 'Generating…';
@@ -98,7 +118,7 @@ export async function renderCreate(container, project) {
     try {
       const result = await generateContract({
         network: settings.network || 'onyx',
-        name: project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'nubai-contract',
+        name: project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'nubia-contract',
         package_path: `gno.land/r/nubia/${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
         prompt,
         provider,
@@ -153,8 +173,33 @@ export async function renderCreate(container, project) {
     }
   }
 
+  container.querySelector('#provider').addEventListener('change', async () => {
+    const selectedKind = container.querySelector('#provider').value;
+    const items = await providers.list();
+    const matching = items.find((item) => item.kind === selectedKind);
+    if (!matching) return;
+    await providers.setActive(matching.id);
+    container.querySelector('#model').value = matching.modelId || '';
+    container.querySelector('#api-key').value = await providers.getKey(matching.id) || '';
+  });
+
   generateButton.addEventListener('click', generate);
   promptInput.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') generate();
+  });
+  container.querySelector('#history-button').addEventListener('click', () => {
+    const history = Array.isArray(project.history) ? project.history : [];
+    if (!history.length) {
+      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'No saved source versions yet' }));
+      return;
+    }
+    const choice = window.prompt(history.map((item, index) => `${index + 1}. ${new Date(item.savedAt).toLocaleString()}`).join('\n') + '\n\nEnter a version number to restore:', '1');
+    if (!choice) return;
+    const version = history[Number(choice) - 1];
+    if (!version) return;
+    sourceInput.value = version.source;
+    project.source = version.source;
+    project.updatedAt = Date.now();
+    storage.projects.save(project).catch(() => {});
   });
 }

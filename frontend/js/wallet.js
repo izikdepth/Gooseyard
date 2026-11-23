@@ -132,7 +132,7 @@ export async function connect() {
   setState({ status: 'connecting', error: '' });
 
   try {
-    const establish = await window.adena.AddEstablish('Nubai');
+    const establish = await window.adena.AddEstablish('Nubia');
     const establishFailure = establish && establish.status === 'failure';
     const alreadyEstablished = establish?.type === 'CONNECTION_ALREADY_ESTABLISHED' || /already/i.test(establish?.message || '');
     if (establishFailure && !alreadyEstablished) {
@@ -200,7 +200,7 @@ export async function connect() {
 
 export async function disconnect() {
   await safeRemove(STORAGE_CONNECTED);
-  setState({ connected: false, address: '', walletChainId: '', status: 'disconnected', error: '' });
+  setState({ connected: false, address: '', walletChainId: '', status: 'disconnected', error: 'Disconnected from Adena.' });
   return { ok: true, status: 'disconnected' };
 }
 

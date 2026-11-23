@@ -5,7 +5,7 @@ let dropdown = null;
 let activeConfirm = null;
 
 function toast(message) {
-  window.dispatchEvent(new CustomEvent('nubai:toast', { detail: message }));
+  window.dispatchEvent(new CustomEvent('nubia:toast', { detail: message }));
 }
 
 function truncateAddress(address) {
@@ -87,7 +87,7 @@ function renderWalletHeader(container, state) {
     mainButton.className = 'wallet-main-button connected';
     mainButton.textContent = '';
     const dotConnected = document.createElement('span');
-    dotConnected.className = 'wallet_account-dot';
+    dotConnected.className = 'wallet_account_dot';
     const address = document.createElement('span');
     address.textContent = truncateAddress(state.address);
     mainButton.append(dotConnected, address);
@@ -184,7 +184,7 @@ function openWalletDropdown(anchor) {
   disconnectItem.addEventListener('click', () => {
     wallet.disconnect();
     closeDropdown();
-    toast('Disconnected from Nubai');
+    toast('Disconnected from Nubia');
   });
 
   dropdown.append(switchItem, disconnectItem);

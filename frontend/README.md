@@ -1,6 +1,6 @@
-# Nubai frontend
+# Nubia frontend
 
-Nubai is a plain HTML, CSS, and JavaScript workspace for creating, testing, auditing, and deploying Gno smart contracts.
+Nubia is a plain HTML, CSS, and JavaScript workspace for creating, testing, auditing, and deploying Gno smart contracts.
 
 ## Run locally
 
@@ -43,7 +43,7 @@ The frontend expects the backend at `http://localhost:8080` by default. Change i
 
 ## Deploying the frontend
 
-Nubai is static. Deploy the `frontend/` directory to any static host and ensure:
+Nubia is static. Deploy the `frontend/` directory to any static host and ensure:
 
 - The backend URL is reachable from the hosted frontend.
 - The backend `ALLOWED_ORIGINS` environment variable includes the frontend origin.

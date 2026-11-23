@@ -1,4 +1,5 @@
 import { testContract } from '../api.js';
+import * as storage from '../storage.js';
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -89,6 +90,16 @@ export function renderTest(container, project) {
         details.appendChild(wrapper);
       }
       results.appendChild(details);
+
+      project.testResults = {
+        status: result.status || (passed ? 'passed' : 'failed'),
+        command: result.command || '',
+        output: result.output || '',
+        error: result.error || '',
+        ranAt: Date.now()
+      };
+      project.updatedAt = Date.now();
+      await storage.projects.save(project);
     } catch (error) {
       durationText.textContent = ((performance.now() - started) / 1000).toFixed(1) + 's';
       statusText.textContent = 'Failed';

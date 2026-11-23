@@ -56,7 +56,7 @@
     }
 
     function exportImportRoundTrip() {
-      const backup = { schemaVersion: 1, settings: { network: 'testnet' }, projects: [{ id: 'p1', name: 'Counter' }], providers: [] };
+      const backup = { app: 'Nubai', schemaVersion: 1, settings: { network: 'testnet' }, projects: [{ id: 'p1', name: 'Counter' }], providers: [{ id: 'provider1', label: 'Claude', kind: 'claude', baseUrl: '', modelId: '' }] };
       const parsed = JSON.parse(JSON.stringify(backup));
       return parsed.schemaVersion === 1 && parsed.projects[0].name === 'Counter';
     }
