@@ -75,5 +75,6 @@ export async function importBackup(backup, mode) {
   if (backup.settings?.theme) await storage.set('settings.theme', backup.settings.theme);
   if (backup.settings?.editorPreferences) await storage.set('settings.editorPreferences', backup.settings.editorPreferences);
   if (backup.settings?.layout) await storage.set('settings.layout', backup.settings.layout);
+  await storage.remove('settings.backendUrl');
   await storage.set('backup.lastBackupAt', new Date().toISOString());
 }

@@ -52,7 +52,7 @@ export function mountWalletHeader(container) {
   wallet.detect();
 }
 
-async function switchNetwork(key) {
+export async function switchNetwork(key) {
   const result = await wallet.switchNetwork(key);
   if (result.ok) toast(`Network switched to ${getNetwork(key).label}`);
   else toast(result.error);
@@ -230,7 +230,7 @@ function closeDropdown() {
 function outsideHandler() {}
 function dropdownEscapeHandler() {}
 
-function openMainnetConfirmation(onConfirm) {
+export function openMainnetConfirmation(onConfirm) {
   if (activeConfirm) activeConfirm.remove();
   const modal = document.createElement('div');
   modal.className = 'wallet-confirm-backdrop';

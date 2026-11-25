@@ -1,4 +1,5 @@
 import { chat } from "../api.js";
+import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
 import { openFixReview } from "../fix-review.js";
@@ -104,8 +105,11 @@ Source:\n${source.value}`;
       await storage.projects.save(project);
       container.querySelector("#audit-api-key").value = "";
     } catch (error) {
+      if (isBackendFailure(error)) showBackendFailure(container, error);
       count.textContent = "0";
-      renderAuditError(results, error.message);
+      renderAuditError(results, isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message);
     } finally {
       runButton.disabled = false;
       runButton.innerHTML = 'Run AI audit <span aria-hidden="true">◇</span>';

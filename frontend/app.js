@@ -1,7 +1,5 @@
 import { getRoute, routePattern } from './js/router.js';
-import { renderLanding } from './js/views/landing.js';
-import { renderWorkspace } from './js/views/workspace.js';
-import { renderSettings } from './js/views/settings.js';
+import { renderLanding } from './js/views/landing.js?v=20261125-landing-final';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
@@ -27,16 +25,16 @@ async function renderRoute() {
   const pattern = routePattern(route);
 
   if (pattern === 'landing') {
-    document.title = 'Nubia — Build on Gno with AI';
+    document.title = 'Nubia — Build Gno smart contracts with AI';
     renderLanding(app);
   } else if (pattern === 'app') {
-    renderWorkspace(app);
+    import('./js/views/workspace.js').then(({ renderWorkspace }) => renderWorkspace(app));
   } else if (pattern === 'project') {
     const projectId = decodeURIComponent(route.split('/').pop());
-    renderWorkspace(app, projectId);
+    import('./js/views/workspace.js').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
   } else if (pattern === 'settings') {
     document.title = 'Settings — Nubia';
-    await renderSettings(app);
+    await import('./js/views/settings.js?v=20261125-settings').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }

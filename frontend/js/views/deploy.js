@@ -1,4 +1,5 @@
 import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
+import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
 import {
@@ -152,6 +153,7 @@ export function renderDeploy(container, project) {
           new CustomEvent("nubia:toast", { detail: "Adena wallet connected" }),
         );
       } catch (error) {
+      if (isBackendFailure(error)) showBackendFailure(container, error);
         result.className = "deploy-result error-state";
         result.innerHTML = "<h3>Wallet connection failed</h3>";
         const detail = document.createElement("p");
@@ -385,7 +387,10 @@ export function renderDeploy(container, project) {
         gasWanted,
       );
     } catch (error) {
-      showDeployError(error.message);
+      if (isBackendFailure(error)) showBackendFailure(container, error);
+      showDeployError(isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message);
     } finally {
       deployButton.disabled = false;
       deployButton.innerHTML =
@@ -447,6 +452,16 @@ export function renderDeploy(container, project) {
       "Check later",
     ]);
     showCheckingLater(txHash, chainId);
+  }
+
+  function showDeployError(message) {
+    result.className = "deploy-result error-state";
+    result.replaceChildren();
+    const heading = document.createElement("h3");
+    heading.textContent = "Deployment failed";
+    const detail = document.createElement("p");
+    detail.textContent = message;
+    result.append(heading, detail);
   }
 
   function renderTimeline(states) {
@@ -516,7 +531,10 @@ export function renderDeploy(container, project) {
         ]);
       }
     } catch (error) {
-      showDeployError(error.message);
+      if (isBackendFailure(error)) showBackendFailure(container, error);
+      showDeployError(isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message);
     }
   }
 

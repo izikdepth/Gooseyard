@@ -1,21 +1,8 @@
 // All backend communication lives here.
-// Change this one value to point the frontend at another Nubia server.
-export const DEFAULT_BACKEND_URL = "http://localhost:8080";
-
-import * as storage from "./storage.js";
-
-export async function getBackendUrl() {
-  return (
-    await storage.get("settings.backendUrl", DEFAULT_BACKEND_URL)
-  ).replace(/\/+$/, "");
-}
-
-export async function setBackendUrl(url) {
-  await storage.set("settings.backendUrl", url.replace(/\/+$/, ""));
-}
+import { getBackendBaseUrl } from "./config/backend.js";
 
 async function request(path, options = {}) {
-  const baseUrl = await getBackendUrl();
+  const baseUrl = getBackendBaseUrl();
   let response;
 
   try {
@@ -26,10 +13,11 @@ async function request(path, options = {}) {
         ...(options.headers || {}),
       },
     });
-  } catch (_error) {
-    throw new Error(
-      "Backend unreachable. Check the server URL and make sure the backend is running.",
-    );
+  } catch (error) {
+    const offlineError = new Error("Backend unreachable");
+    offlineError.offline = true;
+    offlineError.technical = error?.message || String(error);
+    throw offlineError;
   }
 
   const contentType = response.headers.get("content-type") || "";

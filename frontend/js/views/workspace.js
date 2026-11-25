@@ -1,4 +1,5 @@
 import { checkBackend } from "../api.js";
+import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
 import { renderCreate } from "./create.js";
@@ -136,17 +137,15 @@ export async function renderWorkspace(app, projectId) {
       const health = document.querySelector("#sidebar-health");
       health.className = "sidebar-health connected";
       health.innerHTML =
-        '<span class="status-dot"></span><span>Backend connected</span>';
-      document.querySelector("#status-backend").textContent =
-        "Backend connected";
+        '<span class="status-dot"></span><span>Connected</span>';
+      document.querySelector("#status-backend").textContent = "Connected";
     })
     .catch((error) => {
       const health = document.querySelector("#sidebar-health");
       health.className = "sidebar-health error";
       health.innerHTML = '<span class="status-dot"></span><span></span>';
-      health.lastElementChild.textContent = error.message;
-      document.querySelector("#status-backend").textContent =
-        "Backend disconnected";
+      health.lastElementChild.textContent = "Backend offline";
+      document.querySelector("#status-backend").textContent = "Backend offline";
       document.querySelector("#status-backend").className = "status-danger";
     });
 

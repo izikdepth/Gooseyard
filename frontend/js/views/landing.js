@@ -1,48 +1,211 @@
-// Public landing page view.
 export function renderLanding(app) {
   app.innerHTML = `
-    <header class="site-header">
-      <a class="brand" href="#/" aria-label="Nubia home"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a>
-      <nav class="site-nav" aria-label="Primary navigation">
-        <a href="#features">Features</a><a href="#how-it-works">How it works</a>
-        <a class="button button-small button-secondary" href="#/app">Open workspace</a>
-      </nav>
-    </header>
-    <main>
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-glow" aria-hidden="true"></div>
-        <div class="eyebrow"><span></span> AI-native Gno development</div>
-        <h1 id="hero-title">Build smart contracts<br /><span>without losing control.</span></h1>
-        <p class="hero-copy">Create, test, audit, and deploy Gno contracts from one focused workspace. Nubia keeps your code visible and every action explicit.</p>
-        <div class="hero-actions">
-          <a class="button button-primary" href="#/app">Start building <span aria-hidden="true">→</span></a>
-          <a class="button button-secondary" href="#how-it-works">See how it works</a>
-        </div>
-        <div class="app-preview" aria-label="Nubia workspace preview">
-          <div class="preview-sidebar"><div class="preview-brand"><span class="brand-mark mini">N</span><strong>Nubia</strong></div><span class="preview-label">Projects</span><div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span><span class="project-status"></span></div><div class="preview-project"><span class="project-dot violet"></span><span>Gno Faucet</span></div><div class="preview-project"><span class="project-dot blue"></span><span>Ticket Realm</span></div></div>
-          <div class="preview-workspace"><div class="preview-topbar"><div class="preview-tabs"><span>Deploy</span><span>Test</span><span class="active">Audit</span><span>Create</span></div><div class="preview-user">IZ</div></div><div class="preview-content"><div class="code-panel"><div class="code-toolbar"><span>vault.gno</span><span class="saved-dot">Saved</span></div><pre aria-label="Gno code example"><code><b>package</b> vault
+    <div class="landing-page">
+      <header class="site-header" id="site-header">
+        <a class="brand" href="#/" aria-label="Nubia home">
+          <span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span>
+        </a>
+        <button class="mobile-menu-button" type="button" aria-label="Open navigation menu" aria-controls="mobile-menu" aria-expanded="false">
+          <span></span><span></span>
+        </button>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="#features" data-nav-section="features">Features</a>
+          <a href="#how-it-works" data-nav-section="how-it-works">How it works</a>
+          <a class="button button-small button-secondary" href="#/app">Open workspace</a>
+        </nav>
+        <nav class="mobile-menu" id="mobile-menu" aria-label="Mobile navigation" hidden>
+          <a href="#features" data-nav-section="features">Features</a>
+          <a href="#how-it-works" data-nav-section="how-it-works">How it works</a>
+          <a class="button button-primary" href="#/app">Open workspace</a>
+        </nav>
+      </header>
 
-<b>import</b> "std"
+      <main>
+        <section class="hero" aria-labelledby="hero-title">
+          <div class="hero-glow" aria-hidden="true"></div>
+          <div class="eyebrow"><span></span> AI-native Gno development</div>
+          <h1 id="hero-title">Build smart contracts<br><span>without losing control.</span></h1>
+          <p class="hero-copy">Create, test, audit, and deploy Gno smart contracts in one focused workspace. Gno is the smart contract language of gno.land.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="#/app"><span>Start building</span><span class="button-arrow" aria-hidden="true">→</span></a>
+            <a class="button button-secondary" href="#how-it-works">See how it works</a>
+          </div>
+          <p class="hero-wallet-note">Non-custodial: your keys stay in your Adena wallet. Testnet by default.</p>
 
-<b>var</b> owner std.Address
+          <figure class="app-preview" aria-hidden="true">
+            <div class="preview-sidebar">
+              <div class="preview-brand"><span class="brand-mark mini">N</span><strong>Nubia</strong></div>
+              <span class="preview-label">Projects</span>
+              <div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span></div>
+              <div class="preview-project"><span class="project-dot"></span><span>Gno Faucet</span></div>
+              <div class="preview-project"><span class="project-dot"></span><span>Ticket Realm</span></div>
+            </div>
+            <div class="preview-workspace">
+              <div class="preview-topbar">
+                <div class="preview-tabs"><span>Code</span><span>Test</span><span class="active">Audit</span><span>Deploy</span></div>
+                <div class="preview-user">IZ</div>
+              </div>
+              <div class="preview-content">
+                <div class="code-panel">
+                  <div class="code-toolbar"><span>realm.gno</span><span class="saved-dot">Saved</span></div>
+                  <pre><code><span><b>package</b> vault</span>
+<span><b>import</b> (</span>
+<span>  <b>"chain/runtime"</b></span>
+<span>  <b>"chain/runtime/unsafe"</b></span>
+<span>)</span>
 
-<b>func</b> Init() {\n  owner = std.GetOrigCaller()\n}</code></pre></div><aside class="audit-panel" aria-label="Audit findings preview"><div class="panel-heading"><span>Audit findings</span><span class="finding-count">3</span></div><div class="finding"><span class="severity medium">M</span><div><strong>Reentrancy guard</strong><p>Review external calls in withdrawal flow.</p></div></div><div class="finding"><span class="severity low">L</span><div><strong>Input validation</strong><p>Validate the deposit amount.</p></div></div></aside></div></div>
-        </div>
-      </section>
-      <section class="feature-section" id="features" aria-labelledby="features-title"><div class="section-heading"><div><div class="eyebrow"><span></span> One focused workflow</div><h2 id="features-title">From idea to on-chain.</h2></div><p>Create, verify, review, fix, and repeat. Deploy only when the loop is ready.</p></div><div class="bento-grid"><article class="feature-card feature-create"><div class="feature-icon" aria-hidden="true">Write</div><h3>Create</h3><p>Describe the contract you need. Keep editable Gno source in view.</p></article><article class="feature-card"><div class="feature-icon" aria-hidden="true">Check</div><h3>Test</h3><p>Run tests and inspect pass/fail results and logs.</p></article><article class="feature-card"><div class="feature-icon" aria-hidden="true">Review</div><h3>Audit</h3><p>Review findings by severity and jump to affected lines.</p></article><article class="feature-card"><div class="feature-icon" aria-hidden="true">Ship</div><h3>Deploy</h3><p>Complete pre-flight checks, then deploy with explicit confirmation.</p></div></div></section>
-      <section class="steps-section" id="how-it-works" aria-labelledby="steps-title"><div class="section-heading"><div><div class="eyebrow"><span></span> A continuous loop</div><h2 id="steps-title">How it works</h2></div></div><ol class="steps-list"><li><div><h3>Create</h3><p>Write or generate contract source.</p></div></li><li><div><h3>Test</h3><p>Verify behavior against the backend.</p></div></li><li><div><h3>Audit</h3><p>Review security findings and line anchors.</p></div></li><li><div><h3>Fix</h3><p>Apply an accepted change, then return to Test.</p></div></li><li><div><h3>Deploy</h3><p>Ship only after pre-flight checks pass.</p></div></li><li class="loop-step"><div><h3>Repeat</h3><p>From Fix, loop back to Test and improve.</p></div></li></ol></section>
-      <section class="cta-section"><div class="cta-glow" aria-hidden="true"></div><div class="eyebrow"><span></span> Your next contract starts here</div><h2>Think it. Build it.<br />Ship it on Gno.</h2><a class="button button-primary" href="#/app">Open workspace <span aria-hidden="true">→</span></a></section>
-    </main>
-    <footer class="site-footer">
-      <p class="footer-credit">
-        Brought to you by <span class="footer-highlight">&lt;IZIK/&gt;&deg;</span>
-        in collaboration with
-        <a class="footer-highlight" href="https://cosmicbull.net" target="_blank" rel="noopener noreferrer">CosmicBull</a>
-        and
-        <a class="footer-highlight" href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
-        &mdash; &copy; 2026
-      </p>
-      <p class="legal">&copy; 2026 Nubia. All rights reserved.</p>
-    </footer>
+<span><b>var</b> balances = <b>map[address]</b>uint64{}</span>
+<span></span>
+<span class="code-line-muted">08  <b>func</b> Deposit(cur realm, amount uint64) {</span>
+<span class="code-highlight">09    caller := unsafe.OriginCaller()</span>
+<span>10    balances[caller] += amount</span>
+<span>11  }</span>
+<span></span>
+<span class="code-highlight">13  <b>func</b> Withdraw(cur realm, amount uint64) {</span>
+<span>14    runtime.AssertOriginCall()</span>
+<span class="code-highlight">15    caller := unsafe.OriginCaller()</span>
+<span>16    <b>if</b> balances[caller] &lt; amount { <b>return</b> }</span>
+<span>17    balances[caller] -= amount</span>
+<span>18  }</span></code></pre>
+                </div>
+                <aside class="audit-panel">
+                  <div class="panel-heading"><span>Audit findings</span><span class="finding-count">2</span></div>
+                  <div class="finding"><span class="severity medium">Medium</span><div><strong>Withdraw lacks transfer check</strong><p>Line 15 should verify the caller balance.</p></div></div>
+                  <div class="finding"><span class="severity low">Low</span><div><strong>Amount validation</strong><p>Line 13 should reject zero or excess amounts.</p></div></div>
+                </aside>
+              </div>
+            </div>
+            <figcaption class="mockup-caption">Vault contract preview · 2 Audit findings</figcaption>
+          </figure>
+        </section>
+
+        <section class="workflow-section" id="how-it-works" aria-labelledby="workflow-title">
+          <div class="section-heading">
+            <div><div class="eyebrow"><span></span> Continuous workflow</div><h2 id="workflow-title">How it works</h2></div>
+            <p>One loop from first draft to a reviewed contract. Deploy becomes available after tests and audit pass.</p>
+          </div>
+          <div class="workflow-loop">
+            <div class="workflow-flow">
+              <article class="workflow-node">
+                <div class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 013 3L8 18l-4 1 1-4z"/></svg></div>
+                <h3>Create</h3><p>Describe or edit Gno source.</p>
+              </article>
+              <span class="workflow-arrow" aria-hidden="true">→</span>
+              <article class="workflow-node">
+                <div class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg></div>
+                <h3>Test</h3><p>Run tests and inspect logs.</p>
+              </article>
+              <span class="workflow-arrow" aria-hidden="true">→</span>
+              <article class="workflow-node">
+                <div class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4"/></svg></div>
+                <h3>Audit</h3><p>Review findings by line.</p>
+              </article>
+              <span class="workflow-arrow" aria-hidden="true">→</span>
+              <article class="workflow-node">
+                <div class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 010 5.4l-5 5a4 4 0 01-5.4-5.4l1.4-1.4M9.3 17.7a4 4 0 010-5.4l5-5a4 4 0 015.4 5.4l-1.4 1.4"/></svg></div>
+                <h3>Fix</h3><p>Fix with AI or edit manually.</p>
+              </article>
+              <span class="workflow-arrow workflow-exit" aria-hidden="true">→</span>
+              <article class="workflow-node workflow-deploy">
+                <div class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></svg></div>
+                <h3>Deploy</h3><p>Use Adena after checks pass.</p>
+              </article>
+            </div>
+            <svg class="workflow-loop-back" viewBox="0 0 1120 90" aria-hidden="true" preserveAspectRatio="none"><path d="M812 70 C600 88 320 88 275 50"/><path d="M275 50 l10 2 -4 9"/></svg>
+          </div>
+        </section>
+
+        <section class="feature-section" id="features" aria-labelledby="features-title">
+          <div class="section-heading"><div><div class="eyebrow"><span></span> The workspace</div><h2 id="features-title">Features</h2></div><p>Focused tools for a single Gno development loop.</p></div>
+          <div class="bento-grid">
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 013 3L8 18l-4 1 1-4z"/></svg></div><h3>AI generation</h3><p>Describe a contract and generate editable Gno source.</p><div class="feature-example">“A vault for GNOT deposits”</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg></div><h3>Test results</h3><p>Run tests and inspect pass/fail status and logs.</p><div class="feature-example">Pass/fail plus command output</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4"/></svg></div><h3>Click-to-line audit</h3><p>Review findings and jump to their source line.</p><div class="feature-example">Severity and line anchor</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 010 5.4l-5 5a4 4 0 01-5.4-5.4l1.4-1.4M9.3 17.7a4 4 0 010-5.4l5-5a4 4 0 015.4 5.4l-1.4 1.4"/></svg></div><h3>Fix with AI</h3><p>Send a finding back for a proposed source fix.</p><div class="feature-example">Review before applying</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></svg></div><h3>Wallet-signed deploy</h3><p>Prepare and deploy through the Adena wallet.</p><div class="feature-example">Testnet first; Mainnet uses real funds</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div><h3>Browser-only storage</h3><p>Projects and settings stay in browser storage. No account is required.</p><div class="feature-example">Local projects and backups</div></article>
+          </div>
+        </section>
+
+        <section class="trust-section" aria-labelledby="trust-title">
+          <div><div class="eyebrow"><span></span> Trust and safety</div><h2 id="trust-title">Clear controls, explicit actions.</h2></div>
+          <p>Your keys stay in your Adena wallet. Mainnet switching requires explicit confirmation each time and uses real funds. AI tests and audits assist review, but do not replace a professional audit.</p>
+        </section>
+
+        <section class="cta-section" aria-labelledby="cta-title">
+          <div class="cta-glow" aria-hidden="true"></div>
+          <div class="eyebrow"><span></span> Your next contract starts here</div>
+          <h2 id="cta-title">Think it. Build it.<br><span>Ship it on Gno.</span></h2>
+          <a class="button button-primary" href="#/app"><span>Open workspace</span><span class="button-arrow" aria-hidden="true">→</span></a>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p class="footer-credit">
+          Brought to you by &lt;IZIK/&gt;&deg; in collaboration with
+          <a href="https://cosmicbull.net" target="_blank" rel="noopener noreferrer">CosmicBull</a>
+          and
+          <a href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
+          — © 2026
+        </p>
+      </footer>
+    </div>
   `;
+
+  const header = app.querySelector('#site-header');
+  const menuButton = app.querySelector('.mobile-menu-button');
+  const mobileMenu = app.querySelector('#mobile-menu');
+
+  function setMenu(open) {
+    menuButton.setAttribute('aria-expanded', String(open));
+    menuButton.setAttribute('aria-label', open ? 'Close navigation menu' : 'Open navigation menu');
+    mobileMenu.hidden = !open;
+  }
+
+  menuButton.addEventListener('click', () => {
+    const open = menuButton.getAttribute('aria-expanded') !== 'true';
+    setMenu(open);
+    if (open) mobileMenu.querySelector('a')?.focus();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!mobileMenu.hidden && !mobileMenu.contains(event.target) && !menuButton.contains(event.target)) setMenu(false);
+  });
+  mobileMenu.addEventListener('click', (event) => { if (event.target.closest('a')) setMenu(false); });
+  mobileMenu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { setMenu(false); menuButton.focus(); }
+    if (event.key === 'Tab') {
+      const items = [...mobileMenu.querySelectorAll('a, button')].filter((item) => !item.hidden);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+
+  function syncHeader() { header.classList.toggle('scrolled', window.scrollY > 8); }
+  window.addEventListener('scroll', syncHeader, { passive: true });
+  syncHeader();
+
+  const sections = [...app.querySelectorAll('#features, #how-it-works')];
+  const navLinks = [...app.querySelectorAll('[data-nav-section]')];
+  function syncActiveLink() {
+    let active = '';
+    const offset = window.scrollY + 160;
+    sections.forEach((section) => { if (section.offsetTop <= offset) active = section.id; });
+    navLinks.forEach((link) => link.classList.toggle('active', link.dataset.navSection === active));
+  }
+  window.addEventListener('scroll', syncActiveLink, { passive: true });
+  syncActiveLink();
+
+  app.querySelectorAll('a[href^="#"]').forEach((link) => {
+    link.addEventListener('click', (event) => {
+      const targetId = link.getAttribute('href')?.slice(1);
+      if (!targetId || targetId === '/') return;
+      const target = app.querySelector(`#${CSS.escape(targetId)}`);
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
 }

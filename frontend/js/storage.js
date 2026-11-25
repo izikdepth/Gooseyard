@@ -2,6 +2,7 @@
 
 const PREFIX = 'nubia:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;
+const CURRENT_SCHEMA_VERSION = 3;
 const PROJECT_DB = 'nubia:v1:projects';
 const PROJECT_STORE = 'projects';
 const memory = new Map();
@@ -237,7 +238,7 @@ async function migrateLegacyData() {
       } else if (oldKey === 'nubia.wallet') {
         await set('wallet.wasConnectedAddress', oldValue);
       } else if (oldKey === 'nubia.backendUrl') {
-        await set('settings.backendUrl', oldValue);
+        await remove('settings.backendUrl');
       } else if (oldKey === 'nubia.projects') {
         try {
           const oldProjects = JSON.parse(oldValue);
@@ -258,8 +259,9 @@ export async function initialize() {
   try {
     const rawVersion = localStorage.getItem(SCHEMA_KEY);
     const version = rawVersion ? Number(JSON.parse(rawVersion)) : 0;
-    if (version < 1) await migrateLegacyData();
-    await set('schema', 1);
+    if (version < CURRENT_SCHEMA_VERSION) await migrateLegacyData();
+    await remove('settings.backendUrl');
+    await set('schema', CURRENT_SCHEMA_VERSION);
   } catch (error) {
     reportStorageError(error);
   }

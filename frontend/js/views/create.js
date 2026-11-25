@@ -1,6 +1,7 @@
 import { generateContract } from "../api.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
+import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 
 function escapeText(value) {
   const div = document.createElement("div");
@@ -199,8 +200,11 @@ export async function renderCreate(container, project) {
 
       container.querySelector("#api-key").value = "";
     } catch (error) {
+      if (isBackendFailure(error)) showBackendFailure(container, error);
       status.className = "inline-status error";
-      status.textContent = error.message;
+      status.textContent = isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message;
       statusPill.className = "status-pill failed";
       statusPill.textContent = "Failed";
       output.className = "generation-output error-state";
@@ -208,7 +212,9 @@ export async function renderCreate(container, project) {
       const heading = document.createElement("h3");
       heading.textContent = "Generation failed";
       const detail = document.createElement("p");
-      detail.textContent = error.message;
+      detail.textContent = isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message;
       output.replaceChildren(heading, detail);
     } finally {
       generateButton.disabled = false;

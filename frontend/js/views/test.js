@@ -1,4 +1,5 @@
 import { testContract } from "../api.js";
+import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 
 function makeTextElement(tag, className, text) {
@@ -152,15 +153,20 @@ export function renderTest(container, project) {
       project.updatedAt = Date.now();
       await storage.projects.save(project);
     } catch (error) {
+      if (isBackendFailure(error)) showBackendFailure(container, error);
       durationText.textContent =
         ((performance.now() - started) / 1000).toFixed(1) + "s";
       statusText.textContent = "Failed";
       statusText.className = "status-text failed";
-      log.textContent = error.message;
+      log.textContent = isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message;
       results.className = "test-results error-state";
       results.replaceChildren(
         makeTextElement("h3", "", "Unable to run tests"),
-        makeTextElement("p", "", error.message),
+        makeTextElement("p", "", isBackendFailure(error)
+          ? "Can't reach the backend. Please try again in a moment."
+          : error.message),
       );
     } finally {
       runButton.disabled = false;
