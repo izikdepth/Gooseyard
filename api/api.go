@@ -244,6 +244,7 @@ type Server struct {
 	Addr           string
 	Handler        Handler
 	AllowedOrigins []string
+	RPCHTTPClient  *http.Client
 }
 
 func DefaultHandler() Handler {
@@ -339,7 +340,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/gno/preview", "/gno/preview":
 		s.handleGnoPreview(w, r)
 		return
+	case "/chain/status":
+		s.handleChainStatus(w, r)
+		return
+	case "/fees/estimate":
+		s.handleFeeEstimate(w, r)
+		return
+	case "/deploy/prepare":
+		s.handleDeployPrepare(w, r)
+		return
 	default:
+		if strings.HasPrefix(r.URL.Path, "/chain/tx/") {
+			s.handleChainTx(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/chain/balance/") {
+			s.handleChainBalance(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -375,7 +393,7 @@ func (s *Server) setCORSHeaders(w http.ResponseWriter, r *http.Request) bool {
 	for _, allowed := range s.AllowedOrigins {
 		if origin == allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			return true
 		}
@@ -440,7 +458,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Expires", "0")
 
 	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "POST, OPTIONS")
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -506,7 +524,7 @@ func (s *Server) handleGenerateContract(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Expires", "0")
 
 	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "POST, OPTIONS")
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -588,7 +606,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Expires", "0")
 	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "POST, OPTIONS")
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -801,7 +819,7 @@ type GnoExecutionRequest struct {
 func (s *Server) decodeGnoExecution(w http.ResponseWriter, r *http.Request) (GnoExecutionRequest, bool) {
 	setNoStoreHeaders(w)
 	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "POST, OPTIONS")
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return GnoExecutionRequest{}, false
 	}
@@ -840,6 +858,8 @@ func writeGnoResult(w http.ResponseWriter, result gno.Result) {
 	w.Header().Set("Content-Type", "application/json")
 	if result.Status == "failed" {
 		w.WriteHeader(http.StatusBadRequest)
+	} else if result.Status == "unavailable" {
+		w.WriteHeader(http.StatusServiceUnavailable)
 	} else {
 		w.WriteHeader(http.StatusOK)
 	}

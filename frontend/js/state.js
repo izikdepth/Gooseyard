@@ -1,7 +1,7 @@
-import * as storage from './storage.js';
+import * as storage from "./storage.js";
 
 // Browser-local state for projects and settings. AI keys are never stored here.
-const PROJECTS_KEY = 'nubia.projects';
+const PROJECTS_KEY = "nubia.projects";
 
 export async function loadProjects() {
   return storage.projects.list();
@@ -13,30 +13,35 @@ export async function saveProjects(projects) {
 
 export async function loadSettings() {
   return {
-    network: await storage.get('settings.network', 'testnet'),
-    wallet: await storage.get('wallet.wasConnectedAddress', '')
+    network: await storage.get("settings.network", "testnet"),
+    wallet: await storage.get("wallet.wasConnectedAddress", ""),
   };
 }
 
 export async function saveSettings(settings) {
-  if (settings.network === 'testnet' || settings.network === 'mainnet') {
-    await storage.set('settings.network', settings.network);
+  if (settings.network === "testnet" || settings.network === "mainnet") {
+    await storage.set("settings.network", settings.network);
   }
-  await storage.set('wallet.wasConnectedAddress', settings.wallet || '');
+  await storage.set("wallet.wasConnectedAddress", settings.wallet || "");
 }
 
 export function createProject(name) {
   const now = Date.now();
   return {
     id: String(now),
-    name: name.trim() || 'Untitled project',
-    prompt: '',
-    source: '',
+    name: name.trim() || "Untitled project",
+    prompt: "",
+    source: "",
     testResults: null,
     auditFindings: [],
     deployHistory: [],
     history: [],
-    stage: 'create',
-    updatedAt: now
+    testRanAt: 0,
+    testSourceHash: "",
+    auditRanAt: 0,
+    auditSourceHash: "",
+    findingStatuses: {},
+    stage: "create",
+    updatedAt: now,
   };
 }

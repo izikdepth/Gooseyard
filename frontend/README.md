@@ -31,15 +31,17 @@ The frontend expects the backend at `http://localhost:8080` by default. Change i
 2. Open **Create**, enter a contract description, expand provider settings, enter a session-only API key, and generate source.
 3. Edit the source and open **Test**. Run tests and verify pass/fail status and log output.
 4. Open **Audit**, enter a session-only API key, run the AI audit, and click findings to select the returned line.
-5. Open **Deploy**, review testnet defaults, connect Adena if detected, and queue a deployment. Mainnet requires confirmation.
+5. Open **Deploy**, review testnet defaults, connect Adena, prepare the package, and review the rough fee. Adena signs and broadcasts with DoContract; the frontend polls the backend RPC proxy until confirmation. Mainnet requires confirmation.
 
 ## Security and limitations
 
 - API keys are not stored; they are sent only with their current AI request.
 - Project names and source are stored only in browser `localStorage`.
 - AI output is inserted through text nodes and is not rendered as raw HTML.
-- The backend deployment endpoint currently queues a deployment request. It does not sign or submit a chain transaction.
-- Mainnet support is guarded by an explicit frontend confirmation, but real wallet signing and transaction submission are not implemented by the current backend.
+- Signing and broadcasting happen in Adena through DoContract. The backend never receives private keys or signs transactions.
+- `/deploy/prepare` builds the unsigned `/vm.m_addpkg` message. `/fees/estimate` returns a labeled rough or simulated estimate.
+- `/chain/status`, `/chain/tx/:hash`, and `/chain/balance/:address` are allow-listed read-only RPC proxies.
+- Mainnet support remains guarded by the existing explicit confirmation.
 
 ## Deploying the frontend
 

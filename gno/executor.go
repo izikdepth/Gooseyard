@@ -80,6 +80,8 @@ func Build(ctx context.Context, name, source string) Result {
 		if err != nil {
 			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 		}
+	} else if _, err := os.Stat(gnoBinary); err != nil {
+		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
 	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
 }
@@ -122,4 +124,59 @@ func Preview(ctx context.Context, name, source string) Result {
 	}
 	_ = cmd.Process.Release()
 	return Result{Status: "started", Command: strings.Join(cmd.Args, " "), URL: url, Output: "preview process started"}
+}
+
+func writeFiles(name string, files []ProjectFile) (string, error) {
+	if err := validateName(name); err != nil {
+		return "", err
+	}
+	base := os.Getenv("GNO_WORKDIR")
+	if base == "" {
+		base = filepath.Join(os.TempDir(), "nubia-gno")
+	}
+	pkgDir := filepath.Join(base, name)
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		if file.Name == "" {
+			return "", errors.New("file name is required")
+		}
+		cleanName := filepath.Clean(file.Name)
+		if cleanName == "." || cleanName == ".." || filepath.IsAbs(cleanName) || strings.Contains(cleanName, string(filepath.Separator)+"..") {
+			return "", errors.New("invalid project file name")
+		}
+		fullPath := filepath.Join(pkgDir, cleanName)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(fullPath, []byte(file.Body), 0o600); err != nil {
+			return "", err
+		}
+	}
+	return pkgDir, nil
+}
+
+// ProjectFile represents one deployable source file.
+type ProjectFile struct {
+	Name string
+	Body string
+}
+
+// BuildFiles validates and builds an exact set of project files.
+func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
+	pkgDir, err := writeFiles(name, files)
+	if err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
+	if gnoBinary == "" {
+		gnoBinary, err = exec.LookPath("gno")
+		if err != nil {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+	} else if _, err := os.Stat(gnoBinary); err != nil {
+		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+	}
+	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
 }

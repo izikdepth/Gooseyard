@@ -1,5 +1,5 @@
-import { testContract } from '../api.js';
-import * as storage from '../storage.js';
+import { testContract } from "../api.js";
+import * as storage from "../storage.js";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -20,107 +20,164 @@ export function renderTest(container, project) {
     </div>
   `;
 
-  const runButton = container.querySelector('#run-tests');
-  const statusText = container.querySelector('#test-status');
-  const durationText = container.querySelector('#test-duration');
-  const results = container.querySelector('#test-results');
-  const log = container.querySelector('#test-log code');
-  const packageName = container.querySelector('#test-package');
-  const copyButton = container.querySelector('#copy-test-log');
+  const runButton = container.querySelector("#run-tests");
+  const statusText = container.querySelector("#test-status");
+  const durationText = container.querySelector("#test-duration");
+  const results = container.querySelector("#test-results");
+  const log = container.querySelector("#test-log code");
+  const packageName = container.querySelector("#test-package");
+  const copyButton = container.querySelector("#copy-test-log");
 
-  packageName.textContent = project.name || 'Untitled contract';
+  packageName.textContent = project.name || "Untitled contract";
+  if (project.testResults) {
+    statusText.textContent =
+      project.testResults.status === "passed" ? "Passed" : "Failed";
+    statusText.className = `status-text ${project.testResults.status === "passed" ? "passed" : "failed"}`;
+    log.textContent =
+      [
+        project.testResults.command ? `$ ${project.testResults.command}` : "",
+        project.testResults.output || "",
+        project.testResults.error || "",
+      ]
+        .filter(Boolean)
+        .join("\n\n") || "No output.";
+  }
 
   async function runTests() {
     if (!project.source.trim()) {
-      statusText.textContent = 'No source';
-      statusText.className = 'status-text failed';
-      results.className = 'test-results error-state';
+      statusText.textContent = "No source";
+      statusText.className = "status-text failed";
+      results.className = "test-results error-state";
       results.replaceChildren(
-        makeTextElement('h3', '', 'Source is missing'),
-        makeTextElement('p', '', 'Generate or paste contract source in the Create stage first.')
+        makeTextElement("h3", "", "Source is missing"),
+        makeTextElement(
+          "p",
+          "",
+          "Generate or paste contract source in the Create stage first.",
+        ),
       );
-      log.textContent = 'Source is missing.';
+      log.textContent = "Source is missing.";
       return;
     }
 
     const started = performance.now();
     runButton.disabled = true;
-    runButton.textContent = 'Running…';
-    statusText.textContent = 'Running';
-    statusText.className = 'status-text running';
-    durationText.textContent = '…';
-    results.className = 'test-results loading-state';
-    results.innerHTML = '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Starting Gno test command…</p>';
-    log.textContent = 'Waiting for backend output…';
+    runButton.textContent = "Running…";
+    statusText.textContent = "Running";
+    statusText.className = "status-text running";
+    durationText.textContent = "…";
+    results.className = "test-results loading-state";
+    results.innerHTML =
+      '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Starting Gno test command…</p>';
+    log.textContent = "Waiting for backend output…";
 
     try {
       const result = await testContract({
-        name: project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'nubia-contract',
-        source: project.source
+        name:
+          project.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") || "nubia-contract",
+        source: project.source,
       });
 
-      const elapsed = ((performance.now() - started) / 1000).toFixed(1) + 's';
+      const elapsed = ((performance.now() - started) / 1000).toFixed(1) + "s";
       durationText.textContent = elapsed;
 
-      const passed = result.status === 'passed';
-      statusText.textContent = passed ? 'Passed' : (result.status || 'Failed');
-      statusText.className = `status-text ${passed ? 'passed' : 'failed'}`;
+      const passed = result.status === "passed";
+      statusText.textContent = passed ? "Passed" : result.status || "Failed";
+      statusText.className = `status-text ${passed ? "passed" : "failed"}`;
 
-      const outputParts = [result.command ? `$ ${result.command}` : '', result.output || '', result.error || ''].filter(Boolean);
-      log.textContent = outputParts.join('\n\n') || 'No output was returned.';
+      const outputParts = [
+        result.command ? `$ ${result.command}` : "",
+        result.output || "",
+        result.error || "",
+      ].filter(Boolean);
+      log.textContent = outputParts.join("\n\n") || "No output was returned.";
 
-      results.className = `test-results ${passed ? 'passed-state' : 'failed-state'}`;
+      results.className = `test-results ${passed ? "passed-state" : "failed-state"}`;
       results.replaceChildren();
 
-      const resultRow = document.createElement('div');
-      resultRow.className = 'test-result-row';
-      const icon = document.createElement('span');
-      icon.className = `test-result-icon ${passed ? 'passed' : 'failed'}`;
-      icon.textContent = passed ? '✓' : '!';
-      const copy = document.createElement('div');
-      copy.append(makeTextElement('strong', '', passed ? 'Gno test suite passed' : 'Gno test suite failed'), makeTextElement('p', '', passed ? 'The test command completed without a reported failure.' : (result.error || 'The backend reported an unsuccessful test run.')));
+      const resultRow = document.createElement("div");
+      resultRow.className = "test-result-row";
+      const icon = document.createElement("span");
+      icon.className = `test-result-icon ${passed ? "passed" : "failed"}`;
+      icon.textContent = passed ? "✓" : "!";
+      const copy = document.createElement("div");
+      copy.append(
+        makeTextElement(
+          "strong",
+          "",
+          passed ? "Gno test suite passed" : "Gno test suite failed",
+        ),
+        makeTextElement(
+          "p",
+          "",
+          passed
+            ? "The test command completed without a reported failure."
+            : result.error || "The backend reported an unsuccessful test run.",
+        ),
+      );
       resultRow.append(icon, copy);
       results.appendChild(resultRow);
 
-      const details = document.createElement('dl');
-      details.className = 'test-details';
-      for (const [label, value] of [['Status', result.status || 'unknown'], ['Command', result.command || 'Not returned'], ['Gas', 'Not returned by this backend'], ['Errors', result.error || 'None']]) {
-        const wrapper = document.createElement('div');
-        wrapper.append(makeTextElement('dt', '', label), makeTextElement('dd', '', value));
+      const details = document.createElement("dl");
+      details.className = "test-details";
+      for (const [label, value] of [
+        ["Status", result.status || "unknown"],
+        ["Command", result.command || "Not returned"],
+        ["Gas", "Not returned by this backend"],
+        ["Errors", result.error || "None"],
+      ]) {
+        const wrapper = document.createElement("div");
+        wrapper.append(
+          makeTextElement("dt", "", label),
+          makeTextElement("dd", "", value),
+        );
         details.appendChild(wrapper);
       }
       results.appendChild(details);
 
       project.testResults = {
-        status: result.status || (passed ? 'passed' : 'failed'),
-        command: result.command || '',
-        output: result.output || '',
-        error: result.error || '',
-        ranAt: Date.now()
+        status: result.status || (passed ? "passed" : "failed"),
+        command: result.command || "",
+        output: result.output || "",
+        error: result.error || "",
+        ranAt: Date.now(),
       };
+      const { sourceHash } = await import("../source-state.js");
+      project.testSourceHash = sourceHash(project.source);
+      project.testRanAt = Date.now();
+      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
       project.updatedAt = Date.now();
       await storage.projects.save(project);
     } catch (error) {
-      durationText.textContent = ((performance.now() - started) / 1000).toFixed(1) + 's';
-      statusText.textContent = 'Failed';
-      statusText.className = 'status-text failed';
+      durationText.textContent =
+        ((performance.now() - started) / 1000).toFixed(1) + "s";
+      statusText.textContent = "Failed";
+      statusText.className = "status-text failed";
       log.textContent = error.message;
-      results.className = 'test-results error-state';
-      results.replaceChildren(makeTextElement('h3', '', 'Unable to run tests'), makeTextElement('p', '', error.message));
+      results.className = "test-results error-state";
+      results.replaceChildren(
+        makeTextElement("h3", "", "Unable to run tests"),
+        makeTextElement("p", "", error.message),
+      );
     } finally {
       runButton.disabled = false;
       runButton.innerHTML = 'Run tests <span aria-hidden="true">▶</span>';
     }
   }
 
-  runButton.addEventListener('click', runTests);
-  copyButton.addEventListener('click', async () => {
+  runButton.addEventListener("click", runTests);
+  copyButton.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(log.textContent);
-      copyButton.textContent = '✓';
-      window.setTimeout(() => { copyButton.textContent = '⧉'; }, 1600);
+      copyButton.textContent = "✓";
+      window.setTimeout(() => {
+        copyButton.textContent = "⧉";
+      }, 1600);
     } catch (_error) {
-      copyButton.textContent = '!';
+      copyButton.textContent = "!";
     }
   });
 }

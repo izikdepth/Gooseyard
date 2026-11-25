@@ -1,0 +1,156 @@
+/* Stage 1 palette cleanup. Components use shared semantic tokens. */
+:root {
+  --violet: var(--color-accent);
+  --violet-bright: var(--color-accent);
+  --green: var(--color-success);
+  --red: var(--color-danger);
+  --blue: var(--color-info);
+}
+
+.project-icon,
+.stage-status-dot,
+.brand-mark,
+.prompt-avatar,
+.editor-tab,
+.stage-tab.active::after,
+.preview-tabs .active,
+.wallet-spinner,
+.project-delete-toast button,
+.deploy-explorer-links a,
+.wallet-inline-button {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  box-shadow: none;
+}
+.brand-mark {
+  background: var(--color-accent);
+  color: var(--color-text-strong);
+}
+
+.status-dot,
+.wallet-network-dot,
+.wallet-account-dot,
+.project-status,
+.project-dot,
+.network-light,
+.saved-dot::before,
+.network-selected {
+  background: var(--color-info);
+  box-shadow: none;
+  color: var(--color-info);
+}
+
+.status-pill.passed,
+.status-text.passed,
+.test-result-icon.passed,
+.sidebar-health.connected,
+.wallet-state.connected,
+.connection-state.connected,
+.sidebar-health.connected .status-dot,
+.wallet-state.connected .status-dot,
+.deploy-preview > span:last-child,
+.test-pass {
+  color: var(--color-success);
+}
+.status-pill.passed,
+.test-result-icon.passed {
+  background: var(--color-success-soft);
+  border-color: var(--color-success);
+}
+.sidebar-health.connected .status-dot,
+.wallet-state.connected .status-dot {
+  background: var(--color-success);
+}
+
+.status-pill.failed,
+.status-text.failed,
+.test-result-icon.failed,
+.inline-status.error,
+.sidebar-health.error,
+.wallet-state.error,
+.connection-state.error,
+.context-menu .danger,
+.text-button.danger,
+.storage-warning,
+.error-state h3,
+.test-results.error-state h3,
+.deploy-result.error-state h3,
+.wallet-menu-item.danger {
+  color: var(--color-danger);
+}
+.status-pill.failed,
+.test-result-icon.failed,
+.error-state,
+.test-results.error-state,
+.deploy-result.error-state,
+.storage-warning {
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger);
+}
+.sidebar-health.error .status-dot,
+.wallet-state.error .status-dot {
+  background: var(--color-danger);
+}
+
+.network-option.active,
+.network-option.active .network-selected,
+.status-pill.running,
+.status-text.running,
+.inline-status.running,
+.wallet-main-button.connecting,
+.wallet-confirm-check,
+.wallet-spinner,
+.project-delete-toast button {
+  color: var(--color-accent);
+}
+.wallet-network-pill.mainnet,
+.network-light.mainnet,
+.deploy-warning,
+.confirm-dialog .button-warning,
+.mainnet-banner {
+  color: var(--color-warning);
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+.network-light.mainnet {
+  background: var(--color-warning);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+contract-editor:focus,
+.contract-prompt:focus,
+.field-stack input:focus,
+.field-stack select:focus,
+.deploy-field input:focus,
+.audit-provider select:focus,
+.audit-provider input:focus,
+.provider-form input:focus,
+.provider-form select:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-ring);
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
