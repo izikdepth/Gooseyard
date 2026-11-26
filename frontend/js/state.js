@@ -36,6 +36,8 @@ export function createProject(name) {
     auditFindings: [],
     deployHistory: [],
     history: [],
+    tree: { files: [], folders: [], expandedFolders: [""] },
+    openTabs: [],
     testRanAt: 0,
     testSourceHash: "",
     auditRanAt: 0,

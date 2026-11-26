@@ -2,6 +2,7 @@ import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
+import { ensureTree, packageDirectories, packageFiles } from "../files/model.js";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -9,6 +10,10 @@ import {
 } from "../config/networks.js";
 
 export function renderDeploy(container, project) {
+  ensureTree(project);
+  const primaryGno = project.tree.files.find((file) => /\.gno$/i.test(file.path));
+  if (primaryGno) project.source = primaryGno.content;
+
   container.innerHTML = `
     <div class="deploy-layout">
       <section class="deploy-main">
@@ -189,7 +194,12 @@ export function renderDeploy(container, project) {
     const sender = senderInput.value.trim();
     if (!project.source.trim() || !packagePath || !sender) return;
     const network = selectedNetwork === "mainnet" ? "gnoland-1" : "onyx-1";
-    const files = [{ name: "realm.gno", body: project.source }];
+    const directory = project.selectedPackage || packageDirectories(project)[0] || "";
+    const packageFileSet = packageFiles(project, directory);
+    const files = packageFileSet.map((file) => ({
+      name: directory ? file.path.slice(directory.length + 1) : file.path,
+      body: file.content,
+    }));
     const memo = container.querySelector("#deploy-memo")?.value.trim() || "";
     try {
       preparedDeploy = await prepareDeploy({
@@ -300,7 +310,12 @@ export function renderDeploy(container, project) {
 
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
     const memo = container.querySelector("#deploy-memo").value.trim();
-    const files = [{ name: "realm.gno", body: project.source }];
+    const directory = project.selectedPackage || packageDirectories(project)[0] || "";
+    const packageFileSet = packageFiles(project, directory);
+    const files = packageFileSet.map((file) => ({
+      name: directory ? file.path.slice(directory.length + 1) : file.path,
+      body: file.content,
+    }));
 
     deployButton.disabled = true;
     deployButton.textContent = "Preparing…";

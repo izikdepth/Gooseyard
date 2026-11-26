@@ -1,8 +1,8 @@
-// One client-side persistence layer for Nubia. No other file should access localStorage or IndexedDB.
+import { ensureTree, validateProject } from './files/model.js';
 
 const PREFIX = 'nubia:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 const PROJECT_DB = 'nubia:v1:projects';
 const PROJECT_STORE = 'projects';
 const memory = new Map();
@@ -73,6 +73,9 @@ async function readProjectsFromDb() {
 async function projectsSave(project) {
   if (!project || !project.id) throw new Error('Project ID is required');
   const saved = { ...project, updatedAt: Number(project.updatedAt || Date.now()) };
+  ensureTree(saved);
+  const validationError = validateProject(saved);
+  if (validationError) throw new Error(validationError);
   try {
     const db = await openDatabase();
     await new Promise((resolve, reject) => {

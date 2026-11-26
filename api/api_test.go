@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -321,5 +322,130 @@ func TestChainTxProxyPendingAndRpcDown(t *testing.T) {
 	downServer.ServeHTTP(downResponse, downRequest)
 	if downResponse.Code != http.StatusBadGateway || !strings.Contains(downResponse.Body.String(), "RPC_UNAVAILABLE") {
 		t.Fatalf("expected structured RPC down 502, got %d: %s", downResponse.Code, downResponse.Body.String())
+	}
+}
+
+func TestParseGeneratedOperationsStageTwo(t *testing.T) {
+	jsonOutput := ` {"summary":"Vault draft","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault","reason":"Main realm"}]} `
+	parsed, format, err := parseGeneratedOperations(jsonOutput)
+	if err != nil || format != "json" || len(parsed.Operations) != 1 {
+		t.Fatalf("JSON parser failed: format=%q err=%v parsed=%#v", format, err, parsed)
+	}
+
+	delimited := "=== FILE: vault/vault.gno | reason: Main realm ===\npackage vault\n=== END FILE ==="
+	parsed, format, err = parseGeneratedOperations(delimited)
+	if err != nil || format != "delimited" || len(parsed.Operations) != 1 {
+		t.Fatalf("delimited parser failed: format=%q err=%v parsed=%#v", format, err, parsed)
+	}
+
+	operation, warning := fallbackGeneratedOperation("```gno\npackage vault\n```", "gno.land/r/demo/vault")
+	if operation.Path != "vault/vault.gno" || warning != "The AI response couldn't be split into files" {
+		t.Fatalf("fallback failed: operation=%#v warning=%q", operation, warning)
+	}
+}
+
+func TestNormalizeGeneratedPackageFilesStageThree(t *testing.T) {
+	operations := []GenerationOperation{
+		{Op: "create", Path: "vault/vault.gno", Content: "package wrong", Reason: "realm"},
+		{Op: "create", Path: "vault/gnomod.toml", Content: "module = \"bad\"", Reason: "model module"},
+	}
+	normalized, warnings, diagnostics := normalizeGeneratedPackageFiles("gno.land/r/demo/vault", operations)
+	if len(normalized) != 2 || !strings.Contains(strings.Join(warnings, " "), "replaced") {
+		t.Fatalf("gnomod.toml normalization failed: normalized=%#v warnings=%#v", normalized, warnings)
+	}
+	module := normalized[len(normalized)-1]
+	if module.Path != "vault/gnomod.toml" || !strings.Contains(module.Content, "gno.land/r/demo/vault") || !strings.Contains(module.Content, "gno = \"0.9\"") {
+		t.Fatalf("unexpected server module: %#v", module)
+	}
+	if len(diagnostics) != 1 || diagnostics[0].Severity != "warning" || !strings.Contains(diagnostics[0].Message, "does not match") {
+		t.Fatalf("package mismatch diagnostic missing: %#v", diagnostics)
+	}
+}
+
+func TestContextBudgetStageThree(t *testing.T) {
+	files := []GenerationContextFile{{Path: "vault/vault.gno", Content: strings.Repeat("x", 300000)}, {Path: "README.md", Content: "hello"}}
+	selected, warnings := contextBudget(files, nil, nil)
+	if len(selected) == 0 || len([]byte(selected[0].Content)) > defaultMaxContextFileBytes || len(warnings) == 0 {
+		t.Fatalf("context truncation failed: selected=%#v warnings=%#v", selected, warnings)
+	}
+}
+
+func TestGenerateV2ValidLegacyCompatibility(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		return Response{Message: `{"summary":"Vault draft","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault","reason":"Main realm"},{"op":"create","path":"vault/vault_test.gno","content":"package vault\nfunc TestVault() {}","reason":"Tests"}]}`}, nil
+	})
+	payload := `{"network":"onyx","name":"vault","package_path":"gno.land/r/demo/vault","prompt":"Create a vault","provider":"claude","api_key":"fake"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var out ContractGenerationResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Version != 2 || out.Source != "package vault" || !strings.Contains(out.Tests, "TestVault") || len(out.Operations) < 2 {
+		t.Fatalf("unexpected v2 response: %#v", out)
+	}
+}
+
+func TestGenerateMissingKeyAndOversizedContext(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) { return Response{Message: "ok"}, nil })
+	missing := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"prompt":"Create","provider":"claude"}`))
+	missingResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusBadRequest || !strings.Contains(missingResponse.Body.String(), "missing_api_key") {
+		t.Fatalf("missing key shape wrong: %d %s", missingResponse.Code, missingResponse.Body.String())
+	}
+
+	payload := `{"prompt":"Create","provider":"claude","api_key":"fake","context":{"files":[{"path":"x.gno","content":"` + strings.Repeat("x", defaultMaxContextFileBytes+1) + `"}]}}`
+	oversized := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(payload))
+	oversizedResponse := httptest.NewRecorder()
+	server.ServeHTTP(oversizedResponse, oversized)
+	if oversizedResponse.Code != http.StatusRequestEntityTooLarge || !strings.Contains(oversizedResponse.Body.String(), "size limit") {
+		t.Fatalf("oversized context shape wrong: %d %s", oversizedResponse.Code, oversizedResponse.Body.String())
+	}
+}
+
+func TestGenerateProviderTimeoutMapping(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
+	previous := os.Getenv("NUBIA_GENERATE_TIMEOUT_SECONDS")
+	_ = os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", "1")
+	defer os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", previous)
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"prompt":"Create","provider":"claude","api_key":"fake"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusGatewayTimeout || !strings.Contains(response.Body.String(), "timeout") {
+		t.Fatalf("timeout shape wrong: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestGenerateProviderRateLimitMapping(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		return Response{}, errors.New("provider returned 429 rate limit")
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"prompt":"Create","provider":"claude","api_key":"fake"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusTooManyRequests || !strings.Contains(response.Body.String(), "provider_rate_limited") {
+		t.Fatalf("rate-limit shape wrong: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestGenerateRepairCallCountStageFour(t *testing.T) {
+	calls := 0
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		calls++
+		if calls == 1 {
+			return Response{Message: "not valid output"}, nil
+		}
+		return Response{Message: `{"summary":"Fixed","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault","reason":"realm"}]}`}, nil
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"prompt":"Create","provider":"claude","api_key":"fake","package_path":"gno.land/r/demo/vault"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || calls != 2 {
+		t.Fatalf("repair call count wrong: calls=%d code=%d body=%s", calls, response.Code, response.Body.String())
 	}
 }

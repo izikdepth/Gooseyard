@@ -159,8 +159,24 @@ func writeFiles(name string, files []ProjectFile) (string, error) {
 
 // ProjectFile represents one deployable source file.
 type ProjectFile struct {
-	Name string
-	Body string
+	Name string `json:"name"`
+	Body string `json:"body"`
+}
+
+// TestFiles runs tests for the given project files.
+func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
+	pkgDir, err := writeFiles(name, files)
+	if err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
+	if gnoBinary == "" {
+		gnoBinary, err = exec.LookPath("gno")
+		if err != nil {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+	}
+	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
 }
 
 // BuildFiles validates and builds an exact set of project files.

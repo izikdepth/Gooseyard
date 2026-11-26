@@ -108,3 +108,13 @@ Cosmic Bull builds open on-chain software and development tooling for Gno.land. 
 <div align="center">
 <sub>Under active development — consult the source code and tests for current functionality.</sub>
 </div>
+
+## Contract generation API v2
+
+`POST /api/contracts/generate` now returns version 2 file operations. See [`API_GENERATION.md`](API_GENERATION.md) and [`schemas/generate-response.schema.json`](schemas/generate-response.schema.json).
+
+Legacy `source` and `tests` fields remain available for transition compatibility and are deprecated. The frontend should use `operations`, `warnings`, and `diagnostics`.
+
+Streaming is not available yet.
+
+Provider base URLs are intentionally not accepted to avoid SSRF. A future implementation would require HTTPS-only URLs, an allow-list, private/loopback/link-local blocking, DNS rebinding safeguards, and redirect limits.

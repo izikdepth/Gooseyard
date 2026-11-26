@@ -11,6 +11,12 @@ import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
 import { openPromptModal } from "../prompt-modal.js";
+import { ensureTree, packageDirectories } from "../files/model.js";
+import { renderExplorer } from "../files/explorer.js";
+import { ProjectEditor } from "../files/editor.js";
+import { WorkspaceConsole } from "../files/console.js";
+import { bindEditorKeys } from "../files/tabs.js";
+import { adaptLegacyGeneration, applyOperations, undoLastAI } from "../files/ai-ops.js";
 
 export async function renderWorkspace(app, projectId) {
   let projects = await storage.projects.list();

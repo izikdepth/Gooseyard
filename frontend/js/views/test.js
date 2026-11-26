@@ -1,6 +1,7 @@
 import { testContract } from "../api.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
+import { ensureTree, packageDirectories, packageFiles, syncLegacySource } from "../files/model.js";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -10,6 +11,9 @@ function makeTextElement(tag, className, text) {
 }
 
 export function renderTest(container, project) {
+  ensureTree(project);
+  syncLegacySource(project);
+
   container.innerHTML = `
     <div class="test-layout">
       <section class="test-main">
@@ -45,7 +49,10 @@ export function renderTest(container, project) {
   }
 
   async function runTests() {
-    if (!project.source.trim()) {
+    const directories = packageDirectories(project);
+    const directory = directories[0] || "";
+    const packageFileSet = packageFiles(project, directory);
+    if (!packageFileSet.length) {
       statusText.textContent = "No source";
       statusText.className = "status-text failed";
       results.className = "test-results error-state";
@@ -79,7 +86,7 @@ export function renderTest(container, project) {
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-|-$/g, "") || "nubia-contract",
-        source: project.source,
+        files: packageFileSet.map((file) => ({ name: file.path.split("/").pop(), body: file.content })),
       });
 
       const elapsed = ((performance.now() - started) / 1000).toFixed(1) + "s";
