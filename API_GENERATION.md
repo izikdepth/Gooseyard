@@ -29,7 +29,7 @@ Streaming is not available yet. `/generate/stream` is not implemented.
 
 Network aliases: `testnet` and `onyx` normalize to `onyx-1`; `mainnet` and `gno-mainnet` normalize to `gnoland-1`; an empty network defaults to `onyx-1`. Any other value is rejected.
 
-When `package_path` is omitted it is derived from `name`; the name is slugified (lowercase, non-alphanumerics to `-`, e.g. `Cosmic Vault` becomes `gno.land/r/demo/cosmic-vault`). An explicit `package_path` must match `gno.land/(r|p)/<namespace>/<name>` with lowercase segments.
+When `package_path` is omitted it is derived from `name`; the name is slugified into a valid package identifier (lowercase, non-alphanumerics to `_`, e.g. `Cosmic Vault` becomes `gno.land/r/demo/cosmic_vault`) — Gno package clauses cannot contain dashes. The required package clause is the final path component with `-` replaced by `_`; the generation prompts and server diagnostics enforce this. An explicit `package_path` must match `gno.land/(r|p)/<namespace>/<name>` with lowercase segments.
 
 ## Fix endpoint
 
@@ -65,15 +65,21 @@ The machine-readable schema is `schemas/generate-response.schema.json`.
   "prompt": "Create a Gno vault realm",
   "message": "Contract source was generated with Cosmic Bull reuse guidance and Gno test expectations.",
   "summary": "Created a vault realm, test, module and README.",
+  "analysis": "{\"understanding\":\"...\",\"package_name\":\"vault\",...}",
   "operations": [
     { "op": "create", "path": "vault/vault.gno", "content": "package vault", "reason": "Main vault realm" }
   ],
   "warnings": [],
   "diagnostics": [],
+  "test": { "status": "passed", "command": "gno test .", "output": "ok  .  4.9s" },
   "source": "package vault",
   "tests": ""
 }
 ```
+
+`analysis` is the planning-phase output: before generating, the backend consults the read-only Gno MCP (function lists of allowlisted realms), combines it with the Nubia workflow prompts, and asks the model to analyze the request and produce an explicit build plan. The plan then drives code generation. Disable with `"discover": false` in the request or `NUBIA_DISCOVERY_PHASE=0` server-wide.
+
+`test` carries the automatic `gno test` run over the generated files (`"auto_test": false` or `NUBIA_AUTO_TEST=0` to skip). Status is `passed`, `failed`, or `unavailable` (toolchain not installed). Transient provider failures (DePIN SLA timeouts, offline models, gateway 500/502/503/504) are retried automatically; failures pass the provider's message through to the client.
 
 `source` and `tests` are deprecated transition fields. Existing clients may continue to use them for one transition release. `source` contains the primary non-test `.gno` operation content; `tests` contains the primary `_test.gno` content.
 
@@ -87,7 +93,7 @@ The machine-readable schema is `schemas/generate-response.schema.json`.
 - 100 context files
 - 256 KB per context file
 - 2 MB context content total
-- 120-second provider deadline by default
+- 480-second provider deadline by default (two-phase planning + generation)
 
 Environment overrides:
 
@@ -103,6 +109,12 @@ Environment overrides:
 - `NUBIA_GENERATE_RATE_LIMIT`
 - `NUBIA_GENERATE_RATE_WINDOW_SECONDS`
 - `NUBIA_HTTP_WRITE_TIMEOUT_SECONDS` (HTTP server write timeout; default 600)
+- `NUBIA_PROVIDER_ATTEMPTS` (retry attempts for transient provider failures; default 3)
+- `NUBIA_PROVIDER_HTTP_TIMEOUT_SECONDS` (per-call provider HTTP timeout; default 180)
+- `NUBIA_DISCOVERY_PHASE` (`0` disables the MCP-informed planning phase; default on)
+- `NUBIA_AUTO_TEST` (`0` disables the automatic gno test run; default on)
+- `NUBIA_DISCOVERY_REALMS` (comma-separated realms the planning phase reads via MCP)
+- `NUBIA_QUAVENCE_BASE_URL` / `NUBIA_OPENAI_BASE_URL` / `NUBIA_ANTHROPIC_BASE_URL` (operator overrides for provider endpoints; staging/testing only)
 - `TRUST_PROXY` (`1` to trust `X-Forwarded-For` for rate limiting; off by default)
 
 Allowed response file types: `.gno`, `_test.gno`, `_filetest.gno`, `gnomod.toml`, `.md`, `.toml`, `.json`, `.txt`. `gnowork.toml` and other file types are rejected.

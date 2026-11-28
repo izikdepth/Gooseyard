@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-func TestQuavenceProviderUsesQuavenceEndpointAndGPT6Default(t *testing.T) {
+func TestQuavenceProviderUsesQuavenceEndpointAndDefaultModel(t *testing.T) {
 	provider, err := QuavenceProvider("qvnc_live_test", "")
 	if err != nil {
 		t.Fatalf("unexpected provider error: %v", err)
@@ -12,7 +12,7 @@ func TestQuavenceProviderUsesQuavenceEndpointAndGPT6Default(t *testing.T) {
 	if provider.endpoint() != "https://quavence.com/v1/chat/completions" {
 		t.Fatalf("unexpected endpoint: %s", provider.endpoint())
 	}
-	if provider.Name() != "gpt-6" {
+	if provider.Name() != QuavenceDefaultModel {
 		t.Fatalf("unexpected model: %s", provider.Name())
 	}
 }

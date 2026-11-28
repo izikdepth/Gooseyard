@@ -29,16 +29,36 @@ var packageClausePattern = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_][A-Za
 
 var nonAlphaNumPattern = regexp.MustCompile(`[^a-z0-9]+`)
 
-// slugPackageName turns a free-form project name into a valid lowercase Gno
-// package path component (the same convention the deploy stage uses).
+// slugPackageName turns a free-form project name into a valid Gno package
+// path component AND package clause. Underscores (not dashes) are used
+// because the package clause must be a valid Go-style identifier.
 func slugPackageName(name string) string {
 	slug := strings.ToLower(strings.TrimSpace(name))
-	slug = nonAlphaNumPattern.ReplaceAllString(slug, "-")
-	slug = strings.Trim(slug, "-")
+	slug = nonAlphaNumPattern.ReplaceAllString(slug, "_")
+	slug = strings.Trim(slug, "_")
 	if slug == "" {
-		return "nubia-contract"
+		return "nubia_contract"
 	}
 	return slug
+}
+
+// packageClauseFor derives the required package clause for a package path:
+// the final component with dashes converted to underscores (clauses cannot
+// contain hyphens even when the path does).
+func packageClauseFor(packagePath string) string {
+	base := packagePathBase(packagePath)
+	clause := strings.ReplaceAll(strings.ToLower(base), "-", "_")
+	if clause == "" || !regexp.MustCompile(`^[a-z][a-z0-9_]*$`).MatchString(clause) {
+		if len(clause) > 0 && clause[0] >= '0' && clause[0] <= '9' {
+			clause = "p" + clause
+		} else {
+			clause = strings.Trim(clause, "_")
+		}
+		if clause == "" {
+			clause = "nubia_contract"
+		}
+	}
+	return clause
 }
 
 func envInt(name string, fallback int) int {
@@ -264,8 +284,8 @@ func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationO
 		lower := strings.ToLower(op.Path)
 		if strings.HasSuffix(lower, ".gno") {
 			match := packageClausePattern.FindStringSubmatch(op.Content)
-			if match != nil && finalName != "" && match[1] != finalName {
-				diagnostics = append(diagnostics, GenerationDiagnostic{Path: op.Path, Line: 1, Severity: "warning", Message: "Package clause " + match[1] + " does not match package name " + finalName + "."})
+			if match != nil && finalName != "" && match[1] != packageClauseFor(packagePath) {
+				diagnostics = append(diagnostics, GenerationDiagnostic{Path: op.Path, Line: 1, Severity: "warning", Message: "Package clause " + match[1] + " does not match package name " + packageClauseFor(packagePath) + "."})
 			}
 		}
 	}
@@ -366,8 +386,16 @@ type parsedGenerationEnvelope struct {
 
 var delimitedFilePattern = regexp.MustCompile(`(?s)=== FILE:\s*(.*?)\|\s*reason:\s*(.*?)\s*===\s*(.*?)\s*=== END FILE ===`)
 
+// Reasoning models (qwen3 and similar) wrap chain-of-thought in <think>
+// blocks; they must never leak into parsing.
+var thinkPattern = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)`)
+
+func stripThinkingBlocks(text string) string {
+	return thinkPattern.ReplaceAllString(text, "")
+}
+
 func stripMarkdownFences(text string) string {
-	text = strings.TrimSpace(text)
+	text = stripThinkingBlocks(strings.TrimSpace(text))
 	opening := regexp.MustCompile("(?is)^\\s*`{3}(?:json|gno|text)?\\s*")
 	closing := regexp.MustCompile("(?is)`{3}\\s*$")
 	text = opening.ReplaceAllString(text, "")
@@ -434,9 +462,11 @@ func fallbackGeneratedOperation(raw, packagePath string) (GenerationOperation, s
 }
 
 func generationTimeout() (int64, error) {
-	seconds := envInt("NUBIA_GENERATE_TIMEOUT_SECONDS", 120)
+	// Default covers the two-phase flow (planning + generation) with small
+	// DePIN-hosted models, which answer slowly even when healthy.
+	seconds := envInt("NUBIA_GENERATE_TIMEOUT_SECONDS", 480)
 	if seconds < 1 {
-		return 120, nil
+		return 480, nil
 	}
 	return int64(seconds), nil
 }

@@ -2,7 +2,7 @@ import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, packageFiles } from "../files/model.js";
+import { ensureTree, packageDirectories, packageFiles, slugName } from "../files/model.js";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -23,7 +23,7 @@ export function renderDeploy(container, project) {
           <div class="deploy-field"><label for="deploy-network">Network</label><div class="network-options"><button class="network-option active" type="button" data-network="testnet"><span class="network-light"></span><div><strong>Onyx testnet</strong><small>onyx-1 · recommended</small></div><span class="network-selected">Selected</span></button><button class="network-option" type="button" data-network="mainnet"><span class="network-light mainnet"></span><div><strong>Gno mainnet</strong><small>Real funds · explicit confirmation</small></div><span class="network-selected">Mainnet</span></button></div></div>
 
           <div class="deploy-grid">
-            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="gno.land/r/nubia/${safeName(project.name)}" /></div>
+            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="gno.land/r/nubia/${slugName(project.name)}" /></div>
             <div class="deploy-field"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" placeholder="Connect Adena or enter g1…" /><button id="deploy-connect-wallet" class="wallet-inline-button" type="button">Connect Adena</button></div>
           </div>
 
@@ -613,14 +613,6 @@ export function renderDeploy(container, project) {
   }
 }
 
-function safeName(name) {
-  return (
-    String(name)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "nubia-contract"
-  );
-}
 
 function makeLabel(text) {
   const element = document.createElement("span");

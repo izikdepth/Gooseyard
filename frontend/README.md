@@ -28,10 +28,12 @@ The frontend expects the backend at `http://localhost:8080` by default. Change i
 ## Verify the stages
 
 1. Open `#/app` and confirm projects, sidebar, stage tabs, Ctrl/Cmd+K palette, Ctrl/Cmd+P quick file search, and backend connection state work.
-2. Open **Create**, enter a contract description (Ctrl/Cmd+K or the Generate button), choose a provider, and generate source. Generated files land in the explorer with an AI badge; edits to modified files open an Accept/Reject diff review.
-3. Edit the source and open **Test**. Run tests or a build-only check and verify pass/fail status and log output. Tab badges show pass/fail counts and a "stale" marker when the code changed after the run.
-4. Open **Audit**, run the AI audit, click findings to select the returned line, dismiss/restore them, and use Fix with AI to review a proposed patch before applying it.
-5. Open **Deploy**, review testnet defaults, connect Adena, prepare the package, and review the rough fee. Pre-flight checks warn when tests failed or critical findings are open. Adena signs and broadcasts with DoContract; the frontend polls the backend RPC proxy until confirmation. Mainnet requires explicit confirmation.
+2. In `#/settings`, add a provider (Claude, ChatGPT, or Quavence). Endpoints and models are managed by Nubia — you only enter an API key. Keys are session-only by default.
+3. Open **Create**, enter a contract description (Ctrl/Cmd+K or the Generate button), and generate source. The backend first analyzes the request using the read-only Gno MCP and produces a build plan (shown in the console), then generates the files. Files land in the explorer with AI badges; edits to modified files open an Accept/Reject diff review.
+4. After generation the backend runs `gno test` automatically (result shown in the console and the Test tab), and Nubia runs an AI audit with the same credentials (findings appear on the Audit tab).
+5. Edit the source and open **Test**. Run tests or a build-only check and verify pass/fail status and log output. Tab badges show pass/fail counts and a "stale" marker when the code changed after the run.
+6. Open **Audit**, review findings by severity, click to jump to the line, dismiss/restore them, and use Fix with AI to review a proposed patch before applying it.
+7. Open **Deploy**, review testnet defaults, connect Adena, prepare the package, and review the rough fee. Pre-flight checks warn when tests failed or critical findings are open. Adena signs and broadcasts with DoContract; the frontend polls the backend RPC proxy until confirmation. Mainnet requires explicit confirmation.
 
 ## Security and limitations
 

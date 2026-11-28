@@ -60,10 +60,11 @@ func writeSource(name, source string) (string, error) {
 	return pkgDir, nil
 }
 
-func runCommand(ctx context.Context, timeout time.Duration, name string, args ...string) Result {
+func runCommand(ctx context.Context, timeout time.Duration, dir string, name string, args ...string) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	command := strings.Join(append([]string{name}, args...), " ")
 	text := strings.TrimSpace(string(output))
@@ -95,6 +96,10 @@ func resolveGnoBinary() (string, error) {
 	return gnoBinary, nil
 }
 
+// gnoBuildArgs returns the compile-only check. Modern gno CLI has no `build`
+// subcommand; `gno test -run '^$'` compiles the package and runs no tests.
+func gnoBuildArgs() []string { return []string{"test", "-run", "^$", "."} }
+
 func Build(ctx context.Context, name, source string) Result {
 	pkgDir, err := writeSource(name, source)
 	if err != nil {
@@ -105,7 +110,7 @@ func Build(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
+	return runCommand(ctx, 2*time.Minute, pkgDir, gnoBinary, gnoBuildArgs()...)
 }
 
 func Test(ctx context.Context, name, source string) Result {
@@ -118,7 +123,7 @@ func Test(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
+	return runCommand(ctx, 5*time.Minute, pkgDir, gnoBinary, "test", ".")
 }
 
 func Preview(ctx context.Context, name, source string) Result {
@@ -213,7 +218,7 @@ func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
+	return runCommand(ctx, 5*time.Minute, pkgDir, gnoBinary, "test", ".")
 }
 
 // BuildFiles validates and builds an exact set of project files.
@@ -227,5 +232,5 @@ func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
+	return runCommand(ctx, 2*time.Minute, pkgDir, gnoBinary, gnoBuildArgs()...)
 }

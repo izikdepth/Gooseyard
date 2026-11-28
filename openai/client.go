@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +18,50 @@ import (
 
 const DefaultBaseURL = "https://api.openai.com/v1"
 const DefaultModel = "gpt-6"
+
+// defaultProviderAttempts covers transient DePIN-style failures where no
+// worker answered within the SLA (502/503/504 or a refunded hold).
+const defaultProviderAttempts = 3
+
+func providerAttempts() int {
+	value := strings.TrimSpace(os.Getenv("NUBIA_PROVIDER_ATTEMPTS"))
+	if value == "" {
+		return defaultProviderAttempts
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 {
+		return defaultProviderAttempts
+	}
+	return parsed
+}
+
+func providerHTTPTimeout() time.Duration {
+	value := strings.TrimSpace(os.Getenv("NUBIA_PROVIDER_HTTP_TIMEOUT_SECONDS"))
+	seconds := 180
+	if value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 10 {
+			seconds = parsed
+		}
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// isTransientProviderFailure reports whether the response looks like a
+// temporary capacity/SLA failure worth retrying.
+func isTransientProviderFailure(statusCode int, body []byte) bool {
+	if statusCode == 502 || statusCode == 503 || statusCode == 504 {
+		return true
+	}
+	// A 500 with a small plain-text body is the DePIN gateway answering
+	// "no workers right now"; genuine server errors return structured JSON.
+	if statusCode == 500 && len(bytes.TrimSpace(body)) < 512 && !json.Valid(bytes.TrimSpace(body)) {
+		return true
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "compute_timeout_refunded") ||
+		strings.Contains(lower, "model_unavailable") ||
+		strings.Contains(lower, "no available compute worker")
+}
 
 type Provider struct {
 	APIKey  string
@@ -128,34 +174,9 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 		if err != nil {
 			return "", err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+		raw, err := p.postChat(ctx, body)
 		if err != nil {
 			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+p.APIKey)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-
-		httpClient := &http.Client{Timeout: 120 * time.Second}
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("call OpenAI-compatible API: %w", err)
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return "", readErr
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			var apiErr struct {
-				Error *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
-				return "", fmt.Errorf("OpenAI-compatible API: %s", apiErr.Error.Message)
-			}
-			return "", fmt.Errorf("OpenAI-compatible API returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 		}
 
 		var result chatResponse
@@ -193,16 +214,142 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 	return "", fmt.Errorf("exceeded tool loop limit of %d turns", maxTurns)
 }
 
+// postChat performs one chat-completions call with retries on transient
+// DePIN-style failures (offline model, SLA timeouts). Returns the raw body.
+func (p Provider) postChat(ctx context.Context, body []byte) ([]byte, error) {
+	httpClient := &http.Client{Timeout: providerHTTPTimeout()}
+	var raw []byte
+	var lastStatus int
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	for attempt := 1; attempt <= providerAttempts(); attempt++ {
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			// Transport errors (timeouts, connection resets) are transient.
+			if attempt < providerAttempts() {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Duration(attempt) * 2 * time.Second):
+				}
+				req, err = http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+				if err != nil {
+					return nil, err
+				}
+				req.Header.Set("Authorization", "Bearer "+p.APIKey)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json")
+				continue
+			}
+			return nil, fmt.Errorf("call OpenAI-compatible API: %w", err)
+		}
+		readErr := func() error {
+			defer resp.Body.Close()
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			if readErr != nil {
+				return readErr
+			}
+			raw = body
+			lastStatus = resp.StatusCode
+			return nil
+		}()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if lastStatus >= 200 && lastStatus < 300 {
+			return raw, nil
+		}
+		if attempt < providerAttempts() && isTransientProviderFailure(lastStatus, raw) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 2 * time.Second):
+			}
+			req, err = http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+p.APIKey)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json")
+			continue
+		}
+		var apiErr struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
+			return nil, fmt.Errorf("OpenAI-compatible API: %s", apiErr.Error.Message)
+		}
+		return nil, fmt.Errorf("OpenAI-compatible API returned %s: %s", http.StatusText(lastStatus), strings.TrimSpace(string(raw)))
+	}
+	return nil, fmt.Errorf("OpenAI-compatible API returned %s after %d attempts", http.StatusText(lastStatus), providerAttempts())
+}
+
+// Complete performs a single tool-less completion (used by the planning phase).
+func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	payload := chatRequest{Model: p.Name(), Messages: []chatMessage{{Role: "user", Content: prompt}}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	raw, err := p.postChat(ctx, body)
+	if err != nil {
+		return "", err
+	}
+	var result chatResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", fmt.Errorf("decode OpenAI-compatible response: %w", err)
+	}
+	if len(result.Choices) == 0 {
+		return "", errorsNoChoices()
+	}
+	text := strings.TrimSpace(result.Choices[0].Message.Content)
+	if text == "" {
+		return "", fmt.Errorf("OpenAI-compatible API returned no text")
+	}
+	return text, nil
+}
+
 func errorsNoChoices() error { return fmt.Errorf("OpenAI-compatible API returned no choices") }
+
+// Provider presets: operators can override endpoints for staging/tests via
+// env, but users never enter base URLs or models — only API keys.
+const QuavenceBaseURL = "https://quavence.com/v1"
+const QuavenceDefaultModel = "qwen/qwen3-vl-8b"
+
+func quavenceBaseURL() string {
+	if value := strings.TrimSpace(os.Getenv("NUBIA_QUAVENCE_BASE_URL")); value != "" {
+		return value
+	}
+	return QuavenceBaseURL
+}
+
+func openAIBaseURL() string {
+	if value := strings.TrimSpace(os.Getenv("NUBIA_OPENAI_BASE_URL")); value != "" {
+		return value
+	}
+	return DefaultBaseURL
+}
 
 func QuavenceProvider(apiKey, model string) (Provider, error) {
 	provider := Provider{
 		APIKey:  strings.TrimSpace(apiKey),
 		Model:   strings.TrimSpace(model),
-		BaseURL: "https://quavence.com/v1",
+		BaseURL: quavenceBaseURL(),
 	}
 	if strings.TrimSpace(provider.Model) == "" {
-		provider.Model = DefaultModel
+		provider.Model = QuavenceDefaultModel
 	}
 	if err := provider.Validate(); err != nil {
 		return Provider{}, fmt.Errorf("quavence credentials: %w", err)
@@ -220,7 +367,7 @@ func OpenAIProvider(apiKey, model, baseURL string) (Provider, error) {
 		provider.Model = DefaultModel
 	}
 	if strings.TrimSpace(provider.BaseURL) == "" {
-		provider.BaseURL = DefaultBaseURL
+		provider.BaseURL = openAIBaseURL()
 	}
 	if err := provider.Validate(); err != nil {
 		return Provider{}, fmt.Errorf("openai credentials: %w", err)

@@ -51,10 +51,10 @@ test('packageDirectories falls back to the root for non-package files', () => {
 });
 
 test('slugName produces valid package name components', () => {
-  assert.equal(slugName('Cosmic Vault'), 'cosmic-vault');
-  assert.equal(slugName('  My_Realm! '), 'my-realm');
-  assert.equal(slugName('!!!'), 'nubia-contract');
-  assert.equal(slugName(''), 'nubia-contract');
+  assert.equal(slugName('Cosmic Vault'), 'cosmic_vault');
+  assert.equal(slugName('  My_Realm! '), 'my_realm');
+  assert.equal(slugName('!!!'), 'nubia_contract');
+  assert.equal(slugName(''), 'nubia_contract');
 });
 
 test('validatePath rejects traversal and invalid names', () => {

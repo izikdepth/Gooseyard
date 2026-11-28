@@ -447,7 +447,7 @@ func TestGenerateNetworkAliases(t *testing.T) {
 
 func TestGenerateSlugsNameIntoPackagePath(t *testing.T) {
 	server := New(func(ctx context.Context, req Request) (Response, error) {
-		return Response{Message: `{"summary":"ok","operations":[{"op":"create","path":"cosmic-vault/cosmic-vault.gno","content":"package cosmic-vault","reason":"realm"}]}`}, nil
+		return Response{Message: `{"summary":"ok","operations":[{"op":"create","path":"cosmic_vault/cosmic_vault.gno","content":"package cosmic_vault","reason":"realm"}]}`}, nil
 	})
 	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"name":"Cosmic Vault","prompt":"Create a vault","provider":"claude","api_key":"fake"}`))
 	response := httptest.NewRecorder()
@@ -459,13 +459,25 @@ func TestGenerateSlugsNameIntoPackagePath(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.PackagePath != "gno.land/r/demo/cosmic-vault" {
+	if out.PackagePath != "gno.land/r/demo/cosmic_vault" {
 		t.Fatalf("package path not slugged: %q", out.PackagePath)
 	}
 	for _, op := range out.Operations {
 		if strings.Contains(op.Path, " ") || strings.Contains(op.Path, "Vault") {
 			t.Fatalf("operation path not slugged: %q", op.Path)
 		}
+	}
+}
+
+func TestPackageClauseForDashes(t *testing.T) {
+	if got := packageClauseFor("gno.land/r/demo/cosmic-vault"); got != "cosmic_vault" {
+		t.Fatalf("clause = %q, want cosmic_vault", got)
+	}
+	if got := packageClauseFor("gno.land/r/demo/counter"); got != "counter" {
+		t.Fatalf("clause = %q, want counter", got)
+	}
+	if got := packageClauseFor("gno.land/r/demo/9lives"); got != "p9lives" {
+		t.Fatalf("clause = %q, want p9lives", got)
 	}
 }
 

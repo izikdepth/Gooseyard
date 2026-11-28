@@ -364,14 +364,13 @@ async function renderProviderList() {
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'provider-empty';
-    empty.innerHTML = '<p>No providers saved.</p><div class="provider-presets" aria-label="Provider presets"><button type="button" class="button button-secondary preset-chip" data-preset="quavence">Quavence</button><button type="button" class="button button-secondary preset-chip" data-preset="openai">OpenAI-compatible</button><button type="button" class="button button-secondary preset-chip" data-preset="anthropic">Anthropic-compatible</button></div>';
+    empty.innerHTML = '<p>No providers saved.</p><div class="provider-presets" aria-label="Provider presets"><button type="button" class="button button-secondary preset-chip" data-preset="quavence">Quavence</button><button type="button" class="button button-secondary preset-chip" data-preset="openai">ChatGPT (OpenAI)</button><button type="button" class="button button-secondary preset-chip" data-preset="anthropic">Claude (Anthropic)</button></div>';
     list.appendChild(empty);
     empty.querySelectorAll('[data-preset]').forEach((chip) => chip.addEventListener('click', () => {
       const preset = chip.dataset.preset;
       openProviderEditor({
         kind: preset === 'anthropic' ? 'claude' : preset,
-        label: preset === 'quavence' ? 'Quavence' : preset === 'openai' ? 'OpenAI-compatible' : 'Anthropic-compatible',
-        baseUrl: preset === 'quavence' ? 'https://quavence.com' : ''
+        label: preset === 'quavence' ? 'Quavence' : preset === 'openai' ? 'ChatGPT' : 'Claude'
       }, renderProviderList);
     }));
   }
@@ -480,6 +479,13 @@ function closeProviderMenus() {
 
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeProviderMenus(); });
 
+// Provider presets: Nubia manages endpoints and models; users only add keys.
+const PROVIDER_PRESETS = Object.freeze({
+  claude: { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514', label: 'Anthropic' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6', label: 'OpenAI' },
+  quavence: { baseUrl: 'https://quavence.com/v1', model: 'qwen/qwen3-vl-8b', label: 'Quavence' }
+});
+
 function openProviderEditor(existing, onSave) {
   const modal = document.createElement('div');
   modal.className = 'settings-confirm-backdrop';
@@ -488,9 +494,8 @@ function openProviderEditor(existing, onSave) {
       <h2 id="provider-editor-title">${existing ? 'Edit provider' : 'Add provider'}</h2>
       <div class="provider-form">
         <label>Label<input id="provider-label" type="text" /></label>
-        <label>Provider<select id="provider-kind"><option value="claude">Claude</option><option value="openai">ChatGPT</option><option value="quavence">Quavence</option></select></label>
-        <label>Base URL<input id="provider-base-url" type="url" /></label>
-        <label>Model ID<input id="provider-model" type="text" /></label>
+        <label>Provider<select id="provider-kind"><option value="claude">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option><option value="quavence">Quavence</option></select></label>
+        <div id="provider-endpoint-note" class="field-note"></div>
         <label>API key<input id="provider-key" type="password" autocomplete="off" /></label>
         <label class="provider-session-choice"><input id="provider-session-key" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
         <label class="provider-session-choice"><input id="provider-passphrase-key" type="checkbox" /><span>Protect this key with a passphrase</span></label>
@@ -500,23 +505,33 @@ function openProviderEditor(existing, onSave) {
     </div>`;
   document.body.appendChild(modal);
 
+  const kindSelect = modal.querySelector('#provider-kind');
+  const endpointNote = modal.querySelector('#provider-endpoint-note');
+  function renderEndpointNote() {
+    const preset = PROVIDER_PRESETS[kindSelect.value];
+    endpointNote.textContent = preset
+      ? `Endpoint and model are managed by Nubia — ${preset.baseUrl} · ${preset.model}. Just add your API key.`
+      : '';
+  }
+  kindSelect.addEventListener('change', renderEndpointNote);
+
   modal.querySelector('#provider-label').value = existing?.label || '';
-  modal.querySelector('#provider-kind').value = existing?.kind || 'openai';
-  modal.querySelector('#provider-base-url').value = existing?.baseUrl || '';
-  modal.querySelector('#provider-model').value = existing?.modelId || '';
+  kindSelect.value = existing?.kind || 'openai';
+  renderEndpointNote();
 
   modal.querySelector('#provider-cancel').addEventListener('click', () => modal.remove());
   modal.querySelector('#provider-save').addEventListener('click', async () => {
     const labelInput = modal.querySelector('#provider-label');
     const label = labelInput.value.trim();
     if (!label) { labelInput.focus(); return; }
+    const preset = PROVIDER_PRESETS[kindSelect.value];
     try {
       const saved = await providers.saveProvider({
         id: existing?.id,
         label,
-        kind: modal.querySelector('#provider-kind').value,
-        baseUrl: modal.querySelector('#provider-base-url').value.trim(),
-        modelId: modal.querySelector('#provider-model').value.trim()
+        kind: kindSelect.value,
+        baseUrl: preset?.baseUrl || '',
+        modelId: preset?.model || ''
       });
       const apiKey = modal.querySelector('#provider-key').value;
       if (apiKey && modal.querySelector('#provider-passphrase-key').checked) {

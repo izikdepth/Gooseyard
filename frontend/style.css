@@ -116,7 +116,7 @@ a {
   box-shadow: 0 8px 24px rgba(255, 255, 255, 0.06);
 }
 .button-primary:hover {
-  background: #fff;
+  background: var(--color-text-strong);
 }
 .button-secondary {
   background: rgba(255, 255, 255, 0.025);
@@ -569,7 +569,7 @@ a {
 }
 .footer-highlight:hover,
 .footer-highlight:focus-visible {
-  color: #fff;
+  color: var(--color-text-strong);
   text-decoration-line: underline;
   text-decoration-color: currentColor;
 }

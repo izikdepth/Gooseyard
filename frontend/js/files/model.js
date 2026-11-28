@@ -128,13 +128,15 @@ export function packageFiles(project, directory) {
   });
 }
 
-// Slugify a project name into a valid Gno package path component.
+// Slugify a project name into a valid Gno package path component AND
+// package clause. Underscores, not dashes: the package clause must be a
+// valid Go-style identifier.
 export function slugName(name) {
   return (
     String(name)
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "nubia-contract"
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "nubia_contract"
   );
 }
 

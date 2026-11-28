@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"Nubia/llm"
@@ -18,6 +19,15 @@ import (
 
 const DefaultModel = "claude-sonnet-4-20250514"
 
+// anthropicBaseURL returns the operator override for staging/tests when set;
+// users never configure endpoints.
+func anthropicBaseURL() string {
+	if value := strings.TrimSpace(os.Getenv("NUBIA_ANTHROPIC_BASE_URL")); value != "" {
+		return value
+	}
+	return ""
+}
+
 type Provider struct {
 	APIKey string
 	Model  string
@@ -31,7 +41,11 @@ func (p Provider) Name() string {
 }
 
 func (p Provider) Client() anthropic.Client {
-	return anthropic.NewClient(option.WithAPIKey(p.APIKey))
+	options := []option.RequestOption{option.WithAPIKey(p.APIKey)}
+	if base := anthropicBaseURL(); base != "" {
+		options = append(options, option.WithBaseURL(base))
+	}
+	return anthropic.NewClient(options...)
 }
 
 func (p Provider) ConvertTools(tools []llm.Tool) any {

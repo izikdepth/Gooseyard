@@ -6,6 +6,9 @@ import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
 import { slugName } from "../files/model.js";
 import { openQuickSearch } from "../files/search.js";
+import { sourceHash } from "../source-state.js";
+
+const sourceStateModule = { sourceHash };
 
 function escapeText(value) {
   const div = document.createElement("div");
@@ -267,7 +270,64 @@ export async function renderCreate(container, project) {
           }
         }
       }
+      // Expand folders that received files so new code is visible.
+      const expanded = new Set(project.tree.expandedFolders || []);
+      for (const op of operations) {
+        if (op.path.includes("/"))
+          expanded.add(op.path.split("/").slice(0, -1).join("/"));
+      }
+      project.tree.expandedFolders = [...expanded];
       explorer.render();
+
+      // Show the planning-phase analysis in the console.
+      if (result.analysis) {
+        const { summarizeAnalysis } = await import("../auto-pipeline.js");
+        const summary = summarizeAnalysis(result.analysis);
+        if (summary) consolePanel.add("Plan", summary, "info");
+      }
+
+      // Record the server-side auto-test result on the project.
+      if (result.test) {
+        const test = result.test;
+        project.testResults = {
+          status: test.status || "failed",
+          command: test.command || "",
+          output: test.output || "",
+          error: test.error || "",
+          ranAt: Date.now(),
+        };
+        project.testSourceHash = sourceStateModule.sourceHash(
+          (project.tree.files.find((file) => file.path === "realm.gno") ||
+            project.tree.files.find((file) => /\.gno$/i.test(file.path)) ||
+            project.tree.files[0])?.content || "",
+        );
+        project.testRanAt = Date.now();
+        project.updatedAt = Date.now();
+        await storage.projects.save(project);
+        const status = test.status === "passed" ? "success" : test.status === "unavailable" ? "warning" : "error";
+        consolePanel.add(
+          "Tests",
+          `Auto-test: ${test.status}${test.status === "unavailable" ? " (install the gno toolchain for real results)" : ""}`,
+          status,
+        );
+        window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      }
+
+      // Auto-audit with the same credentials the generation used.
+      const { runAutoAudit } = await import("../auto-pipeline.js");
+      await runAutoAudit({
+        project,
+        consolePanel,
+        provider: event.detail?.provider || active?.kind || "claude",
+        apiKey,
+        model: event.detail?.model || active?.modelId || "",
+      });
+
+      window.dispatchEvent(
+        new CustomEvent("nubia:toast", {
+          detail: "AI file operations applied; modified files require review.",
+        }),
+      );
       window.dispatchEvent(
         new CustomEvent("nubia:toast", {
           detail: "AI file operations applied; modified files require review.",
