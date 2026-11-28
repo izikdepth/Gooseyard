@@ -263,7 +263,6 @@ export async function initialize() {
     const rawVersion = localStorage.getItem(SCHEMA_KEY);
     const version = rawVersion ? Number(JSON.parse(rawVersion)) : 0;
     if (version < CURRENT_SCHEMA_VERSION) await migrateLegacyData();
-    await remove('settings.backendUrl');
     await set('schema', CURRENT_SCHEMA_VERSION);
   } catch (error) {
     reportStorageError(error);

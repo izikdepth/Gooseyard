@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:mcp": "tsc -p cosmicbull-mcp/tsconfig.json",
+    "build:mcp": "npm run build --prefix cosmicbull-mcp",
     "test:mcp": "npm run build --prefix cosmicbull-mcp && node --test test/read-only-guard.test.mjs",
-    "test": "npm run test:mcp"
+    "test:frontend": "node --test test/frontend-model.test.mjs",
+    "test": "npm run test:mcp && npm run test:frontend"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

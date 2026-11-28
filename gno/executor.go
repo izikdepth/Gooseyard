@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,11 +41,17 @@ func writeSource(name, source string) (string, error) {
 	if base == "" {
 		base = filepath.Join(os.TempDir(), "nubia-gno")
 	}
-	pkgDir := filepath.Join(base, name)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	// Unique directory per request so stale files from earlier runs
+	// can never pollute this build or test.
+	pkgDir := filepath.Join(base, name+"-"+strconv.FormatInt(time.Now().UnixNano(), 10))
 	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "gno.mod"), []byte("module gno.land/r/nubia/"+name+"\n"), 0o600); err != nil {
+	moduleFile := "module = \"gno.land/r/nubia/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
+	if err := os.WriteFile(filepath.Join(pkgDir, "gnomod.toml"), []byte(moduleFile), 0o600); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(pkgDir, "realm.gno"), []byte(source), 0o600); err != nil {
@@ -69,18 +76,33 @@ func runCommand(ctx context.Context, timeout time.Duration, name string, args ..
 	return Result{Status: "passed", Command: command, Output: text}
 }
 
+// DefaultGnoVersion matches the module version the generation API writes.
+const DefaultGnoVersion = "0.9"
+
+// resolveGnoBinary returns the configured or discovered gno executable.
+func resolveGnoBinary() (string, error) {
+	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
+	if gnoBinary == "" {
+		path, err := exec.LookPath("gno")
+		if err != nil {
+			return "", nil //nolint:golint // callers report "unavailable"
+		}
+		return path, nil
+	}
+	if _, err := os.Stat(gnoBinary); err != nil {
+		return "", nil
+	}
+	return gnoBinary, nil
+}
+
 func Build(ctx context.Context, name, source string) Result {
 	pkgDir, err := writeSource(name, source)
 	if err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
-	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
-	if gnoBinary == "" {
-		gnoBinary, err = exec.LookPath("gno")
-		if err != nil {
-			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-		}
-	} else if _, err := os.Stat(gnoBinary); err != nil {
+	defer func() { _ = os.RemoveAll(pkgDir) }()
+	gnoBinary, resolveErr := resolveGnoBinary()
+	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
 	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)
@@ -91,12 +113,10 @@ func Test(ctx context.Context, name, source string) Result {
 	if err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
-	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
-	if gnoBinary == "" {
-		gnoBinary, err = exec.LookPath("gno")
-		if err != nil {
-			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-		}
+	defer func() { _ = os.RemoveAll(pkgDir) }()
+	gnoBinary, resolveErr := resolveGnoBinary()
+	if resolveErr != nil || gnoBinary == "" {
+		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
 	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
 }
@@ -134,9 +154,28 @@ func writeFiles(name string, files []ProjectFile) (string, error) {
 	if base == "" {
 		base = filepath.Join(os.TempDir(), "nubia-gno")
 	}
-	pkgDir := filepath.Join(base, name)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	// Unique directory per request so stale files from earlier runs
+	// can never pollute this build or test.
+	pkgDir := filepath.Join(base, name+"-"+strconv.FormatInt(time.Now().UnixNano(), 10))
 	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
 		return "", err
+	}
+	hasModuleFile := false
+	for _, file := range files {
+		lower := strings.ToLower(file.Name)
+		if lower == "gnomod.toml" || lower == "gno.mod" {
+			hasModuleFile = true
+			break
+		}
+	}
+	if !hasModuleFile {
+		moduleFile := "module = \"gno.land/r/nubia/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
+		if err := os.WriteFile(filepath.Join(pkgDir, "gnomod.toml"), []byte(moduleFile), 0o600); err != nil {
+			return "", err
+		}
 	}
 	for _, file := range files {
 		if file.Name == "" {
@@ -169,12 +208,10 @@ func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
-	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
-	if gnoBinary == "" {
-		gnoBinary, err = exec.LookPath("gno")
-		if err != nil {
-			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-		}
+	defer func() { _ = os.RemoveAll(pkgDir) }()
+	gnoBinary, resolveErr := resolveGnoBinary()
+	if resolveErr != nil || gnoBinary == "" {
+		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
 	return runCommand(ctx, 5*time.Minute, gnoBinary, "test", pkgDir)
 }
@@ -185,13 +222,9 @@ func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
-	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
-	if gnoBinary == "" {
-		gnoBinary, err = exec.LookPath("gno")
-		if err != nil {
-			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-		}
-	} else if _, err := os.Stat(gnoBinary); err != nil {
+	defer func() { _ = os.RemoveAll(pkgDir) }()
+	gnoBinary, resolveErr := resolveGnoBinary()
+	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
 	return runCommand(ctx, 2*time.Minute, gnoBinary, "build", pkgDir)

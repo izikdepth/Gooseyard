@@ -30,13 +30,27 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message =
-      typeof data === "object" && data?.error
-        ? data.error
-        : typeof data === "string" && data.trim()
-          ? data.trim()
-          : `Request failed (${response.status}).`;
-    throw new Error(message);
+    // Backend structured errors look like {error:{code,message,details?}};
+    // other endpoints return plain text. Produce a readable message for both.
+    let message = `Request failed (${response.status}).`;
+    let code = "";
+    if (data && typeof data === "object" && data.error) {
+      const backendError = data.error;
+      if (typeof backendError === "string") {
+        message = backendError;
+      } else {
+        code = backendError.code || "";
+        message = backendError.message || code || message;
+        if (Array.isArray(backendError.details) && backendError.details.length)
+          message += ` (${backendError.details.join("; ")})`;
+      }
+    } else if (typeof data === "string" && data.trim()) {
+      message = data.trim();
+    }
+    const error = new Error(message);
+    error.status = response.status;
+    if (code) error.code = code;
+    throw error;
   }
 
   return data;
@@ -97,13 +111,6 @@ export function getBalance(network, address) {
   );
 }
 
-export function deployContract(payload) {
-  return request("/api/contracts/deploy", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function chat(payload) {
   return request("/api/chat", {
     method: "POST",
@@ -111,21 +118,56 @@ export function chat(payload) {
   });
 }
 
-// ADAPTER ONLY: no fix/patch endpoint exists in the backend today.
-// Assumed future response: { proposedSource: string, explanation?: string }.
-// Wire this function to a real endpoint such as POST /api/contracts/fix or /api/contracts/patch.
-export async function requestContractFix(_payload) {
-  throw new Error(
-    "Fix-with-AI is unavailable: no backend fix/patch endpoint exists. The UI is ready for POST /api/contracts/fix or /api/contracts/patch.",
-  );
-}
-
-import { getNetwork } from "./config/networks.js";
-
-export async function getActiveBackendNetwork() {
-  return getNetwork(await storage.get("settings.network", "testnet"));
-}
-
-export function normalizeDeployNetwork(networkKey) {
-  return getNetwork(networkKey).chainId;
+// Fix-with-AI: POST /api/contracts/fix reuses the edit-mode generation
+// pipeline with one supplied file plus an audit finding or test failure.
+// Returns { proposedSource, explanation } for the review dialog.
+export async function requestContractFix(payload) {
+  const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
+    import("./providers.js"),
+    import("./storage.js"),
+    import("./config/networks.js"),
+  ]);
+  const active = await providers.getActive();
+  const apiKey = payload.apiKey || (active ? await providers.getKey(active.id) : "");
+  if (!apiKey)
+    throw new Error(
+      "Enter an API key in AI provider settings for this request.",
+    );
+  const networkKey = await storageModule.get("settings.network", "testnet");
+  const response = await request("/api/contracts/fix", {
+    method: "POST",
+    body: JSON.stringify({
+      network: getNetwork(networkKey).chainId,
+      package_path: payload.packagePath || "",
+      path: payload.path,
+      source: payload.fullFile,
+      finding: payload.finding
+        ? {
+            id: payload.finding.id || "finding",
+            severity: String(payload.finding.severity || "info"),
+            path: payload.path,
+            startLine: Number(payload.finding.line) || 0,
+            endLine: Number(payload.finding.line) || 0,
+            message:
+              `${payload.finding.title || ""}: ${payload.finding.description || ""}`.trim() ||
+              "Review this code.",
+          }
+        : null,
+      test_failure: payload.testFailure || "",
+      provider: payload.provider || active?.kind || "claude",
+      api_key: apiKey,
+      model: payload.model || active?.modelId || "",
+    }),
+  });
+  const operations = Array.isArray(response.operations) ? response.operations : [];
+  const isUpdate = (op) => op.op === "update" || op.op === "create" || op.action === "update";
+  const match =
+    operations.find((op) => isUpdate(op) && op.path === payload.path) ||
+    operations.find(isUpdate);
+  if (!match || !match.content)
+    throw new Error("The AI returned no proposed fix for this file.");
+  return {
+    proposedSource: match.content,
+    explanation: response.summary || match.reason || "",
+  };
 }

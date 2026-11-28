@@ -27,6 +27,20 @@ const (
 
 var packageClausePattern = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\s*$`)
 
+var nonAlphaNumPattern = regexp.MustCompile(`[^a-z0-9]+`)
+
+// slugPackageName turns a free-form project name into a valid lowercase Gno
+// package path component (the same convention the deploy stage uses).
+func slugPackageName(name string) string {
+	slug := strings.ToLower(strings.TrimSpace(name))
+	slug = nonAlphaNumPattern.ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		return "nubia-contract"
+	}
+	return slug
+}
+
 func envInt(name string, fallback int) int {
 	value := strings.TrimSpace(os.Getenv(name))
 	if value == "" {
@@ -462,6 +476,8 @@ func repairPrompt(original, parseError string) string {
 		"ORIGINAL OUTPUT:\n" + stripMarkdownFences(original)
 }
 
+const maxRateLimitEntries = 10_000
+
 func (s *Server) allowGenerationRequest(r *http.Request) bool {
 	limit := envInt("NUBIA_GENERATE_RATE_LIMIT", 10)
 	windowSeconds := envInt("NUBIA_GENERATE_RATE_WINDOW_SECONDS", 60)
@@ -471,14 +487,25 @@ func (s *Server) allowGenerationRequest(r *http.Request) bool {
 	if windowSeconds < 1 {
 		windowSeconds = 60
 	}
+	// RemoteAddr is the only trustworthy identity unless the operator
+	// explicitly enables proxy header trust.
 	ip := r.RemoteAddr
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		ip = strings.TrimSpace(strings.Split(forwarded, ",")[0])
+	if os.Getenv("TRUST_PROXY") == "1" {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			ip = strings.TrimSpace(strings.Split(forwarded, ",")[0])
+		}
 	}
 	s.generateMu.Lock()
 	defer s.generateMu.Unlock()
 	if s.generateHits == nil {
 		s.generateHits = make(map[string][]time.Time)
+	}
+	// Keep the map bounded; a flat cap is fine for a small instance.
+	if _, exists := s.generateHits[ip]; !exists && len(s.generateHits) >= maxRateLimitEntries {
+		for existing := range s.generateHits {
+			delete(s.generateHits, existing)
+			break
+		}
 	}
 	cutoff := time.Now().Add(-time.Duration(windowSeconds) * time.Second)
 	hits := s.generateHits[ip][:0]

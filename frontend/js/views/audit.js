@@ -3,14 +3,24 @@ import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
 import { openFixReview } from "../fix-review.js";
+import { ensureTree, syncLegacySource } from "../files/model.js";
 
 export function renderAudit(container, project) {
+  ensureTree(project);
+  syncLegacySource(project);
+  const auditedFile =
+    project.tree.files.find((file) => file.path === "realm.gno") ||
+    project.tree.files.find((file) => /\.gno$/i.test(file.path)) ||
+    project.tree.files[0] ||
+    null;
+  const auditedLabel = auditedFile?.path || "realm.gno";
+
   container.innerHTML = `
     <div class="audit-layout">
       <section class="audit-editor-pane">
         <div class="audit-heading"><div><div class="eyebrow"><span></span> Audit</div><h2>Security review</h2></div><button id="run-audit" class="button button-primary" type="button">Run AI audit <span aria-hidden="true">◇</span></button></div>
-        <div class="audit-tabs"><button class="editor-tab active" type="button">realm.gno</button><span id="audit-source-status">${project.source ? "Source loaded" : "No source"}</span></div>
-        <textarea id="audit-source" class="audit-source" spellcheck="false" aria-label="Contract source for audit">${escapeText(project.source || "// Generate or paste contract source in Create first.")}</textarea>
+        <div class="audit-tabs"><button class="editor-tab active" type="button">${auditedLabel}</button><span id="audit-source-status">${auditedFile?.content ? "Source loaded" : "No source"}</span></div>
+        <textarea id="audit-source" class="audit-source" spellcheck="false" aria-label="Contract source for audit">${escapeText(auditedFile?.content || project.source || "// Generate or paste contract source in Create first.")}</textarea>
       </section>
       <aside class="audit-findings-pane" aria-label="Audit findings">
         <div class="findings-heading"><span>Findings</span><span id="finding-count" class="finding-count">0</span></div>
@@ -31,9 +41,22 @@ export function renderAudit(container, project) {
   const statusFilter = container.querySelector("#finding-status-filter");
 
   source.addEventListener("click", () => clearHighlights(source));
-  source.addEventListener("input", () =>
-    window.dispatchEvent(new CustomEvent("nubia:source-changed")),
-  );
+  let auditSaveTimer = null;
+  source.addEventListener("input", () => {
+    // Write edits back to the audited file so other stages see them.
+    if (auditedFile) {
+      auditedFile.content = source.value;
+      auditedFile.modified = true;
+      auditedFile.updatedAt = Date.now();
+    }
+    project.source = source.value;
+    project.updatedAt = Date.now();
+    window.clearTimeout(auditSaveTimer);
+    auditSaveTimer = window.setTimeout(() => {
+      storage.projects.save(project).catch(() => {});
+    }, 600);
+    window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+  });
 
   providers.getActive().then(async (activeProvider) => {
     if (!activeProvider) return;
@@ -96,6 +119,7 @@ Source:\n${source.value}`;
         id:
           finding.id ||
           `finding-${index}-${Number(finding.line) || 0}-${String(finding.title || "").slice(0, 20)}`,
+        path: finding.path || auditedFile?.path || "",
       }));
       project.auditFindings = normalizedFindings;
       const { sourceHash } = await import("../source-state.js");
@@ -252,7 +276,7 @@ function renderFindings(container, findings, source, count, project) {
       fixButton.textContent = "Fix with AI";
       fixButton.addEventListener("click", (event) => {
         event.stopPropagation();
-        openFixReview({ project, source, finding });
+        openFixReview({ project, source, file: auditedFile, finding });
       });
       button.append(fixButton);
 

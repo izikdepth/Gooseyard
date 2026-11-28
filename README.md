@@ -51,12 +51,13 @@ Instead of generating everything from scratch, Nubia is designed to discover and
 
 The current codebase is an early foundation:
 
+- **Visual workspace** (`frontend/`) — plain HTML/CSS/JS (no build step): project explorer, Monaco editor with AI diff review (Accept/Reject), Test/Audit/Deploy stages, command palette, Adena wallet integration, browser-only storage with export/import
+- **Go API** (`api/`, `cmd/`) — contract generation (v2 file operations), fix-with-AI endpoint, build/test proxying to the local `gno` toolchain, unsigned deploy preparation, fee estimates, and read-only chain RPC proxies
+- **AI providers** (`claude/`, `openai/`, `llm/`) — Anthropic, OpenAI-compatible, and Quavence endpoints behind one shared tool-calling loop; the browser supplies per-request API keys that are never persisted server-side
 - **Read-only Gno MCP** (`src/`) — TypeScript MCP tools guarded by realm/function allowlists
-- **MCP package** (`cosmicbull-mcp/`) — package metadata and Claude Desktop configuration
-- **Go API and Claude orchestration** (`api/`, `claude/`, `llm/`, `cmd/`) — HTTP/chat and provider interfaces
 - **Prompt pack** (`prompts/`) — discovery-first workflow, evidence standards, Gno development, security review, and MCP integration
 
-A React workspace and complete build/test/deploy pipeline are still planned.
+A complete build/test/deploy pipeline (remote `gno` execution, mainnet workflows) and Cosmic Bull asset discovery are still planned.
 
 ## How It Will Work
 
@@ -77,6 +78,17 @@ A React workspace and complete build/test/deploy pipeline are still planned.
 | Gno.land mainnet | `gnoland-1` | Supported target |
 
 Local development (`gnodev`) support is planned for a later phase.
+
+## Development
+
+Dependencies and build output are not tracked in git. After a fresh clone:
+
+```sh
+npm install && npm install --prefix cosmicbull-mcp
+npm run build:mcp   # compiles src/ TypeScript into dist/
+npm test            # MCP read-only guard tests + frontend model tests
+go test ./...
+```
 
 ## Roadmap
 
@@ -111,10 +123,14 @@ Cosmic Bull builds open on-chain software and development tooling for Gno.land. 
 
 ## Contract generation API v2
 
-`POST /api/contracts/generate` now returns version 2 file operations. See [`API_GENERATION.md`](API_GENERATION.md) and [`schemas/generate-response.schema.json`](schemas/generate-response.schema.json).
+`POST /api/contracts/generate` returns version 2 file operations. See [`API_GENERATION.md`](API_GENERATION.md) and [`schemas/generate-response.schema.json`](schemas/generate-response.schema.json).
+
+`POST /api/contracts/fix` reuses the same edit-mode pipeline with one supplied file plus an audit finding or test failure.
 
 Legacy `source` and `tests` fields remain available for transition compatibility and are deprecated. The frontend should use `operations`, `warnings`, and `diagnostics`.
 
 Streaming is not available yet.
 
 Provider base URLs are intentionally not accepted to avoid SSRF. A future implementation would require HTTPS-only URLs, an allow-list, private/loopback/link-local blocking, DNS rebinding safeguards, and redirect limits.
+
+Networks accept aliases: `testnet`/`onyx` normalize to `onyx-1`; `mainnet`/`gno-mainnet` normalize to `gnoland-1`. Empty defaults to `onyx-1`.

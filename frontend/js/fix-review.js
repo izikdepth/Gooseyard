@@ -1,12 +1,15 @@
 // Review an AI proposed source change before it can modify the editor.
 import { requestContractFix } from "./api.js";
 
-export async function openFixReview({ project, source, finding, testFailure }) {
+export async function openFixReview({ project, source, file, finding, testFailure }) {
   const affectedCode = source.value;
+  const filePath = file?.path || "realm.gno";
   const payload = {
     projectId: project.id,
+    packagePath: project.packagePath || "",
+    path: filePath,
     fullFile: affectedCode,
-    affectedCode,
+    affectedCode: affectedCode,
     finding: finding || null,
     testFailure: testFailure || null,
   };
@@ -50,6 +53,13 @@ Assumed adapter response: { proposedSource: string, explanation?: string }`;
       proposed.value.startsWith("No proposed change.")
     )
       return;
+    // Write the accepted fix back to the project file, not just the textarea.
+    if (file) {
+      file.content = proposed.value;
+      file.modified = true;
+      file.updatedAt = Date.now();
+    }
+    project.updatedAt = Date.now();
     source.value = proposed.value;
     source.dispatchEvent(new Event("input", { bubbles: true }));
     if (finding) {

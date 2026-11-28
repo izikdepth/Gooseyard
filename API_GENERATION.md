@@ -27,6 +27,30 @@ Streaming is not available yet. `/generate/stream` is not implemented.
 
 `mode` defaults to `create`. `context` is optional and all context must be explicitly supplied by the client. The server does not discover or send unrequested files.
 
+Network aliases: `testnet` and `onyx` normalize to `onyx-1`; `mainnet` and `gno-mainnet` normalize to `gnoland-1`; an empty network defaults to `onyx-1`. Any other value is rejected.
+
+When `package_path` is omitted it is derived from `name`; the name is slugified (lowercase, non-alphanumerics to `-`, e.g. `Cosmic Vault` becomes `gno.land/r/demo/cosmic-vault`). An explicit `package_path` must match `gno.land/(r|p)/<namespace>/<name>` with lowercase segments.
+
+## Fix endpoint
+
+`POST /api/contracts/fix` reuses the edit-mode pipeline for a single supplied file:
+
+```json
+{
+  "network": "onyx-1",
+  "path": "vault/vault.gno",
+  "source": "package vault\n...",
+  "finding": { "id": "f1", "severity": "high", "path": "vault/vault.gno", "startLine": 2, "endLine": 2, "message": "Review authorization" },
+  "test_failure": "vault_test.gno:3: unexpected render",
+  "provider": "claude",
+  "api_key": "${API_KEY}",
+  "model": "",
+  "package_path": ""
+}
+```
+
+Either `finding` or `test_failure` (or both) should be present. The response is the same v2 shape as generation and the update operation targets the supplied path. Rate limits and size limits are shared with generation.
+
 ## Response
 
 The machine-readable schema is `schemas/generate-response.schema.json`.
@@ -78,6 +102,8 @@ Environment overrides:
 - `NUBIA_GENERATE_TIMEOUT_SECONDS`
 - `NUBIA_GENERATE_RATE_LIMIT`
 - `NUBIA_GENERATE_RATE_WINDOW_SECONDS`
+- `NUBIA_HTTP_WRITE_TIMEOUT_SECONDS` (HTTP server write timeout; default 600)
+- `TRUST_PROXY` (`1` to trust `X-Forwarded-For` for rate limiting; off by default)
 
 Allowed response file types: `.gno`, `_test.gno`, `_filetest.gno`, `gnomod.toml`, `.md`, `.toml`, `.json`, `.txt`. `gnowork.toml` and other file types are rejected.
 

@@ -16,9 +16,28 @@ import { renderExplorer } from "../files/explorer.js";
 import { ProjectEditor } from "../files/editor.js";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
-import { adaptLegacyGeneration, applyOperations, undoLastAI } from "../files/ai-ops.js";
+import {
+  adaptLegacyGeneration,
+  applyOperations,
+  undoLastAI,
+} from "../files/ai-ops.js";
+import { icon, shortcutLabel } from "../icons.js";
+
+// Re-render cleanup: aborts stale window listeners and unsubscribes stores.
+let workspaceController = null;
+let workspaceUnsubscribes = [];
 
 export async function renderWorkspace(app, projectId) {
+  workspaceUnsubscribes.forEach((unsubscribe) => {
+    try {
+      unsubscribe();
+    } catch (_error) {}
+  });
+  workspaceUnsubscribes = [];
+  workspaceController?.abort();
+  workspaceController = new AbortController();
+  const listenerSignal = workspaceController.signal;
+
   let projects = await storage.projects.list();
   let project = projects.find((item) => item.id === projectId);
 
@@ -36,19 +55,19 @@ export async function renderWorkspace(app, projectId) {
     <div class="workspace-shell" id="workspace-shell">
       <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
         <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
-        <div class="sidebar-section-title"><span>Projects</span><span class="projects-meta"><span id="project-count">${projects.length}</span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"><span aria-hidden="true">＋</span></button></span></div>
+        <div class="sidebar-section-title"><span>Projects <span id="project-count">${projects.length}</span></span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"></button></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
-        <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><a class="sidebar-link" href="#/settings" aria-label="Settings"><span aria-hidden="true">⚙</span><span>Settings</span></a><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button><div id="sidebar-health" class="sidebar-health"><span class="status-dot"></span><span>Checking backend…</span></div></div>
+        <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><a class="sidebar-link" href="#/settings" aria-label="Settings"><span aria-hidden="true">⚙</span><span>Settings</span></a><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
       </aside>
       <main class="workspace-main">
         <header class="workspace-header"><button id="open-sidebar" class="icon-button mobile-only" type="button" aria-label="Open sidebar">☰</button><div class="project-heading"><div><span class="project-breadcrumb">Projects /</span><h1 id="project-title"></h1></div></div><div class="workspace-actions"><div id="mode-primary-action"></div><div id="wallet-header-controls" class="wallet-header-controls"></div><button id="project-menu" class="icon-button" type="button" aria-label="Project menu" title="Project actions">•••</button></div></header>
-        <nav class="stage-tabs" aria-label="Contract modes"><button class="stage-tab active" data-stage="create" type="button" title="Code (Ctrl/Cmd+1)">Code</button><button class="stage-tab" data-stage="test" type="button" title="Test (Ctrl/Cmd+2)">Test <span id="test-badge" class="mode-badge" hidden></span></button><button class="stage-tab" data-stage="audit" type="button" title="Audit (Ctrl/Cmd+3)">Audit <span id="audit-badge" class="mode-badge" hidden></span></button><button class="stage-tab" data-stage="deploy" type="button" title="Deploy (Ctrl/Cmd+4)">Deploy <span id="deploy-badge" class="deploy-muted">not deployed</span></button></nav>
+        <nav class="stage-tabs" aria-label="Contract modes"><button class="stage-tab active" data-stage="create" type="button" title="Code (Ctrl/Cmd+1)">Code</button><button class="stage-tab" data-stage="test" type="button" title="Test (Ctrl/Cmd+2)">Test <span id="test-badge" class="mode-badge" hidden></span><span id="test-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="audit" type="button" title="Audit (Ctrl/Cmd+3)">Audit <span id="audit-badge" class="mode-badge" hidden></span><span id="audit-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="deploy" type="button" title="Deploy (Ctrl/Cmd+4)">Deploy <span id="deploy-badge" class="deploy-muted">not deployed</span></button></nav>
         <section id="stage-content" class="stage-content" aria-live="polite"></section>
         <footer id="workspace-statusbar" class="workspace-statusbar" aria-label="Workspace status"><span id="status-network">Testnet</span><span id="status-wallet">Wallet not connected</span><span id="save-status">Saved locally</span><span id="status-backend">Backend checking…</span></footer>
       </main>
     </div>
     <aside id="results-dock" class="results-dock right" hidden aria-label="Results panel"><div id="results-dock-resize" class="results-dock-resize" title="Drag to resize; double-click to reset"></div><div id="results-dock-content" class="results-dock-content"></div></aside>
-    <div id="project-actions-menu" class="context-menu" hidden><button type="button" data-action="rename">Rename project</button><button class="danger" type="button" data-action="delete">Delete project</button></div>
+    <div id="project-actions-menu" class="context-menu" hidden><button type="button" data-action="undo-ai">Undo last AI change</button><button type="button" data-action="rename">Rename project</button><button class="danger" type="button" data-action="delete">Delete project</button></div>
   `;
 
   mountWalletHeader(document.querySelector("#wallet-header-controls"));
@@ -70,6 +89,7 @@ export async function renderWorkspace(app, projectId) {
     storage.projects.save(newProject).catch(() => {});
     navigate(`/app/project/${newProject.id}`);
   });
+  document.querySelector("#new-project")?.append(icon("plus", 16));
 
   document.querySelector("#project-menu").addEventListener("click", (event) => {
     const menu = document.querySelector("#project-actions-menu");
@@ -87,6 +107,8 @@ export async function renderWorkspace(app, projectId) {
       event.currentTarget.hidden = true;
       if (action === "rename") renameProject(project);
       if (action === "delete") deleteProject(project);
+      if (action === "undo-ai")
+        window.dispatchEvent(new CustomEvent("nubia:undo-ai"));
     });
 
   document.querySelectorAll(".stage-tab").forEach((tab) => {
@@ -111,62 +133,82 @@ export async function renderWorkspace(app, projectId) {
   document
     .querySelector("#command-menu")
     .addEventListener("click", () => openCommandPalette(projects));
-  window.addEventListener("keydown", (event) => {
-    const modifier = event.ctrlKey || event.metaKey;
-    if (!modifier) return;
-    const key = event.key.toLowerCase();
-    if (key === "k") {
-      event.preventDefault();
-      openPromptModal(project, async ({ prompt }) => {
-        project.prompt = prompt;
-        await storage.projects.save(project);
-        document.querySelector('.stage-tab[data-stage="create"]')?.click();
-      });
-    } else if (key === "p" && event.shiftKey) {
-      event.preventDefault();
-      openCommandPalette(projects);
-    } else if (key === "b") {
-      event.preventDefault();
-      document.querySelector("#toggle-sidebar")?.click();
-    } else if (key === "n") {
-      event.preventDefault();
-      document.querySelector("#new-project")?.click();
-    } else if (["1", "2", "3", "4"].includes(key)) {
-      event.preventDefault();
-      const stage = ["create", "test", "audit", "deploy"][Number(key) - 1];
-      document.querySelector(`.stage-tab[data-stage="${stage}"]`)?.click();
-    }
-  });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const modifier = event.ctrlKey || event.metaKey;
+      if (!modifier) return;
+      const key = event.key.toLowerCase();
+      if (key === "k") {
+        event.preventDefault();
+        openPromptModal(project, async ({ prompt }) => {
+          project.prompt = prompt;
+          await storage.projects.save(project);
+          document.querySelector('.stage-tab[data-stage="create"]')?.click();
+        });
+      } else if (key === "p" && event.shiftKey) {
+        event.preventDefault();
+        openCommandPalette(projects);
+      } else if (key === "p") {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent("nubia:quick-search"));
+      } else if (key === "b") {
+        event.preventDefault();
+        document.querySelector("#toggle-sidebar")?.click();
+      } else if (key === "n") {
+        event.preventDefault();
+        document.querySelector("#new-project")?.click();
+      } else if (["1", "2", "3", "4"].includes(key)) {
+        event.preventDefault();
+        const stage = ["create", "test", "audit", "deploy"][Number(key) - 1];
+        document.querySelector(`.stage-tab[data-stage="${stage}"]`)?.click();
+      }
+    },
+    { signal: listenerSignal },
+  );
 
   checkBackend()
     .then(() => {
-      const health = document.querySelector("#sidebar-health");
-      health.className = "sidebar-health connected";
-      health.innerHTML =
-        '<span class="status-dot"></span><span>Connected</span>';
-      document.querySelector("#status-backend").textContent = "Connected";
+      const status = document.querySelector("#status-backend");
+      status.textContent = "Backend connected";
+      status.title = "Backend is reachable";
+      status.className = "";
     })
-    .catch((error) => {
-      const health = document.querySelector("#sidebar-health");
-      health.className = "sidebar-health error";
-      health.innerHTML = '<span class="status-dot"></span><span></span>';
-      health.lastElementChild.textContent = "Backend offline";
-      document.querySelector("#status-backend").textContent = "Backend offline";
-      document.querySelector("#status-backend").className = "status-danger";
+    .catch(() => {
+      const status = document.querySelector("#status-backend");
+      status.textContent = "Backend offline";
+      status.title = "Backend is unreachable";
+      status.className = "status-warning";
     });
 
-  wallet.subscribe((state) => {
-    const network = state.selectedNetwork === "mainnet" ? "Mainnet" : "Testnet";
-    document.querySelector("#status-network").textContent = network;
-    document.querySelector("#status-network").className =
-      state.selectedNetwork === "mainnet" ? "status-warning" : "";
-    document.querySelector("#status-wallet").textContent = truncateAddress(
-      state.address,
-    );
-  });
+  workspaceUnsubscribes.push(
+    wallet.subscribe((state) => {
+      const network = state.selectedNetwork === "mainnet" ? "Mainnet" : "Testnet";
+      document.querySelector("#status-network").textContent = network;
+      document.querySelector("#status-network").className =
+        state.selectedNetwork === "mainnet" ? "status-warning" : "";
+      document.querySelector("#status-wallet").textContent = truncateAddress(
+        state.address,
+      );
+    }),
+  );
+
+  // Live save indicator: fires on every project save (this tab or another).
+  workspaceUnsubscribes.push(
+    storage.subscribe(({ type }) => {
+      if (type !== "project-save") return;
+      const saveStatus = document.querySelector("#save-status");
+      if (!saveStatus) return;
+      saveStatus.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    }),
+  );
 
   function refreshModeState() {
-    const hash = sourceHash(project.source);
+    const primaryFile =
+      project.tree?.files?.find((file) => file.path === "realm.gno") ||
+      project.tree?.files?.find((file) => /\.gno$/i.test(file.path)) ||
+      project.tree?.files?.[0];
+    const hash = sourceHash(primaryFile?.content || project.source || "");
     const testBadge = document.querySelector("#test-badge");
     const auditBadge = document.querySelector("#audit-badge");
     const testStale = document.querySelector("#test-stale");
@@ -195,14 +237,29 @@ export async function renderWorkspace(app, projectId) {
     ).length;
     auditBadge.textContent = openCount > 0 ? `${openCount} open` : "";
     auditBadge.hidden = openCount === 0;
-    if (testStale) testStale.hidden = true;
-    if (auditStale) auditStale.hidden = true;
+    // Stale markers: results were produced for an older version of the code.
+    if (testStale)
+      testStale.hidden = !(
+        project.testResults &&
+        project.testSourceHash &&
+        project.testSourceHash !== hash
+      );
+    if (auditStale)
+      auditStale.hidden = !(
+        project.auditFindings?.length &&
+        project.auditSourceHash &&
+        project.auditSourceHash !== hash
+      );
     if (project.deployHistory?.length)
       document.querySelector("#deploy-badge").textContent =
         project.deployHistory[0].network || "deployed";
   }
   refreshModeState();
-  window.addEventListener("nubia:source-changed", refreshModeState);
+  window.addEventListener(
+    "nubia:source-changed",
+    refreshModeState,
+    { signal: listenerSignal },
+  );
 
   const resultsDock = document.querySelector("#results-dock");
   const resizeHandle = document.querySelector("#results-dock-resize");
@@ -420,6 +477,7 @@ function openCommandPalette(projects = []) {
       button.textContent = command.label;
       button.addEventListener("click", () => {
         palette.remove();
+        recordCommandHistory(command.label);
         if (command.path) navigate(command.path.slice(1));
         if (command.action)
           document
@@ -436,11 +494,24 @@ function openCommandPalette(projects = []) {
   palette.addEventListener("click", (event) => {
     if (event.target === palette) palette.remove();
   });
+}
 
-  storage.get("activity.commandHistory", []).then((history) => {
-    const next = [command.label, ...(Array.isArray(history) ? history : [])]
-      .filter((label, index, all) => all.indexOf(label) === index)
-      .slice(0, 10);
-    storage.set("activity.commandHistory", next);
-  });
+function recordCommandHistory(label) {
+  storage
+    .get("activity.commandHistory", [])
+    .then((history) => {
+      const next = [label, ...(Array.isArray(history) ? history : [])]
+        .filter((item, index, all) => all.indexOf(item) === index)
+        .slice(0, 10);
+      return storage.set("activity.commandHistory", next);
+    })
+    .catch(() => {});
+}
+
+const commandMenuKey = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+const commandMenu = document.querySelector("#command-menu");
+if (commandMenu) {
+  const kbd = commandMenu.querySelector("kbd");
+  if (kbd) kbd.textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘⇧P" : "Ctrl+Shift+P";
+  commandMenu.title = `Command menu (${commandMenuKey}+Shift+P)`;
 }

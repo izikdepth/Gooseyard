@@ -10,12 +10,18 @@ import {
   upsertFile,
 } from "./model.js";
 import { fileIcon, folderForPath } from "./tree.js";
+import { icon, shortcutLabel } from "../icons.js";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);
   let selectedPath = project.tree.openTabs?.[0]?.path || "";
-  container.innerHTML = `<div class="file-explorer-toolbar" aria-label="File explorer actions"><button data-action="new-file" title="New file">＋</button><button data-action="new-folder" title="New folder">▱</button><button data-action="upload" title="Upload files">↑</button><button data-action="download" title="Download project">⇩</button><button data-action="collapse" title="Collapse all">↕</button><input id="file-upload-input" type="file" multiple hidden /></div><div id="file-tree" class="file-tree" role="tree" aria-label="Project files"></div>`;
+  container.innerHTML = `<div class="file-explorer-toolbar" aria-label="File explorer actions"><button data-action="new-file" aria-label="New file" title="New file"></button><button data-action="new-folder" aria-label="New folder" title="New folder"></button><button data-action="upload" aria-label="Upload files" title="Upload files"></button><button data-action="download" aria-label="Download project" title="Download project"></button><button data-action="collapse" aria-label="Collapse all folders" title="Collapse all"></button><input id="file-upload-input" type="file" multiple hidden /></div><div id="file-tree" class="file-tree" role="tree" aria-label="Project files"></div>`;
   const input = container.querySelector("#file-upload-input");
+  container.querySelector('[data-action="new-file"]')?.append(icon("plus",16));
+  container.querySelector('[data-action="new-folder"]')?.append(icon("folder",16));
+  container.querySelector('[data-action="upload"]')?.append(icon("upload",16));
+  container.querySelector('[data-action="download"]')?.append(icon("download",16));
+  container.querySelector('[data-action="collapse"]')?.append(icon("collapse",16));
   const tree = container.querySelector("#file-tree");
 
   async function persist(message) {
@@ -35,6 +41,12 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   function renderTree() {
+    if (!project.tree.files.length) {
+      tree.innerHTML = `<div class="explorer-empty"><strong>No files yet</strong><button id="explorer-empty-new" class="button button-secondary" type="button">New file</button><button id="explorer-empty-ai" class="button button-primary" type="button">Generate with AI</button></div>`;
+      tree.querySelector("#explorer-empty-new")?.addEventListener("click",()=>createEntry("",false));
+      tree.querySelector("#explorer-empty-ai")?.addEventListener("click",()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true})));
+      return;
+    }
     tree.replaceChildren();
     const folders = new Map([
       ["", { path: "", name: "", files: [], children: new Map() }],
@@ -75,17 +87,18 @@ export async function renderExplorer(container, project, editor, consolePanel) {
         row.dataset.path = child.path;
         const chev = document.createElement("span");
         chev.className = "tree-chevron";
-        chev.textContent = expanded ? "⌄" : "›";
-        const icon = document.createElement("span");
-        icon.className = "tree-folder-icon";
-        icon.textContent = "▰";
+        if (expanded) chev.classList.add("expanded");
+        chev.append(icon("chevron", 14));
+        const glyph = document.createElement("span");
+        glyph.className = "tree-folder-icon";
+        glyph.textContent = "▰";
         const label = document.createElement("span");
         label.textContent = child.name;
         const menu = document.createElement("button");
         menu.className = "tree-more";
-        menu.textContent = "•••";
+        menu.append(icon("more",16));
         menu.setAttribute("aria-label", `Actions for ${child.name}`);
-        row.append(chev, icon, label, menu);
+        row.append(chev, glyph, label, menu);
         row.addEventListener("click", (event) => {
           if (event.target !== menu) toggleFolder(child.path);
         });
@@ -123,9 +136,9 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       row.setAttribute("aria-selected", String(selectedPath === file.path));
       row.tabIndex = selectedPath === file.path ? 0 : -1;
       row.dataset.path = file.path;
-      const icon = document.createElement("span");
-      icon.className = "file-type-icon";
-      icon.textContent = fileIcon(file.path);
+      const glyph = document.createElement("span");
+      glyph.className = "file-type-icon";
+      glyph.textContent = fileIcon(file.path);
       const label = document.createElement("span");
       label.className = "tree-label";
       label.textContent = file.name;
@@ -141,9 +154,9 @@ export async function renderExplorer(container, project, editor, consolePanel) {
         );
       const menu = document.createElement("button");
       menu.className = "tree-more";
-      menu.textContent = "•••";
+      menu.append(icon("more",16));
       menu.setAttribute("aria-label", `Actions for ${file.name}`);
-      row.append(icon, label, badges, menu);
+      row.append(glyph, label, badges, menu);
       row.title = file.reason || file.path;
       row.addEventListener("click", () => openFile(file.path));
       row.addEventListener("dblclick", () => inlineRename(file.path, false));

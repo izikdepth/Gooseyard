@@ -1,87 +1,235 @@
-// Command-style AI prompt modal. It does not replace the command palette.
+// Accessible AI prompt dialog. Provider data comes only from Settings storage.
 import * as storage from "./storage.js";
 import * as providers from "./providers.js";
+import { icon, shortcutLabel } from "./icons.js";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
+  const opener = document.activeElement;
   const history = await storage.get("activity.promptHistory", []);
-  const backdrop = document.createElement("div");
+  const providerList = await providers.list();
+  const activeProvider = await providers.getActive();
+
+  const backdrop = document.createElement("dialog");
   backdrop.id = "prompt-modal";
   backdrop.className = "prompt-modal-backdrop";
-  backdrop.innerHTML = `
-    <div class="prompt-modal" role="dialog" aria-modal="true" aria-labelledby="prompt-modal-title">
-      <div class="prompt-modal-heading"><h2 id="prompt-modal-title">Generate with AI</h2><button id="close-prompt-modal" class="icon-button" type="button" aria-label="Close prompt">×</button></div>
-      <label for="ai-prompt">Prompt</label>
-      <textarea id="ai-prompt" rows="7" placeholder="Describe the contract or paste instructions…"></textarea>
-      <div class="prompt-context"><label><input id="prompt-selected-code" type="checkbox" checked /> Include selected code</label><label><input id="prompt-audit" type="checkbox" checked /> Include current audit findings</label></div>
-      <div class="prompt-options"><div class="field-stack"><label for="prompt-provider">Provider</label><select id="prompt-provider"><option value="claude">Claude</option><option value="openai">ChatGPT</option><option value="quavence">Quavence</option></select></div><div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" type="text" placeholder="Provider default" /></div><div class="field-stack"><label for="prompt-api-key">API key <span>(session only)</span></label><input id="prompt-api-key" type="password" autocomplete="off" placeholder="Enter API key" /></div></div>
-      <div class="prompt-history" id="prompt-history"></div>
-      <div class="prompt-modal-actions"><button id="prompt-history-button" class="button button-secondary" type="button">Last prompt</button><button id="submit-ai-prompt" class="button button-primary" type="button">Generate</button></div>
-    </div>`;
+  backdrop.setAttribute("aria-labelledby", "prompt-modal-title");
+  backdrop.setAttribute("closedby", "any");
+  backdrop.innerHTML = `<div class="prompt-modal">
+    <header class="prompt-modal-heading"><h2 id="prompt-modal-title">Generate</h2><button id="close-prompt-modal" class="icon-button prompt-close" type="button" aria-label="Close Generate dialog" title="Close (Esc)"></button></header>
+    <div class="prompt-modal-body">
+      <label class="prompt-label" for="ai-prompt">Prompt</label>
+      <textarea id="ai-prompt" class="form-control prompt-textarea" rows="4" placeholder="Describe the contract you want to build..."></textarea>
+      <div id="prompt-context-chips" class="prompt-context" hidden>
+        <label id="selected-code-chip" class="checkbox-chip" hidden><input id="prompt-selected-code" type="checkbox" /><span>Selected code</span></label>
+        <label id="audit-chip" class="checkbox-chip" hidden><input id="prompt-audit" type="checkbox" /><span>Audit findings</span></label>
+      </div>
+      <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><a href="#/settings">Add a provider in Settings</a></div>
+      <div class="prompt-options">
+        <div class="field-stack"><label for="prompt-provider">Provider</label><select id="prompt-provider" class="form-control"></select></div>
+        <div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" class="form-control" type="text" placeholder="Provider default" /></div>
+      </div>
+      <div id="prompt-key-status" class="prompt-key-status"></div>
+      <div id="prompt-api-key-wrap" class="field-stack" hidden><label for="prompt-api-key">API key <span>(session only)</span></label><input id="prompt-api-key" class="form-control" type="password" autocomplete="off" /></div>
+      <div id="prompt-error" class="prompt-error" role="alert" hidden><p id="prompt-error-message"></p><button id="copy-prompt-error" class="button button-secondary button-small" type="button">Copy error details</button></div>
+      <div id="recent-popover" class="recent-popover" hidden><div class="recent-heading"><strong>Recent prompts</strong><button id="clear-prompt-history" class="text-button" type="button">Clear history</button></div><div id="prompt-history" class="prompt-history-list"></div></div>
+    </div>
+    <footer class="prompt-modal-actions"><button id="prompt-history-button" class="button button-secondary" type="button">Recent prompts</button><div class="prompt-submit"><span class="prompt-shortcut">${shortcutLabel("Ctrl+Enter")}</span><button id="submit-ai-prompt" class="button button-primary" type="button">Generate</button></div></footer>
+  </div>`;
   document.body.appendChild(backdrop);
+  backdrop.querySelector("#close-prompt-modal").append(icon("close", 18));
+
   const prompt = backdrop.querySelector("#ai-prompt");
-  const provider = backdrop.querySelector("#prompt-provider");
-  const model = backdrop.querySelector("#prompt-model");
-  const active = await providers.getActive();
-  if (active) {
-    provider.value = active.kind;
-    model.value = active.modelId || "";
-    backdrop.querySelector("#prompt-api-key").value =
-      (await providers.getKey(active.id)) || "";
-  }
-  const historyItems = Array.isArray(history) ? history : [];
+  const providerSelect = backdrop.querySelector("#prompt-provider");
+  const modelInput = backdrop.querySelector("#prompt-model");
+  const keyWrap = backdrop.querySelector("#prompt-api-key-wrap");
+  const keyInput = backdrop.querySelector("#prompt-api-key");
+  const keyStatus = backdrop.querySelector("#prompt-key-status");
+  const submit = backdrop.querySelector("#submit-ai-prompt");
   const historyBox = backdrop.querySelector("#prompt-history");
-  historyItems.slice(0, 5).forEach((item) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = item;
-    button.addEventListener("click", () => {
-      prompt.value = item;
-      prompt.focus();
+  const recent = backdrop.querySelector("#recent-popover");
+  prompt.value = project.prompt || "";
+
+  backdrop.querySelector("#selected-code-chip").hidden =
+    !project.tree?.openTabs?.length;
+  backdrop.querySelector("#audit-chip").hidden = !project.auditFindings?.length;
+  backdrop.querySelector("#prompt-context-chips").hidden =
+    !project.tree?.openTabs?.length && !project.auditFindings?.length;
+
+  function renderHistory() {
+    historyBox.replaceChildren();
+    const items = history.slice(0, 10);
+    if (!items.length) {
+      const p = document.createElement("p");
+      p.className = "recent-empty";
+      p.textContent = "No recent prompts";
+      historyBox.append(p);
+      return;
+    }
+    items.forEach((item) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "recent-prompt-item";
+      b.textContent = item;
+      b.addEventListener("click", () => {
+        prompt.value = item;
+        autoGrow();
+        recent.hidden = true;
+        prompt.focus();
+      });
+      historyBox.append(b);
     });
-    historyBox.appendChild(button);
+  }
+  renderHistory();
+
+  async function refreshProvider() {
+    const selected =
+      providerList.find((p) => p.id === providerSelect.value) ||
+      providerList[0];
+    if (!selected) {
+      providerSelect.disabled = true;
+      modelInput.disabled = true;
+      keyWrap.hidden = true;
+      keyStatus.textContent = "";
+      submit.disabled = true;
+      backdrop.querySelector("#prompt-empty-provider").hidden = false;
+      return;
+    }
+    backdrop.querySelector("#prompt-empty-provider").hidden = true;
+    providerSelect.disabled = false;
+    modelInput.disabled = false;
+    modelInput.value = selected.modelId || "";
+    const key = await providers.getKey(selected.id);
+    if (key) {
+      keyWrap.hidden = true;
+      keyStatus.textContent = "Key saved";
+      submit.disabled = false;
+    } else {
+      keyWrap.hidden = false;
+      keyStatus.textContent = "";
+      submit.disabled = !keyInput.value.trim();
+    }
+  }
+
+  providerList.forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = `${item.label || item.kind} · ${item.modelId || "Provider default"}`;
+    providerSelect.append(option);
   });
+  if (activeProvider) providerSelect.value = activeProvider.id;
+  await refreshProvider();
+  providerSelect.addEventListener("change", refreshProvider);
+  keyInput.addEventListener(
+    "input",
+    () => (submit.disabled = !keyInput.value.trim()),
+  );
+
+  function autoGrow() {
+    prompt.style.height = "auto";
+    prompt.style.height = `${Math.min(Math.max(prompt.scrollHeight, 112), 240)}px`;
+  }
+  prompt.addEventListener("input", autoGrow);
+  autoGrow();
+  const oldOverflow = document.body.style.overflow;
   function close() {
+    backdrop.close();
     backdrop.remove();
+    if (opener?.isConnected) opener.focus();
   }
   backdrop
     .querySelector("#close-prompt-modal")
     .addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) close();
-  });
   backdrop
     .querySelector("#prompt-history-button")
-    .addEventListener("click", () => {
-      prompt.value = historyItems[0] || project.prompt || "";
-      prompt.focus();
-    });
+    .addEventListener("click", () => (recent.hidden = !recent.hidden));
   backdrop
-    .querySelector("#submit-ai-prompt")
+    .querySelector("#clear-prompt-history")
     .addEventListener("click", async () => {
-      const value = prompt.value.trim();
-      if (!value) {
-        prompt.focus();
-        return;
-      }
-      const nextHistory = [
-        value,
-        ...historyItems.filter((item) => item !== value),
-      ].slice(0, 10);
-      await storage.set("activity.promptHistory", nextHistory);
-      close();
+      await storage.set("activity.promptHistory", []);
+      history.splice(0, history.length);
+      renderHistory();
+    });
+
+  backdrop.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      submit.click();
+    }
+  });;
+
+  submit.addEventListener("click", async () => {
+    const value = prompt.value.trim();
+    if (!value) {
+      prompt.focus();
+      return;
+    }
+    const selected = providerList.find((p) => p.id === providerSelect.value);
+    if (!selected) return;
+    let apiKey = await providers.getKey(selected.id);
+    if (!apiKey) apiKey = keyInput.value.trim();
+    if (!apiKey) {
+      const box = backdrop.querySelector("#prompt-error");
+      box.hidden = false;
+      const msg = backdrop.querySelector("#prompt-error-message");
+      msg.replaceChildren(
+        document.createTextNode("No saved key for this provider. "),
+      );
+      const link = document.createElement("a");
+      link.href = "#/settings";
+      link.textContent = "Add or unlock it in Settings";
+      msg.append(link);
+      return;
+    }
+    const next = [value, ...history.filter((x) => x !== value)].slice(0, 10);
+    await storage.set("activity.promptHistory", next);
+    submit.disabled = true;
+    submit.textContent = "Generating…";
+    try {
       await onSubmit({
         prompt: value,
-        provider: provider.value,
-        model: model.value.trim(),
-        apiKey: backdrop.querySelector("#prompt-api-key").value,
+        provider: selected.kind,
+        model: modelInput.value.trim(),
+        apiKey,
         selectedCode: backdrop.querySelector("#prompt-selected-code").checked,
         auditFindings: backdrop.querySelector("#prompt-audit").checked,
       });
-    });
-  backdrop.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") close();
+      close();
+    } catch (error) {
+      const box = backdrop.querySelector("#prompt-error");
+      box.hidden = false;
+      backdrop.querySelector("#prompt-error-message").textContent =
+        error?.message || "Couldn't reach the AI provider or backend.";
+      backdrop.querySelector("#copy-prompt-error").onclick = () =>
+        navigator.clipboard?.writeText(
+          error?.technical || error?.message || String(error),
+        );
+      submit.disabled = false;
+      submit.textContent = "Generate";
+    }
   });
-  prompt.value = project.prompt || "";
+  backdrop.addEventListener("close", () => {
+    if (opener?.isConnected) opener.focus();
+  });
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    let pressedOutside = false;
+    const outside = (e) => {
+      const r = backdrop.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
+    };
+    backdrop.addEventListener(
+      "pointerdown",
+      (e) => (pressedOutside = outside(e)),
+    );
+    backdrop.addEventListener("pointerup", (e) => {
+      if (pressedOutside && outside(e)) close();
+    });
+  }
+  backdrop.showModal();
   prompt.focus();
 }

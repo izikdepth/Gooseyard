@@ -205,6 +205,8 @@ function openWalletDropdown(anchor) {
     document.addEventListener('pointerdown', outsideHandler);
   }, 0);
   document.addEventListener('keydown', dropdownEscapeHandler);
+  activeDropdownOutsideHandler = outsideHandler;
+  activeDropdownEscapeHandler = dropdownEscapeHandler;
 
   function outsideHandler(event) {
     if (!dropdown?.contains(event.target) && event.target !== anchor) closeDropdown();
@@ -218,17 +220,19 @@ function openWalletDropdown(anchor) {
   }
 }
 
+let activeDropdownOutsideHandler = null;
+let activeDropdownEscapeHandler = null;
+
 function closeDropdown() {
   if (!dropdown) return;
   dropdown.remove();
   dropdown = null;
   document.querySelector('#wallet-main-button')?.setAttribute('aria-expanded', 'false');
-  document.removeEventListener('keydown', dropdownEscapeHandler);
-  document.removeEventListener('pointerdown', outsideHandler);
+  if (activeDropdownEscapeHandler) document.removeEventListener('keydown', activeDropdownEscapeHandler);
+  if (activeDropdownOutsideHandler) document.removeEventListener('pointerdown', activeDropdownOutsideHandler);
+  activeDropdownEscapeHandler = null;
+  activeDropdownOutsideHandler = null;
 }
-
-function outsideHandler() {}
-function dropdownEscapeHandler() {}
 
 export function openMainnetConfirmation(onConfirm) {
   if (activeConfirm) activeConfirm.remove();
@@ -264,8 +268,8 @@ export function openMainnetConfirmation(onConfirm) {
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventEvent(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventEvent(); first.focus(); }
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }
 
   function closeConfirm() {

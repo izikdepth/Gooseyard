@@ -1,3 +1,6 @@
+import { icon } from "../icons.js";
+import * as storage from "../storage.js";
+
 export class ProjectEditor {
   constructor(container, project) {
     this.container = container;
@@ -45,8 +48,9 @@ export class ProjectEditor {
       if (file.modified) name.className = "modified-name";
       const close = document.createElement("button");
       close.className = "editor-tab-close";
-      close.textContent = "×";
+      close.textContent = ""; close.setAttribute("title","Close tab"); close.setAttribute("data-close-icon","true");
       close.setAttribute("aria-label", `Close ${file.path}`);
+      close.append(icon("close", 14));
       close.onclick = (e) => {
         e.stopPropagation();
         this.closeFile(this.project, tab.path);
@@ -97,14 +101,44 @@ export class ProjectEditor {
     }
     this.renderTabs();
   }
-  async showDiff(original, proposed, filePath) {
-    if (!this.monaco) return;
-    await this.mount();
-    const host = this.container.querySelector(".monaco-host");
-    if (!host) return;
-    if (this.editor) this.editor.setModel(null);
+  // Shows an AI-proposed change and resolves with "accepted" or "rejected"
+  // once the user decides, so callers can review multiple files in sequence.
+  showDiff(original, proposed, filePath) {
+    if (!this.monaco) return Promise.resolve("rejected");
+    return this.mount().then(() => {
+      const host = this.container.querySelector(".monaco-host");
+      if (!host) return "rejected";
+
+    // Detach the plain editor; the diff takes over the host until a decision.
+    if (this.editor) {
+      this.editor.dispose();
+      this.editor = null;
+    }
     this.diffEditor?.dispose();
-    this.diffEditor = this.monaco.editor.createDiffEditor(host, {
+
+    host.replaceChildren();
+    const bar = document.createElement("div");
+    bar.className = "ai-review-bar";
+    const label = document.createElement("span");
+    label.className = "ai-review-label";
+    label.textContent = `AI review: ${filePath}`;
+    const actions = document.createElement("div");
+    actions.className = "ai-review-actions";
+    const reject = document.createElement("button");
+    reject.type = "button";
+    reject.className = "button button-secondary button-small";
+    reject.textContent = "Reject";
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.className = "button button-primary button-small";
+    accept.textContent = "Accept";
+    actions.append(reject, accept);
+    bar.append(label, actions);
+    const diffHost = document.createElement("div");
+    diffHost.className = "ai-review-diff";
+    host.append(bar, diffHost);
+
+    this.diffEditor = this.monaco.editor.createDiffEditor(diffHost, {
       theme: "vs-dark",
       renderSideBySide: true,
       readOnly: true,
@@ -121,6 +155,49 @@ export class ProjectEditor {
     this.diffEditor.setModel({
       original: originalModel,
       modified: modifiedModel,
+    });
+
+    const finish = (decision) => {
+      reject.disabled = true;
+      accept.disabled = true;
+      this.diffEditor?.dispose();
+      this.diffEditor = null;
+      host.replaceChildren();
+
+      const file = this.project?.tree?.files?.find(
+        (item) => item.path === filePath,
+      );
+      if (file) {
+        if (decision === "rejected") {
+          // Restore the pre-change content and keep the modified marker.
+          file.content = original;
+          file.updatedAt = Date.now();
+        } else {
+          // Keep the proposed content (already applied) as the new baseline.
+          file.modified = false;
+          file.aiNewUntilViewed = false;
+        }
+        this.project.updatedAt = Date.now();
+        storage.projects.save(this.project).catch(() => {});
+        window.dispatchEvent(
+          new CustomEvent("nubia:source-changed"),
+        );
+        this.showFile(file);
+      }
+      window.dispatchEvent(
+        new CustomEvent("nubia:toast", {
+          detail:
+            decision === "rejected"
+              ? `Reverted AI change to ${filePath}`
+              : `Accepted AI change to ${filePath}`,
+        }),
+      );
+      return decision;
+    };
+    return new Promise((resolve) => {
+      reject.addEventListener("click", () => resolve(finish("rejected")));
+      accept.addEventListener("click", () => resolve(finish("accepted")));
+    });
     });
   }
 }

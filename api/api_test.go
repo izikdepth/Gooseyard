@@ -408,6 +408,114 @@ func TestGenerateMissingKeyAndOversizedContext(t *testing.T) {
 	}
 }
 
+func TestGenerateNetworkAliases(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		return Response{Message: `{"summary":"ok","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault","reason":"realm"}]}`}, nil
+	})
+	cases := map[string]string{
+		"testnet":     "onyx-1",
+		"":            "onyx-1",
+		"onyx":        "onyx-1",
+		"onyx-1":      "onyx-1",
+		"mainnet":     "gnoland-1",
+		"gno-mainnet": "gnoland-1",
+	}
+	for input, expected := range cases {
+		payload := `{"network":"` + input + `","name":"vault","prompt":"Create a vault","provider":"claude","api_key":"fake"}`
+		request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(payload))
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("network %q: expected 200, got %d: %s", input, response.Code, response.Body.String())
+		}
+		var out ContractGenerationResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Network != expected {
+			t.Fatalf("network %q normalized to %q, want %q", input, out.Network, expected)
+		}
+	}
+
+	unsupported := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"network":"devnet","name":"vault","prompt":"x","provider":"claude","api_key":"fake"}`))
+	unsupportedResponse := httptest.NewRecorder()
+	server.ServeHTTP(unsupportedResponse, unsupported)
+	if unsupportedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported network: expected 400, got %d", unsupportedResponse.Code)
+	}
+}
+
+func TestGenerateSlugsNameIntoPackagePath(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		return Response{Message: `{"summary":"ok","operations":[{"op":"create","path":"cosmic-vault/cosmic-vault.gno","content":"package cosmic-vault","reason":"realm"}]}`}, nil
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"name":"Cosmic Vault","prompt":"Create a vault","provider":"claude","api_key":"fake"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var out ContractGenerationResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.PackagePath != "gno.land/r/demo/cosmic-vault" {
+		t.Fatalf("package path not slugged: %q", out.PackagePath)
+	}
+	for _, op := range out.Operations {
+		if strings.Contains(op.Path, " ") || strings.Contains(op.Path, "Vault") {
+			t.Fatalf("operation path not slugged: %q", op.Path)
+		}
+	}
+}
+
+func TestGenerateRejectsInvalidPackagePath(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) { return Response{Message: "ok"}, nil })
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"package_path":"not-a-package","name":"vault","prompt":"x","provider":"claude","api_key":"fake"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_request") {
+		t.Fatalf("invalid package path shape wrong: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestFixEndpointUpdatesSuppliedFile(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		return Response{Message: `{"summary":"Fixed","operations":[{"op":"update","path":"vault/vault.gno","content":"package vault\n// fixed","reason":"applied finding"}]}`}, nil
+	})
+	payload := `{"path":"vault/vault.gno","source":"package vault\n// bug","provider":"claude","api_key":"fake","finding":{"id":"f1","severity":"high","path":"vault/vault.gno","startLine":2,"endLine":2,"message":"Review authorization"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var out ContractGenerationResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	var updateOp *GenerationOperation
+	for index := range out.Operations {
+		if out.Operations[index].Op == "update" {
+			updateOp = &out.Operations[index]
+			break
+		}
+	}
+	if updateOp == nil || !strings.Contains(updateOp.Content, "fixed") {
+		t.Fatalf("unexpected fix operations: %#v", out.Operations)
+	}
+}
+
+func TestFixEndpointRejectsMissingSource(t *testing.T) {
+	server := New(func(ctx context.Context, req Request) (Response, error) { return Response{Message: "ok"}, nil })
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(`{"path":"vault/vault.gno","provider":"claude","api_key":"fake"}`))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_request") {
+		t.Fatalf("missing source shape wrong: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestGenerateProviderTimeoutMapping(t *testing.T) {
 	server := New(func(ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
 	previous := os.Getenv("NUBIA_GENERATE_TIMEOUT_SECONDS")

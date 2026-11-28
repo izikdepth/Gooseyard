@@ -121,13 +121,21 @@ export function packageDirectories(project) {
 export function packageFiles(project, directory) {
   ensureTree(project);
   const prefix = directory ? `${directory}/` : "";
-  return project.tree.files
-    .filter((file) => file.path.startsWith(prefix) && (directory === "" || file.path.slice(prefix.length).includes("/") || !file.path.includes("/")))
-    .filter((file) => {
-      if (!directory) return !file.path.includes("/");
-      const relative = file.path.slice(prefix.length);
-      return relative && !relative.includes("/");
-    });
+  return project.tree.files.filter((file) => {
+    if (!file.path.startsWith(prefix)) return false;
+    const relative = file.path.slice(prefix.length);
+    return relative !== "" && !relative.includes("/");
+  });
+}
+
+// Slugify a project name into a valid Gno package path component.
+export function slugName(name) {
+  return (
+    String(name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "nubia-contract"
+  );
 }
 
 export function syncLegacySource(project) {

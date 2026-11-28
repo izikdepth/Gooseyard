@@ -1,3 +1,5 @@
+import { icon } from "../icons.js";
+
 export class WorkspaceConsole {
   constructor(container) {
     this.container = container;
@@ -5,7 +7,15 @@ export class WorkspaceConsole {
     this.active = "Console";
   }
   mount() {
-    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button data-console="Console">Console</button><button data-console="Tests">Tests</button><button data-console="Problems">Problems</button></div><div><button id="console-copy" aria-label="Copy console">Copy</button><button id="console-toggle" aria-label="Collapse console">⌄</button></div></div><div id="console-content" role="tabpanel"></div>`;
+    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button data-console="Console">Console</button><button data-console="Tests">Tests</button><button data-console="Problems">Problems</button></div><div><button id="console-copy" aria-label="Copy console">Copy</button><button id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel"></div>`;
+    const toggle = this.container.querySelector("#console-toggle");
+    toggle.append(icon("chevron", 14));
+    toggle.addEventListener("click", () => {
+      const collapsed = this.container.classList.toggle("collapsed");
+      toggle.setAttribute("aria-label", collapsed ? "Expand console" : "Collapse console");
+      toggle.setAttribute("title", collapsed ? "Expand console" : "Collapse console");
+      toggle.style.transform = collapsed ? "rotate(180deg)" : "";
+    });
     this.container.querySelectorAll("[data-console]").forEach(
       (b) =>
         (b.onclick = () => {
@@ -17,8 +27,6 @@ export class WorkspaceConsole {
       navigator.clipboard?.writeText(
         this.entries.map((e) => `${e.time} ${e.tab}: ${e.message}`).join("\n"),
       );
-    this.container.querySelector("#console-toggle").onclick = () =>
-      this.container.classList.toggle("collapsed");
     this.render();
   }
   add(tab, message, kind = "info", fileLine = null) {

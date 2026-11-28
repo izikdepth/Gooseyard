@@ -36,6 +36,14 @@ export async function renderSettings(app) {
           </section>
 
           <section class="settings-section">
+            <div><h2>Backend</h2><p>Address of the Nubia backend for generation, tests, and chain data.</p></div>
+            <div class="field-stack">
+              <input id="backend-url" class="form-control" type="url" placeholder="http://localhost:8080" aria-label="Backend URL" />
+              <small class="field-note">Saved locally and used after reload. The default is http://localhost:8080.</small>
+            </div>
+          </section>
+
+          <section class="settings-section">
             <div><h2>Adena wallet</h2><p>Browser wallet for Gno signing.</p></div>
             <div class="field-stack"><div id="wallet-state" class="wallet-state"><span class="status-dot"></span><span>Checking Adena...</span></div><div id="wallet-controls" class="wallet-settings-controls"></div></div>
           </section>
@@ -107,6 +115,30 @@ export async function renderSettings(app) {
     });
   }
   renderNetworkControl(wallet.getState().selectedNetwork);
+
+  // Backend URL setting: saved locally, applied on the next load.
+  const backendUrlInput = document.querySelector('#backend-url');
+  (async () => {
+    const saved = await storage.get('settings.backendUrl', '');
+    if (backendUrlInput) backendUrlInput.value = saved;
+  })();
+  backendUrlInput?.addEventListener('change', async () => {
+    const value = backendUrlInput.value.trim();
+    if (!value) {
+      await storage.remove('settings.backendUrl');
+      markSaving();
+      return;
+    }
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('bad protocol');
+      await storage.set('settings.backendUrl', parsed.toString().replace(/\/+$/, ''));
+      markSaving();
+      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Backend URL saved. Reload to apply.' }));
+    } catch (_error) {
+      markSaveError('Enter a valid http(s) backend URL.');
+    }
+  });
 
   networkButtons.forEach((button) => {
     button.addEventListener('click', async () => {

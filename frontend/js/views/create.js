@@ -2,6 +2,10 @@ import { generateContract } from "../api.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
+import { icon } from "../icons.js";
+import { getNetwork } from "../config/networks.js";
+import { slugName } from "../files/model.js";
+import { openQuickSearch } from "../files/search.js";
 
 function escapeText(value) {
   const div = document.createElement("div");
@@ -9,23 +13,29 @@ function escapeText(value) {
   return div.innerHTML;
 }
 
+// Re-render cleanup for the stage's window listeners.
+let createController = null;
+
 export async function renderCreate(container, project) {
+  createController?.abort();
+  createController = new AbortController();
+  const listenerSignal = createController.signal;
   container.innerHTML = `
     <div class="code-workspace" id="code-workspace">
       <aside class="view-rail" aria-label="Workspace views">
-        <button data-view="files" class="view-rail-button active" title="Files" aria-label="Files">▱</button>
-        <button data-view="search" class="view-rail-button" title="Search" aria-label="Search">⌕</button>
-        <button data-view="test" class="view-rail-button" title="Tests" aria-label="Tests">✓</button>
-        <button data-view="audit" class="view-rail-button" title="Audit" aria-label="Audit">◇</button>
-        <button data-view="deploy" class="view-rail-button" title="Deploy" aria-label="Deploy">↗</button>
-        <button data-view="settings" class="view-rail-button view-rail-bottom" title="Settings" aria-label="Settings">⚙</button>
+        <button data-view="files" class="view-rail-button active" title="Files" aria-label="Files"></button>
+        <button data-view="search" class="view-rail-button" title="Search" aria-label="Search"></button>
+        <button data-view="test" class="view-rail-button" title="Tests" aria-label="Tests"></button>
+        <button data-view="audit" class="view-rail-button" title="Audit" aria-label="Audit"></button>
+        <button data-view="deploy" class="view-rail-button" title="Deploy" aria-label="Deploy"></button>
+        <button data-view="settings" class="view-rail-button view-rail-bottom" title="Settings" aria-label="Settings"></button>
       </aside>
       <aside id="explorer-panel" class="explorer-panel" aria-label="File explorer">
         <div class="panel-heading"><strong>Explorer</strong><button id="explorer-collapse" class="icon-button" aria-label="Collapse explorer">‹</button></div>
         <div id="explorer-host"></div>
       </aside>
       <main class="code-center">
-        <div class="breadcrumb-bar" id="breadcrumb-bar">No file open</div>
+        <div class="breadcrumb-bar" id="breadcrumb-bar"></div>
         <div class="editor-tabs" role="tablist" aria-label="Open files"></div>
         <div class="monaco-host" id="monaco-host"></div>
         <aside id="workspace-console" class="workspace-console"></aside>
@@ -50,6 +60,12 @@ export async function renderCreate(container, project) {
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
+  const breadcrumb = container.querySelector("#breadcrumb-bar");
+  if (!project.tree.files.length) {
+    breadcrumb.textContent = "";
+  } else if (!(project.tree.openTabs || []).length) {
+    breadcrumb.textContent = "Select a file from the Explorer or press Ctrl/Cmd+P";
+  }
   const consolePanel = new consoleModule.WorkspaceConsole(
     container.querySelector("#workspace-console"),
   );
@@ -67,6 +83,17 @@ export async function renderCreate(container, project) {
   );
   tabsModule.bindEditorKeys(project, editor);
 
+  if (!project.tree.files.length) {
+    const host = container.querySelector(".monaco-host");
+    host.innerHTML = `<section class="empty-project-panel"><h2>Start a contract</h2><p>Describe a Gno realm, or choose a template to begin.</p><label for="empty-project-prompt">Contract prompt</label><textarea id="empty-project-prompt" class="form-control empty-project-prompt" rows="4" placeholder="Describe the contract you want to build..."></textarea><button id="empty-project-generate" class="button button-primary" type="button">Generate</button><div class="template-grid"><button type="button" class="template-chip" data-prompt="Create a Gno counter realm with increment, decrement, and read methods."><strong>Counter</strong><span>Stateful increment and decrement operations</span></button><button type="button" class="template-chip" data-prompt="Create a Gno token realm with balances and transfer methods."><strong>Token</strong><span>Balances and authenticated transfers</span></button><button type="button" class="template-chip" data-prompt="Create a simple Gno DAO realm with proposals and votes."><strong>Simple DAO</strong><span>Proposals and member voting state</span></button><button type="button" class="template-chip" data-prompt="Create a Gno escrow realm with deposit, release, and refund flows."><strong>Escrow realm</strong><span>Deposits with release and refund rules</span></button><button type="button" class="template-chip" data-prompt="Create a Gno faucet realm with per-address withdrawal limits."><strong>Faucet</strong><span>Limited address withdrawals</span></button><button type="button" class="template-chip" data-prompt="Create a Gno ticketing realm with mint and redeem methods."><strong>Ticketing</strong><span>Mint and redeem realm state</span></button></div></section>`;
+    const emptyPrompt=host.querySelector("#empty-project-prompt");
+    if(project.prompt)emptyPrompt.value=project.prompt;
+    host.querySelectorAll("[data-prompt]").forEach(card=>card.addEventListener("click",()=>{emptyPrompt.value=card.dataset.prompt;emptyPrompt.focus()}));
+    const submitEmpty=()=>{const value=emptyPrompt.value.trim();if(!value)return;project.prompt=value;window.dispatchEvent(new CustomEvent("nubia:generate-from-prompt",{detail:{prompt:value}}))};
+    host.querySelector("#empty-project-generate").addEventListener("click",submitEmpty);
+    emptyPrompt.addEventListener("keydown",event=>{if((event.ctrlKey||event.metaKey)&&event.key=== "Enter")submitEmpty()});
+  }
+
   const openTab = project.tree.openTabs?.[0]?.path;
   const firstFile = openTab
     ? project.tree.files.find((file) => file.path === openTab)
@@ -82,7 +109,8 @@ export async function renderCreate(container, project) {
         .querySelectorAll("[data-view]")
         .forEach((item) => item.classList.toggle("active", item === button));
       const view = button.dataset.view;
-      if (view === "test")
+      if (view === "search") openQuickSearch(project, editor);
+      else if (view === "test")
         document.querySelector('.stage-tab[data-stage="test"]')?.click();
       else if (view === "audit")
         document.querySelector('.stage-tab[data-stage="audit"]')?.click();
@@ -99,12 +127,14 @@ export async function renderCreate(container, project) {
         .classList.toggle("explorer-collapsed"),
     );
 
-  window.addEventListener("nubia:generate-from-prompt", async (event) => {
-    try {
-      const [{ generateContract }, providers] = await Promise.all([
-        import("../api.js"),
-        import("../providers.js"),
-      ]);
+  window.addEventListener(
+    "nubia:generate-from-prompt",
+    async (event) => {
+      try {
+        const [{ generateContract }, providers] = await Promise.all([
+          import("../api.js"),
+          import("../providers.js"),
+        ]);
       const active = await providers.getActive();
       const apiKey =
         event.detail?.apiKey ||
@@ -114,26 +144,110 @@ export async function renderCreate(container, project) {
           "Enter an API key in AI provider settings for this request.",
         );
       consolePanel.add("AI", "Waiting for the AI provider…", "running");
-      const network = await storageModule.get("settings.network", "testnet");
+
+      const networkKey = await storage.get("settings.network", "testnet");
+      const packagePath =
+        project.packagePath || `gno.land/r/demo/${slugName(project.name)}`;
+      const hasFiles = project.tree.files.length > 0;
+
+      // v2 edit context: the client explicitly supplies the files it has.
+      const contextFiles = project.tree.files
+        .filter((file) => /\.(gno|md|toml|json|txt)$/i.test(file.path))
+        .slice(0, 50)
+        .map((file) => ({ path: file.path, content: file.content }));
+      const context = contextFiles.length ? { files: contextFiles } : undefined;
+
+      // Selected code from the active editor tab (optional chip in the modal).
+      let selection = null;
+      const activeTab = (project.tree.openTabs || []).find(
+        (tab) => tab.active,
+      );
+      const activeFile = activeTab
+        ? project.tree.files.find((file) => file.path === activeTab.path)
+        : null;
+      if (event.detail?.selectedCode && editor.editor && activeFile) {
+        const monacoSelection = editor.editor.getSelection();
+        const model = editor.editor.getModel();
+        if (monacoSelection && model && !monacoSelection.isEmpty()) {
+          selection = {
+            path: activeFile.path,
+            startLine: monacoSelection.startLineNumber,
+            endLine: monacoSelection.endLineNumber,
+            text: model.getValueInRange(monacoSelection),
+          };
+        }
+      }
+      if (selection) {
+        context.selection = selection;
+      }
+
+      // Audit findings from the Audit stage (optional chip in the modal).
+      if (event.detail?.auditFindings && project.auditFindings?.length) {
+        context.findings = project.auditFindings.slice(0, 50).map((finding, index) => ({
+          id: finding.id || `finding-${index}`,
+          severity: String(finding.severity || "info"),
+          path: finding.path || activeFile?.path || contextFiles[0]?.path || "",
+          startLine: Number(finding.line) || 0,
+          endLine: Number(finding.line) || 0,
+          message: finding.description || finding.title || "",
+        }));
+      }
+
       const result = await generateContract({
-        network,
+        network: getNetwork(networkKey).chainId,
         name: project.name,
+        package_path: packagePath,
+        mode: hasFiles ? "edit" : "create",
         prompt: event.detail?.prompt || project.prompt,
         provider: event.detail?.provider || active?.kind || "claude",
         api_key: apiKey,
         model: event.detail?.model || active?.modelId || "",
+        ...(context ? { context } : {}),
       });
-      const operations = Array.isArray(result.operations)
-        ? result.operations
+
+      for (const warning of result.warnings || []) {
+        consolePanel.add("AI", warning, "warning");
+      }
+      for (const diagnostic of result.diagnostics || []) {
+        consolePanel.add(
+          "Problems",
+          `${diagnostic.path}:${diagnostic.line} ${diagnostic.message}`,
+          diagnostic.severity === "error" ? "error" : "warning",
+        );
+      }
+      if (result.package_path) project.packagePath = result.package_path;
+
+      // Backend v2 operations use `op`; normalize to the client `action` shape.
+      const operations = Array.isArray(result.operations) && result.operations.length
+        ? result.operations.map((op) => ({
+            action: op.op || op.action,
+            path: op.path,
+            newPath: op.newPath,
+            content: op.content,
+            reason: op.reason,
+          }))
         : aiModule.adaptLegacyGeneration(result);
+      if (!operations.length)
+        throw new Error(
+          "The AI returned no file operations. Try rephrasing the prompt.",
+        );
       await aiModule.applyOperations(project, operations, async (queue) => {
         for (const item of queue) {
-          await editor.showDiff(item.original, item.proposed, item.op.path);
           consolePanel.add(
             "Console",
             `Review required: ${item.op.path}`,
             "warning",
             `${item.op.path}:1`,
+          );
+          const decision = await editor.showDiff(
+            item.original,
+            item.proposed,
+            item.op.path,
+          );
+          consolePanel.add(
+            "Console",
+            `${decision === "accepted" ? "Accepted" : "Rejected"} AI change to ${item.op.path}`,
+            decision === "accepted" ? "success" : "warning",
           );
         }
       });
@@ -162,17 +276,48 @@ export async function renderCreate(container, project) {
     } catch (error) {
       consolePanel.add("AI", error.message, "error");
     }
-  });
+  },
+    { signal: listenerSignal },
+  );
 
-  window.addEventListener("nubia:open-location", (event) => {
-    const file = project.tree.files.find(
-      (item) => item.path === event.detail.path,
-    );
-    if (file) {
-      editor.openFile(project, file, true);
-      editor.showFile(file);
-    }
-  });
+  window.addEventListener(
+    "nubia:open-location",
+    (event) => {
+      const file = project.tree.files.find(
+        (item) => item.path === event.detail.path,
+      );
+      if (file) {
+        editor.openFile(project, file, true);
+        editor.showFile(file);
+      }
+    },
+    { signal: listenerSignal },
+  );
+
+  window.addEventListener(
+    "nubia:quick-search",
+    () => openQuickSearch(project, editor),
+    { signal: listenerSignal },
+  );
+
+  window.addEventListener(
+    "nubia:undo-ai",
+    async () => {
+      const reverted = await aiModule.undoLastAI(project);
+      if (reverted) {
+        explorer.render();
+        const firstFile = project.tree.files[0];
+        if (firstFile) editor.showFile(firstFile);
+        consolePanel.add("Console", "Reverted the last AI change batch", "info");
+        window.dispatchEvent(
+          new CustomEvent("nubia:toast", { detail: "Last AI change undone" }),
+        );
+      } else {
+        consolePanel.add("Console", "No AI change to undo", "warning");
+      }
+    },
+    { signal: listenerSignal },
+  );
   window.dispatchEvent(
     new CustomEvent("nubia:toast", {
       detail: project.tree.files.length
@@ -180,5 +325,7 @@ export async function renderCreate(container, project) {
         : "No files yet — use the AI prompt or create a file",
     }),
   );
+  const railIcons={files:"files",search:"search",test:"test",audit:"audit",deploy:"deploy",settings:"settings"};
+  container.querySelectorAll("[data-view]").forEach(button=>button.append(icon(railIcons[button.dataset.view]||"files",18)));
   return;
 }

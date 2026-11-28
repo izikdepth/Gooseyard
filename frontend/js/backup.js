@@ -1,12 +1,13 @@
 // Creates, validates, and restores Nubia JSON backups.
 import * as storage from './storage.js';
+import * as providers from './providers.js';
 
 export async function createBackup(includeKeys) {
-  const providers = await storage.get('providers.list', []);
+  const providerItems = await storage.get('providers.list', []);
   const providerBackup = [];
-  for (const provider of providers) {
-    const copy = { id: provider.id, label: provider.label, kind: provider.baseUrl, modelId: provider.modelId };
-    if (includeKeys) copy.apiKey = await storage.get(`provider.key.${provider.id}`, '');
+  for (const providerItem of providerItems) {
+    const copy = { id: providerItem.id, label: providerItem.label, kind: providerItem.kind, modelId: providerItem.modelId };
+    if (includeKeys) copy.apiKey = await providers.getKey(providerItem.id);
     providerBackup.push(copy);
   }
 
@@ -16,7 +17,7 @@ export async function createBackup(includeKeys) {
     exportedAt: new Date().toISOString(),
     settings: {
       network: await storage.get('settings.network', 'testnet'),
-      theme: await storage.get('settings.theme', 'dark'),
+      backendUrl: await storage.get('settings.backendUrl', ''),
       editorPreferences: await storage.get('settings.editorPreferences', {}),
       layout: await storage.get('settings.layout', {}),
       activeProvider: await storage.get('providers.active', '')
@@ -66,15 +67,15 @@ export async function importBackup(backup, mode) {
   const providerIds = new Set(existingProviders.map((provider) => provider.id));
   for (const provider of backup.providers) {
     if (provider.id && providerIds.has(provider.id) && mode === 'merge') continue;
-    const copy = { id: provider.id, label: provider.label, kind: provider.baseUrl, modelId: provider.modelId };
+    const copy = { id: provider.id, label: provider.label, kind: provider.kind, modelId: provider.modelId };
     existingProviders.push(copy);
-    if (provider.apiKey) await storage.set(`provider.key.${provider.id}`, provider.apiKey);
+    // Restored keys live in session storage only; they are never persisted plaintext.
+    if (provider.apiKey) await providers.setKey(copy.id, provider.apiKey, 'session');
   }
   await storage.set('providers.list', existingProviders);
   if (backup.settings?.network === 'testnet' || backup.settings?.network === 'mainnet') await storage.set('settings.network', backup.settings.network);
-  if (backup.settings?.theme) await storage.set('settings.theme', backup.settings.theme);
+  if (backup.settings?.backendUrl) await storage.set('settings.backendUrl', backup.settings.backendUrl);
   if (backup.settings?.editorPreferences) await storage.set('settings.editorPreferences', backup.settings.editorPreferences);
   if (backup.settings?.layout) await storage.set('settings.layout', backup.settings.layout);
-  await storage.remove('settings.backendUrl');
   await storage.set('backup.lastBackupAt', new Date().toISOString());
 }

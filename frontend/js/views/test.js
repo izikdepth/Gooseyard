@@ -1,4 +1,4 @@
-import { testContract } from "../api.js";
+import { testContract, buildContract } from "../api.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import { ensureTree, packageDirectories, packageFiles, syncLegacySource } from "../files/model.js";
@@ -17,7 +17,7 @@ export function renderTest(container, project) {
   container.innerHTML = `
     <div class="test-layout">
       <section class="test-main">
-        <div class="test-heading"><div><div class="eyebrow"><span></span> Test</div><h2>Run contract tests</h2></div><button id="run-tests" class="button button-primary" type="button">Run tests <span aria-hidden="true">▶</span></button></div>
+        <div class="test-heading"><div><div class="eyebrow"><span></span> Test</div><h2>Run contract tests</h2></div><div class="test-heading-actions"><button id="build-only" class="button button-secondary" type="button">Build only</button><button id="run-tests" class="button button-primary" type="button">Run tests <span aria-hidden="true">▶</span></button></div></div>
         <div class="test-summary"><div class="test-summary-item"><span>Package</span><strong id="test-package"></strong></div><div class="test-summary-item"><span>Status</span><strong id="test-status" class="status-text neutral">Ready</strong></div><div class="test-summary-item"><span>Duration</span><strong id="test-duration">—</strong></div></div>
         <div id="test-results" class="test-results empty-state"><div class="empty-icon">✓</div><h3>No test run yet</h3><p>Run the contract to see pass/fail status and logs.</p></div>
       </section>
@@ -86,7 +86,10 @@ export function renderTest(container, project) {
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-|-$/g, "") || "nubia-contract",
-        files: packageFileSet.map((file) => ({ name: file.path.split("/").pop(), body: file.content })),
+        files: packageFileSet.map((file) => ({
+          name: directory ? file.path.slice(directory.length + 1) : file.path,
+          body: file.content,
+        })),
       });
 
       const elapsed = ((performance.now() - started) / 1000).toFixed(1) + "s";
@@ -182,6 +185,60 @@ export function renderTest(container, project) {
   }
 
   runButton.addEventListener("click", runTests);
+
+  const buildButton = container.querySelector("#build-only");
+  buildButton.addEventListener("click", async () => {
+    const directories = packageDirectories(project);
+    const directory = directories[0] || "";
+    const packageFileSet = packageFiles(project, directory);
+    if (!packageFileSet.length) {
+      statusText.textContent = "No source";
+      statusText.className = "status-text failed";
+      log.textContent = "Source is missing.";
+      return;
+    }
+    buildButton.disabled = true;
+    buildButton.textContent = "Building…";
+    statusText.textContent = "Building";
+    statusText.className = "status-text running";
+    log.textContent = "Waiting for backend build output…";
+    try {
+      const result = await buildContract({
+        name:
+          project.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") || "nubia-contract",
+        files: packageFileSet.map((file) => ({
+          name: directory ? file.path.slice(directory.length + 1) : file.path,
+          body: file.content,
+        })),
+      });
+      const passed = result.status === "passed";
+      statusText.textContent = passed ? "Build passed" : `Build ${result.status || "failed"}`;
+      statusText.className = `status-text ${passed ? "passed" : "failed"}`;
+      log.textContent =
+        [
+          result.command ? `$ ${result.command}` : "",
+          result.output || "",
+          result.error || "",
+        ]
+          .filter(Boolean)
+          .join("\n\n") || "No output was returned.";
+    } catch (error) {
+      if (isBackendFailure(error)) showBackendFailure(container, error);
+      const unavailable = error.status === 503;
+      statusText.textContent = unavailable ? "Build unavailable" : "Build failed";
+      statusText.className = `status-text ${unavailable ? "neutral" : "failed"}`;
+      log.textContent = isBackendFailure(error)
+        ? "Can't reach the backend. Please try again in a moment."
+        : error.message;
+    } finally {
+      buildButton.disabled = false;
+      buildButton.textContent = "Build only";
+    }
+  });
+
   copyButton.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(log.textContent);

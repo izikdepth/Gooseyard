@@ -276,6 +276,12 @@ async function readScalar(realm: string, funcName: string) {
   return { realm: ensureRealmAllowed(realm), value: parseScalar(value.raw) ?? 0, raw: value.raw };
 }
 
+// Scalar read with explicit arguments; every argument must already be validated.
+async function readScalarWithArgs(realm: string, funcName: string, args: Array<string | number | boolean>) {
+  const value = await readEval(realm, funcName, args);
+  return { realm: ensureRealmAllowed(realm), value: parseScalar(value.raw) ?? 0, raw: value.raw };
+}
+
 async function readString(realm: string, funcName: string) {
   const value = await readEval(realm, funcName, []);
   return { realm: ensureRealmAllowed(realm), value: parseScalar(value.raw) ?? '', raw: value.raw };
@@ -367,10 +373,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const parsed = invoiceIdSchema.parse(rawArgs);
         return buildTextResult(await readOverdue(parsed.realm, parsed.issuer, parsed.id));
       }
-      case 'invoices_overdue': {
-        const parsed = invoiceIdSchema.parse(rawArgs);
-        return buildTextResult(await readOverdue(parsed.realm, parsed.issuer, parsed.id));
-      }
       case 'invoices_outstanding_from': {
         const parsed = z.object({ realm: z.string().trim().min(1), issuer: addressSchema, payer: addressSchema }).parse(rawArgs);
         const value = await readEval(parsed.realm, 'OutstandingFrom', [parsed.issuer, parsed.payer]);
@@ -409,11 +411,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
       case 'invoices_open_of': {
         const parsed = issuerSchema.parse(rawArgs);
-        return buildTextResult(await readScalar(parsed.realm, 'OpenOf',).catch(async () => ({ realm: parsed.realm, issuer: parsed.issuer, value: 0, raw: '(0 int)' }))); 
+        return buildTextResult(await readScalarWithArgs(parsed.realm, 'OpenOf', [validateAddress(parsed.issuer)]));
       }
       case 'invoices_records_of': {
         const parsed = issuerSchema.parse(rawArgs);
-        return buildTextResult(await readScalar(parsed.realm, 'RecordsOf').catch(async () => ({ realm: parsed.realm, issuer: parsed.issuer, value: 0, raw: '(0 int)' })));
+        return buildTextResult(await readScalarWithArgs(parsed.realm, 'RecordsOf', [validateAddress(parsed.issuer)]));
       }
       case 'invoices_issued_of': {
         const parsed = issuerSchema.parse(rawArgs);

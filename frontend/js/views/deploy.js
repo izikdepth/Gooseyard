@@ -34,7 +34,7 @@ export function renderDeploy(container, project) {
 
           <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Nubia deployment" /></div>
 
-          <div class="deploy-warning"><span>i</span><p>The backend currently queues deployment requests; it does not submit chain transactions or sign with Adena. Wallet support is prepared for when signing is available.</p></div>
+          <div class="deploy-warning"><span>i</span><p>The backend prepares an unsigned transaction and estimates the fee. Adena signs and broadcasts it; your keys never leave the wallet.</p></div>
 
           <button id="deploy-button" class="button button-primary deploy-button" type="button">Deploy to Testnet (Onyx) <span aria-hidden="true">→</span></button>
         </div>
@@ -50,6 +50,12 @@ export function renderDeploy(container, project) {
 
   let selectedNetwork = wallet.getState().selectedNetwork;
   const networkButtons = container.querySelectorAll(".network-option");
+  const deployButton = container.querySelector("#deploy-button");
+  const senderInput = container.querySelector("#deploy-sender");
+  const result = container.querySelector("#deploy-result");
+  const statusPill = container.querySelector("#deploy-status-pill");
+  const confirmDialog = container.querySelector("#mainnet-confirm");
+  const walletGate = container.querySelector("#deploy-wallet-gate");
 
   const testCheck = container.querySelector("#preflight-tests");
   if (project.testResults) {
@@ -85,17 +91,25 @@ export function renderDeploy(container, project) {
     });
   }
   const historyList = container.querySelector("#deploy-history-list");
-  if (project.deployHistory?.length) {
-    historyList.innerHTML = project.deployHistory
-      .slice(0, 10)
-      .map(
-        (item) =>
-          `<div><strong>${item.network || "unknown"}</strong><span>${item.packagePath || ""}</span><small>${new Date(item.time).toLocaleString()}</small></div>`,
-      )
-      .join("");
-  } else {
-    historyList.textContent = "No deployments for this project.";
+  function renderDeployHistory() {
+    if (project.deployHistory?.length) {
+      historyList.replaceChildren();
+      project.deployHistory.slice(0, 10).forEach((item) => {
+        const row = document.createElement("div");
+        const network = document.createElement("strong");
+        network.textContent = item.network || "unknown";
+        const path = document.createElement("span");
+        path.textContent = item.packagePath || "";
+        const time = document.createElement("small");
+        time.textContent = new Date(item.time).toLocaleString();
+        row.append(network, path, time);
+        historyList.appendChild(row);
+      });
+    } else {
+      historyList.textContent = "No deployments for this project.";
+    }
   }
+  renderDeployHistory();
 
   function updateDeployWalletGate(state) {
     const preflightWallet = container.querySelector("#preflight-wallet");
@@ -144,6 +158,7 @@ export function renderDeploy(container, project) {
         selectedNetwork === "mainnet"
           ? 'Review mainnet deployment <span aria-hidden="true">→</span>'
           : 'Deploy to Testnet (Onyx) <span aria-hidden="true">→</span>';
+      refreshPreparedDeploy();
     });
   });
 
@@ -248,9 +263,6 @@ export function renderDeploy(container, project) {
   container
     .querySelector("#deploy-memo")
     ?.addEventListener("change", refreshPreparedDeploy);
-  networkButtons.forEach((button) =>
-    button.addEventListener("change", refreshPreparedDeploy),
-  );
 
   async function refreshBalance() {
     const state = wallet.getState();
@@ -308,6 +320,31 @@ export function renderDeploy(container, project) {
       return;
     }
 
+    const preflightProblems = [];
+    if (project.testResults && project.testResults.status !== "passed")
+      preflightProblems.push("the last test run failed");
+    const criticalFindings = (project.auditFindings || []).filter(
+      (finding) =>
+        String(finding.severity).toLowerCase() === "critical" &&
+        project.findingStatuses?.[finding.id] !== "dismissed" &&
+        project.findingStatuses?.[finding.id] !== "fixed",
+    );
+    if (criticalFindings.length)
+      preflightProblems.push(
+        `${criticalFindings.length} critical audit finding${criticalFindings.length > 1 ? "s" : ""} open`,
+      );
+    if (preflightProblems.length) {
+      const proceed = window.confirm(
+        `Pre-flight checks failed: ${preflightProblems.join(" and ")}. Deploy anyway?`,
+      );
+      if (!proceed) {
+        showDeployError(
+          `Deployment stopped: ${preflightProblems.join(" and ")}. Fix the issues or choose to continue.`,
+        );
+        return;
+      }
+    }
+
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
     const memo = container.querySelector("#deploy-memo").value.trim();
     const directory = project.selectedPackage || packageDirectories(project)[0] || "";
@@ -363,7 +400,7 @@ export function renderDeploy(container, project) {
       if (!walletResult.ok) {
         renderTimeline(["Waiting for signature", "Failed"]);
         showDeployError(walletResult.error);
-        saveFailedDeploy(project, {
+        await saveFailedDeploy(project, {
           network: selected.key,
           packagePath,
           address: sender,
@@ -371,6 +408,7 @@ export function renderDeploy(container, project) {
           time: Date.now(),
           error: walletResult.error,
         });
+        renderDeployHistory();
         return;
       }
 
@@ -380,7 +418,7 @@ export function renderDeploy(container, project) {
         showDeployError(
           "Adena did not return a transaction hash. The transaction may exist, so use Check later before retrying.",
         );
-        saveFailedDeploy(project, {
+        await saveFailedDeploy(project, {
           network: selected.key,
           packagePath,
           address: sender,
@@ -388,6 +426,7 @@ export function renderDeploy(container, project) {
           time: Date.now(),
           error: "Adena did not return a transaction hash.",
         });
+        renderDeployHistory();
         return;
       }
 
@@ -450,7 +489,7 @@ export function renderDeploy(container, project) {
             gasWanted,
             gasUsed,
             time: Date.now(),
-          });
+          }).then(renderDeployHistory);
           showConfirmedResult(packagePath, txHash, networkKey);
           return;
         }
