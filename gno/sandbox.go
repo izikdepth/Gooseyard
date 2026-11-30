@@ -1,377 +1,298 @@
 package gno
 
-// Sandboxed toolchain execution. AI-generated source is untrusted: every
-// build/test run executes it inside an ephemeral filesystem-and-network
-// jail (bubblewrap when available, podman otherwise) that is created for
-// the run and destroyed when it finishes. The toolchain itself is never
-// copied or installed per run: the host's gno/go/vet binaries are bind-
-// mounted read-only into the sandbox, so toolchain updates apply to the
-// next run automatically.
-//
-// Configuration (environment):
-//
-//	GNO_SANDBOX                auto (default) | bwrap | podman | none
-//	GNO_SANDBOX_MEMORY_MB      memory cap per run, default 512, 0 disables
-//	GNO_SANDBOX_CONCURRENCY    max parallel toolchain runs, default 4
-//	GNO_SANDBOX_TIMEOUT_SECONDS hard cap per run, default: the caller's timeout
-//	GNO_SANDBOX_IMAGE          podman image, default fedora:latest
-
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
 const (
-	envSandbox        = "GNO_SANDBOX"
-	envSandboxMemory  = "GNO_SANDBOX_MEMORY_MB"
-	envSandboxConc    = "GNO_SANDBOX_CONCURRENCY"
-	envSandboxTimeout = "GNO_SANDBOX_TIMEOUT_SECONDS"
-	envSandboxImage   = "GNO_SANDBOX_IMAGE"
-
-	defaultSandboxMemoryMB    = 512
-	defaultSandboxConcurrency = 4
-	defaultPodmanImage        = "fedora:latest"
+	defaultMemoryLimit  = 128 * 1024 * 1024
+	minMemoryLimit      = 64 * 1024 * 1024
+	defaultTimeout      = 5 * time.Second
+	maxTimeout          = 10 * time.Second
+	defaultOutputLimit  = 1024 * 1024
+	defaultDiskLimit    = 64 * 1024 * 1024
+	defaultProcessLimit = 64
 )
 
-type sandboxConfig struct {
-	Kind           string // "none" | "bwrap" | "podman"
-	Binary         string // bwrap or podman executable path
-	MemoryMB       int    // 0 disables the memory cap
-	Concurrency    int
-	TimeoutSeconds int    // 0 keeps the caller's timeout
-	Image          string // podman only
+func getMemoryLimit() (uint64, error) {
+	n, err := envBytes("GNO_SANDBOX_MEM", defaultMemoryLimit)
+	if err != nil {
+		return 0, err
+	}
+	if n < minMemoryLimit {
+		return 0, fmt.Errorf("sandbox memory limit must be at least %d bytes", minMemoryLimit)
+	}
+	return n, nil
 }
 
-type sandboxEnvGetter func(string) string
-type sandboxLookPath func(string) (string, error)
-
-var (
-	sandboxOnce       sync.Once
-	sandboxConf       sandboxConfig
-	sandboxGate       chan struct{}
-	sandboxScope      = true // bwrap+systemd-run memory scope; flipped off if the user bus is unavailable
-	sandboxScopeMutex sync.Mutex
-)
-
-func sandboxConfigFor() sandboxConfig {
-	sandboxOnce.Do(func() {
-		sandboxConf = resolveSandboxConfig(os.Getenv, exec.LookPath)
-		sandboxGate = make(chan struct{}, maxInt(1, sandboxConf.Concurrency))
-		if sandboxConf.Kind != "none" {
-			memory := "no cap"
-			if sandboxConf.MemoryMB > 0 {
-				memory = fmt.Sprintf("%d MB", sandboxConf.MemoryMB)
-			}
-			fmt.Fprintf(os.Stderr, "nubia: sandbox runtime %q (memory cap %s, concurrency %d)\n",
-				sandboxConf.Kind, memory, sandboxConf.Concurrency)
-		} else {
-			fmt.Fprintf(os.Stderr, "nubia: no sandbox runtime found; gno commands run directly on the host\n")
+func getTimeout(requested time.Duration) (time.Duration, error) {
+	ms := int64(defaultTimeout / time.Millisecond)
+	if s := strings.TrimSpace(os.Getenv("GNO_SANDBOX_TIMEOUT_MS")); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid GNO_SANDBOX_TIMEOUT_MS: %w", err)
 		}
-	})
-	return sandboxConf
+		ms = n
+	}
+	if ms < 5000 || ms > 10000 {
+		return 0, fmt.Errorf("sandbox timeout must be between 5000 and 10000 ms")
+	}
+	configured := time.Duration(ms) * time.Millisecond
+	if requested > 0 && requested < configured {
+		configured = requested
+	}
+	return configured, nil
 }
 
-func resolveSandboxConfig(getenv sandboxEnvGetter, lookPath sandboxLookPath) sandboxConfig {
-	cfg := sandboxConfig{
-		MemoryMB:    defaultSandboxMemoryMB,
-		Concurrency: defaultSandboxConcurrency,
-		Image:       defaultPodmanImage,
+func envBytes(name string, fallback uint64) (uint64, error) {
+	s := strings.TrimSpace(os.Getenv(name))
+	if s == "" {
+		return fallback, nil
 	}
-	if v := strings.TrimSpace(getenv(envSandboxMemory)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			cfg.MemoryMB = n
-		}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", name, err)
 	}
-	if v := strings.TrimSpace(getenv(envSandboxConc)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
-			cfg.Concurrency = n
-		}
-	}
-	if v := strings.TrimSpace(getenv(envSandboxTimeout)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.TimeoutSeconds = n
-		}
-	}
-	if v := strings.TrimSpace(getenv(envSandboxImage)); v != "" {
-		cfg.Image = v
-	}
-
-	mode := strings.ToLower(strings.TrimSpace(getenv(envSandbox)))
-	if mode == "" {
-		mode = "auto"
-	}
-	switch mode {
-	case "none":
-		cfg.Kind = "none"
-	case "bwrap":
-		cfg.Kind = "bwrap"
-		if p, err := lookPath("bwrap"); err == nil {
-			cfg.Binary = p
-		} else {
-			cfg.Kind = "none"
-		}
-	case "podman":
-		cfg.Kind = "podman"
-		if p, err := lookPath("podman"); err == nil {
-			cfg.Binary = p
-		} else {
-			cfg.Kind = "none"
-		}
-	default: // auto: bwrap first, then podman
-		if p, err := lookPath("bwrap"); err == nil {
-			cfg.Kind = "bwrap"
-			cfg.Binary = p
-		} else if p, err := lookPath("podman"); err == nil {
-			cfg.Kind = "podman"
-			cfg.Binary = p
-		} else {
-			cfg.Kind = "none"
-		}
-	}
-	return cfg
+	return n, nil
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
+func createCgroup(memory uint64, pids int) (string, error) {
+	root := "/sys/fs/cgroup"
+	probe := filepath.Join(root, "cgroup.controllers")
+	if _, err := os.Stat(probe); err != nil {
+		return "", fmt.Errorf("cgroup v2 unavailable: %w", err)
+	}
+	name := fmt.Sprintf("nubia-gno-%d-%d", os.Getpid(), time.Now().UnixNano())
+	dir := filepath.Join(root, name)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", fmt.Errorf("cannot create cgroup: %w", err)
+	}
+	cleanup := func() { _ = os.Remove(dir) }
+	if err := os.WriteFile(filepath.Join(dir, "memory.max"), []byte(strconv.FormatUint(memory, 10)), 0o600); err != nil {
+		cleanup()
+		return "", fmt.Errorf("cannot set cgroup memory.max: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pids.max"), []byte(strconv.Itoa(pids)), 0o600); err != nil {
+		cleanup()
+		return "", fmt.Errorf("cannot set cgroup pids.max: %w", err)
+	}
+	return dir, nil
+}
+
+func cgroupAdd(dir string, pid int) error {
+	return os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o600)
+}
+
+func killProcessGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+func runSandboxed(ctx context.Context, requested time.Duration, workDir string, binary string, args ...string) Result {
+	command := strings.Join(append([]string{binary}, args...), " ")
+	memory, err := getMemoryLimit()
+	if err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
+	}
+	timeout, err := getTimeout(requested)
+	if err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
+	}
+	disk, err := envBytes("GNO_SANDBOX_DISK", defaultDiskLimit)
+	if err != nil || disk < 1024*1024 {
+		return Result{Status: "failed", Command: command, Error: "sandbox disk limit unavailable or invalid"}
+	}
+	outputLimit, err := envBytes("GNO_SANDBOX_OUTPUT", defaultOutputLimit)
+	if err != nil || outputLimit == 0 {
+		return Result{Status: "failed", Command: command, Error: "sandbox output limit unavailable or invalid"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	backend := strings.ToLower(strings.TrimSpace(os.Getenv("GNO_SANDBOX_BACKEND")))
+	if backend == "" {
+		backend = "bwrap"
+	}
+	if backend != "bwrap" && backend != "podman" {
+		return Result{Status: "failed", Command: command, Error: "unsupported sandbox backend: " + backend + " (use bwrap or podman)"}
+	}
+
+	if _, err := exec.LookPath("bwrap"); backend == "bwrap" && err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox unavailable: bwrap is not installed"}
+	}
+	if _, err := exec.LookPath("podman"); backend == "podman" && err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox unavailable: podman is not installed"}
+	}
+
+	if err := filepathAbsWorkDir(workDir); err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox workdir unavailable: " + err.Error()}
+	}
+
+	bwrapRoot, err := os.MkdirTemp("", "nubia-gno-sandbox-")
+	if err != nil {
+		return Result{Status: "failed", Command: command, Error: "cannot create ephemeral sandbox: " + err.Error()}
+	}
+	defer os.RemoveAll(bwrapRoot)
+	cacheDir := filepath.Join(bwrapRoot, "cache")
+	homeDir := filepath.Join(bwrapRoot, "home")
+	goCache := filepath.Join(bwrapRoot, "gocache")
+	for _, dir := range []string{cacheDir, homeDir, goCache} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return Result{Status: "failed", Command: command, Error: "cannot initialize sandbox storage: " + err.Error()}
+		}
+	}
+
+	var cmd *exec.Cmd
+	if backend == "podman" {
+		image := strings.TrimSpace(os.Getenv("GNO_SANDBOX_IMAGE"))
+		if image == "" {
+			image = "localhost/nubia-gno:develop"
+		}
+		if err := os.Chmod(workDir, 0o777); err != nil {
+			return Result{Status: "failed", Command: command, Error: "cannot prepare per-run podman workspace: " + err.Error()}
+		}
+		podArgs := []string{"run", "--rm", "--network", "none", "--userns", "keep-id", "--read-only", "--memory", strconv.FormatUint(memory, 10), "--pids-limit", strconv.Itoa(defaultProcessLimit), "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "-v", workDir + ":/workspace:rw,Z", "-w", "/workspace", "--env", "GNOROOT=/gnoroot", "--env", "HOME=/home", "--env", "GOCACHE=/cache/go", "--env", "GOMODCACHE=/cache/mod", "--env", "PATH=/sandbox-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", image, "/sandbox-tools/bin/gno"}
+		podArgs = append(podArgs, args...)
+		cmd = exec.CommandContext(ctx, "podman", podArgs...)
+	} else {
+		gnoroot := strings.TrimSpace(os.Getenv("GNOROOT"))
+		if gnoroot == "" {
+			gnoroot = "/home/izik/gno"
+		}
+		goroot := strings.TrimSpace(os.Getenv("GOROOT"))
+		if goroot == "" {
+			goroot = strings.TrimSpace(os.Getenv("GO_GOROOT"))
+		}
+		if goroot == "" {
+			goroot = "/usr/lib/golang"
+		}
+		if _, err := os.Stat(binary); err != nil {
+			return Result{Status: "failed", Command: command, Error: "gno binary unavailable: " + err.Error()}
+		}
+		if _, err := os.Stat(gnoroot); err != nil {
+			return Result{Status: "failed", Command: command, Error: "GNOROOT unavailable: " + err.Error()}
+		}
+		if _, err := os.Stat(goroot); err != nil {
+			return Result{Status: "failed", Command: command, Error: "Go GOROOT unavailable: " + err.Error()}
+		}
+		goBinary := filepath.Join(goroot, "bin", "go")
+		if _, err := os.Stat(goBinary); err != nil {
+			return Result{Status: "failed", Command: command, Error: "Go toolchain unavailable: " + err.Error()}
+		}
+		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev"}
+		bargs = append(bargs, "/sandbox-tools/bin/gno")
+		bargs = append(bargs, args...)
+		cmd = exec.CommandContext(ctx, "bwrap", bargs...)
+	}
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Noctty: true}
+	stdout, stderr := &limitedBuffer{limit: outputLimit}, &limitedBuffer{limit: outputLimit}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+
+	if err := cmd.Start(); err != nil {
+		killProcessGroup(cmd)
+		return Result{Status: "failed", Command: command, Error: "cannot start sandbox: " + err.Error()}
+	}
+
+	cgroupDir := ""
+	if backend == "bwrap" {
+		cgroupDir, err = createCgroup(memory, defaultProcessLimit)
+		if err != nil {
+			killProcessGroup(cmd)
+			return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
+		}
+		defer os.Remove(cgroupDir)
+		if err := cgroupAdd(cgroupDir, cmd.Process.Pid); err != nil {
+			killProcessGroup(cmd)
+			return Result{Status: "failed", Command: command, Error: "cannot enforce sandbox memory/process limits: " + err.Error()}
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		<-done
+		return Result{Status: "failed", Command: command, Output: trimCombined(stdout.String(), stderr.String(), outputLimit), Error: "command timed out"}
+	}
+	text := trimCombined(stdout.String(), stderr.String(), outputLimit)
+	if runErr != nil {
+		return Result{Status: "failed", Command: command, Output: text, Error: runErr.Error()}
+	}
+	if stdout.limitReached || stderr.limitReached {
+		return Result{Status: "failed", Command: command, Output: text, Error: "sandbox output limit exceeded"}
+	}
+	return Result{Status: "passed", Command: command, Output: text}
+}
+
+func HealthCheck(ctx context.Context) Result {
+	dir, err := os.MkdirTemp("", "nubia-gno-health-")
+	if err != nil {
+		return Result{Status: "failed", Error: "cannot create health-check workspace: " + err.Error()}
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, "gnomod.toml"), []byte("module = \"gno.land/r/nubia/health\"\ngno = \"0.9\"\n"), 0o600); err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "realm.gno"), []byte("package health\nfunc Add(a int, b int) int { return a+b }\n"), 0o600); err != nil {
+		return Result{Status: "failed", Error: err.Error()}
+	}
+	binary, err := resolveGnoBinary()
+	if err != nil || binary == "" {
+		return Result{Status: "failed", Error: "health check: gno binary missing"}
+	}
+	version := runSandboxed(ctx, 10*time.Second, dir, binary, "version")
+	if version.Status != "passed" {
+		return version
+	}
+	compiled := runSandboxed(ctx, 10*time.Second, dir, binary, "test", "-run", "^$", ".")
+	if compiled.Status != "passed" {
+		return compiled
+	}
+	return Result{Status: "passed", Command: "gno version; gno test -run '^$' .", Output: "gno binary, GNOROOT, Go toolchain, standard libraries, and sandbox limits are healthy"}
+}
+
+func filepathAbsWorkDir(dir string) error { _, err := filepath.Abs(dir); return err }
+
+func trimCombined(stdout, stderr string, limit uint64) string {
+	b := strings.TrimSpace(stdout + stderr)
+	if uint64(len(b)) > limit {
+		b = b[:limit] + "\n[output truncated]"
 	}
 	return b
 }
 
-// sandboxedToolchainDirs are the host directories the sandbox mounts
-// read-only so the toolchain (gno, go, vet, sh) is available inside.
-var sandboxedToolchainDirs = []string{"/usr", "/bin", "/lib", "/lib64"}
+var _ io.Writer = (*limitedBuffer)(nil)
 
-func dirIsCovered(dir string) bool {
-	for _, base := range append(sandboxedToolchainDirs, "/usr/local") {
-		if dir == base || strings.HasPrefix(dir, base+"/") {
-			return true
-		}
-	}
-	return false
+type limitedBuffer struct {
+	bytes.Buffer
+	limit        uint64
+	limitReached bool
 }
 
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
-// buildBwrapArgs assembles the bubblewrap argv for one ephemeral run.
-// When useScope is set, the run is placed inside a systemd user scope so
-// the memory cap is enforced by cgroups.
-func buildBwrapArgs(cfg sandboxConfig, useScope bool, dir, binary string, args []string) []string {
-	argv := []string{cfg.Binary}
-	if useScope && cfg.MemoryMB > 0 {
-		argv = append(argv,
-			"systemd-run", "--user", "--scope",
-			"-p", fmt.Sprintf("MemoryMax=%dM", cfg.MemoryMB),
-			"-p", "TasksMax=128",
-		)
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	remaining := int(b.limit) - b.Len()
+	if remaining <= 0 {
+		b.limitReached = true
+		return len(p), nil
 	}
-	argv = append(argv,
-		"--unshare-all", // pid, net, ipc, uts, cgroup: no network, no host processes
-		"--die-with-parent",
-		"--new-session",
-		"--clearenv",
-		"--proc", "/proc",
-		"--dev", "/dev",
-		"--tmpfs", "/tmp",
-		"--tmpfs", "/run",
-		"--tmpfs", "/var",
-		"--tmpfs", "/home",
-	)
-	for _, host := range sandboxedToolchainDirs {
-		if dirExists(host) {
-			argv = append(argv, "--ro-bind", host, host)
-		}
+	if len(p) > remaining {
+		b.limitReached = true
+		p = p[:remaining]
 	}
-	// The gno binary may live outside the standard dirs (e.g. ~/.local/bin):
-	// bind its directory read-only so the same absolute path resolves inside.
-	gnoDir := filepath.Dir(binary)
-	if !dirIsCovered(gnoDir) && dirExists(gnoDir) {
-		argv = append(argv, "--ro-bind", gnoDir, gnoDir)
-	}
-	argv = append(argv, "--bind", dir, "/workspace", "--chdir", "/workspace")
-	for _, kv := range sandboxedEnv(gnoDir) {
-		k, v := kv[0], kv[1]
-		argv = append(argv, "--setenv", k, v)
-	}
-	argv = append(argv, "--", binary)
-	return append(argv, args...)
-}
-
-func sandboxedEnv(gnoDir string) [][]string {
-	path := "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	if !dirIsCovered(gnoDir) {
-		path = gnoDir + ":" + path
-	}
-	return [][]string{
-		{"PATH", path},
-		{"HOME", "/tmp"},
-		{"TMPDIR", "/tmp"},
-		{"XDG_CACHE_HOME", "/tmp/.cache"},
-		{"GOCACHE", "/tmp/go-cache"},
-		{"GOMODCACHE", "/tmp/go-mod"},
-		{"GOPATH", "/tmp/go-path"},
-		{"GOTMPDIR", "/tmp"},
-		// The sandbox has no network and no git: keep the build hermetic.
-		{"GOPROXY", "off"},
-		{"GOTOOLCHAIN", "local"},
-		{"GOFLAGS", "-buildvcs=false"},
-		{"CGO_ENABLED", "0"},
-	}
-}
-
-// buildPodmanArgs assembles an equivalent ephemeral podman run. The image
-// supplies the base filesystem; the toolchain comes from the host via
-// read-only bind mounts, so no per-run installation happens here either.
-func buildPodmanArgs(cfg sandboxConfig, timeout time.Duration, dir, binary string, args []string) []string {
-	argv := []string{cfg.Binary, "run", "--rm", "--quiet", "--pull=never",
-		"--network=none",
-		"--pids-limit=128",
-		"--cap-drop=ALL",
-		"--security-opt=no-new-privileges",
-		"--read-only",
-		"--tmpfs", "/tmp:rw,exec,size=536870912",
-	}
-	if cfg.MemoryMB > 0 {
-		argv = append(argv, "--memory="+strconv.Itoa(cfg.MemoryMB)+"m", "--memory-swap="+strconv.Itoa(cfg.MemoryMB)+"m")
-	}
-	if timeout > 0 {
-		argv = append(argv, "--timeout="+strconv.Itoa(int(timeout.Seconds())))
-	}
-	argv = append(argv, "-w", "/workspace", "-v", dir+":/workspace")
-	for _, host := range sandboxedToolchainDirs {
-		if dirExists(host) {
-			argv = append(argv, "-v", host+":"+host+":ro")
-		}
-	}
-	gnoDir := filepath.Dir(binary)
-	if !dirIsCovered(gnoDir) && dirExists(gnoDir) {
-		argv = append(argv, "-v", gnoDir+":"+gnoDir+":ro")
-	}
-	for _, kv := range sandboxedEnv(gnoDir) {
-		argv = append(argv, "-e", kv[0]+"="+kv[1])
-	}
-	argv = append(argv, cfg.Image, binary)
-	return append(argv, args...)
-}
-
-// acquireGate limits parallel toolchain runs; queued requests fail with a
-// friendly error once their context deadline expires.
-func acquireGate(ctx context.Context, gate chan struct{}) error {
-	select {
-	case gate <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("test queue is full; try again shortly")
-	}
-}
-
-// runSandboxed executes one toolchain invocation inside the configured
-// sandbox, or directly on the host when no runtime is available.
-func runSandboxed(ctx context.Context, timeout time.Duration, dir, binary string, args ...string) Result {
-	cfg := sandboxConfigFor()
-	return runWithConfig(cfg, sandboxGate, ctx, timeout, dir, binary, args...)
-}
-
-func runWithConfig(cfg sandboxConfig, gate chan struct{}, ctx context.Context, timeout time.Duration, dir, binary string, args ...string) Result {
-	if cfg.Kind == "none" {
-		return runCommand(ctx, timeout, dir, binary, args...)
-	}
-	if err := acquireGate(ctx, gate); err != nil {
-		return Result{Status: "failed", Command: strings.Join(append([]string{binary}, args...), " "), Error: err.Error()}
-	}
-	defer func() { <-gate }()
-
-	timeoutSeconds := int(timeout.Seconds())
-	if cfg.TimeoutSeconds > 0 && cfg.TimeoutSeconds < timeoutSeconds {
-		timeoutSeconds = cfg.TimeoutSeconds
-	}
-	effective := time.Duration(timeoutSeconds) * time.Second
-
-	var argv []string
-	switch cfg.Kind {
-	case "bwrap":
-		argv = buildBwrapArgs(cfg, sandboxScopeEnabled(), dir, binary, args)
-	case "podman":
-		argv = buildPodmanArgs(cfg, effective, dir, binary, args)
-	default:
-		return runCommand(ctx, timeout, dir, binary, args...)
-	}
-
-	attempt := runSandboxArgvOnce(ctx, effective, dir, argv)
-	// The systemd user scope is unavailable for this process (no user bus):
-	// retry once without it so the memory cap degrades gracefully.
-	if attempt.needsScopeRetry {
-		disableSandboxScope()
-		fmt.Fprintf(os.Stderr, "nubia: systemd user scope unavailable; running without the memory cap\n")
-		attempt = runSandboxArgvOnce(ctx, effective, dir, buildBwrapArgs(cfg, false, dir, binary, args))
-	}
-	return attempt.result
-}
-
-func sandboxScopeEnabled() bool {
-	sandboxScopeMutex.Lock()
-	defer sandboxScopeMutex.Unlock()
-	return sandboxScope
-}
-
-func disableSandboxScope() {
-	sandboxScopeMutex.Lock()
-	sandboxScope = false
-	sandboxScopeMutex.Unlock()
-}
-
-type sandboxAttempt struct {
-	result          Result
-	needsScopeRetry bool
-}
-
-func runSandboxArgvOnce(ctx context.Context, timeout time.Duration, dir string, argv []string) sandboxAttempt {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	cmd.Dir = dir
-	// Kill the whole process group on timeout/cancel so no sandbox child
-	// outlives the request, and bound the wait on lingering pipe holders.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return cmd.Process.Kill()
-	}
-	cmd.WaitDelay = 5 * time.Second
-	output, err := cmd.CombinedOutput()
-	command := strings.Join(argv, " ")
-	text := strings.TrimSpace(string(output))
-	if runCtx.Err() != nil {
-		return sandboxAttempt{result: Result{Status: "failed", Command: command, Output: text, Error: "command timed out"}}
-	}
-	if err != nil && scopeNeedsRetry(err, text) {
-		return sandboxAttempt{needsScopeRetry: true, result: Result{Status: "failed", Command: command, Output: text, Error: err.Error()}}
-	}
-	if err != nil {
-		return sandboxAttempt{result: Result{Status: "failed", Command: command, Output: text, Error: err.Error()}}
-	}
-	return sandboxAttempt{result: Result{Status: "passed", Command: command, Output: text}}
-}
-
-func scopeNeedsRetry(err error, output string) bool {
-	if !sandboxScopeEnabled() {
-		return false
-	}
-	combined := strings.ToLower(output + " " + err.Error())
-	return strings.Contains(combined, "failed to connect to bus") ||
-		strings.Contains(combined, "could not connect to bus") ||
-		strings.Contains(combined, "no medium found")
+	return b.Buffer.Write(p)
 }

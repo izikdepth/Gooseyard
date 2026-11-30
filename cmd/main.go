@@ -10,6 +10,7 @@ import (
 
 	"Nubia/api"
 	"Nubia/claude"
+	nubiagno "Nubia/gno"
 	"Nubia/llm"
 	"Nubia/mcp"
 	openaiprovider "Nubia/openai"
@@ -27,6 +28,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	health := nubiagno.HealthCheck(ctx)
+	if health.Status != "passed" {
+		return fmt.Errorf("Gno sandbox startup health check failed: %s", health.Error)
+	}
 	if shouldServe(args) {
 		return serveHTTP(ctx, args)
 	}

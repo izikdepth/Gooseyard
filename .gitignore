@@ -1,9 +1,10 @@
 # Environment and local tooling
 .env
-
+*.aider
 # Dependencies and build output (restore with npm install + npm run build:mcp)
 node_modules/
 dist/
 
 # OS noise
 .DS_Store
+.aider*

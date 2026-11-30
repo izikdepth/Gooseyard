@@ -3,7 +3,6 @@ package gno
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,23 +59,6 @@ func writeSource(name, source string) (string, error) {
 	return pkgDir, nil
 }
 
-func runCommand(ctx context.Context, timeout time.Duration, dir string, name string, args ...string) Result {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	output, err := cmd.CombinedOutput()
-	command := strings.Join(append([]string{name}, args...), " ")
-	text := strings.TrimSpace(string(output))
-	if ctx.Err() != nil {
-		return Result{Status: "failed", Command: command, Output: text, Error: "command timed out"}
-	}
-	if err != nil {
-		return Result{Status: "failed", Command: command, Output: text, Error: err.Error()}
-	}
-	return Result{Status: "passed", Command: command, Output: text}
-}
-
 // DefaultGnoVersion matches the module version the generation API writes.
 const DefaultGnoVersion = "0.9"
 
@@ -110,7 +92,7 @@ func Build(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 2*time.Minute, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, gnoBuildArgs()...)
 }
 
 func Test(ctx context.Context, name, source string) Result {
@@ -123,7 +105,7 @@ func Test(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 5*time.Minute, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", ".")
 }
 
 func Preview(ctx context.Context, name, source string) Result {
@@ -131,24 +113,12 @@ func Preview(ctx context.Context, name, source string) Result {
 	if err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
-	gnodev := strings.TrimSpace(os.Getenv("GNODEV_BINARY"))
-	if gnodev == "" {
-		gnodev, err = exec.LookPath("gnodev")
-		if err != nil {
-			return Result{Status: "unavailable", Error: "gnodev executable is not installed or GNODEV_BINARY is not configured"}
-		}
+	defer os.RemoveAll(pkgDir)
+	gnoBinary, resolveErr := resolveGnoBinary()
+	if resolveErr != nil || gnoBinary == "" {
+		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	url := strings.TrimSpace(os.Getenv("GNODEV_URL"))
-	if url == "" {
-		url = "http://127.0.0.1:8888"
-	}
-	cmd := exec.CommandContext(ctx, gnodev, pkgDir)
-	cmd.Dir = pkgDir
-	if err := cmd.Start(); err != nil {
-		return Result{Status: "failed", Error: fmt.Sprintf("start gnodev: %v", err)}
-	}
-	_ = cmd.Process.Release()
-	return Result{Status: "started", Command: strings.Join(cmd.Args, " "), URL: url, Output: "preview process started"}
+	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", "-run", "^$", ".")
 }
 
 func writeFiles(name string, files []ProjectFile) (string, error) {
@@ -218,7 +188,7 @@ func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 5*time.Minute, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", ".")
 }
 
 // BuildFiles validates and builds an exact set of project files.
@@ -232,5 +202,5 @@ func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runCommand(ctx, 2*time.Minute, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, gnoBuildArgs()...)
 }
