@@ -55,7 +55,7 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js"),
-    import("../files/explorer.js"),
+    import("../files/explorer.js?v=20261130-generate"),
     import("../files/editor.js"),
     import("../files/console.js"),
     import("../files/tabs.js"),
@@ -323,11 +323,6 @@ export async function renderCreate(container, project) {
         model: event.detail?.model || active?.modelId || "",
       });
 
-      window.dispatchEvent(
-        new CustomEvent("nubia:toast", {
-          detail: "AI file operations applied; modified files require review.",
-        }),
-      );
       window.dispatchEvent(
         new CustomEvent("nubia:toast", {
           detail: "AI file operations applied; modified files require review.",

@@ -2,7 +2,7 @@ import { checkBackend } from "../api.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js";
+import { renderCreate } from "./create.js?v=20261130-generate";
 import { renderTest } from "./test.js";
 import { renderAudit } from "./audit.js";
 import { renderDeploy } from "./deploy.js";
@@ -10,9 +10,9 @@ import { mountWalletHeader } from "../ui/wallet-header.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js";
+import { openPromptModal } from "../prompt-modal.js?v=20261130-modal-close";
 import { ensureTree, packageDirectories } from "../files/model.js";
-import { renderExplorer } from "../files/explorer.js";
+import { renderExplorer } from "../files/explorer.js?v=20261130-generate";
 import { ProjectEditor } from "../files/editor.js";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
@@ -141,11 +141,7 @@ export async function renderWorkspace(app, projectId) {
       const key = event.key.toLowerCase();
       if (key === "k") {
         event.preventDefault();
-        openPromptModal(project, async ({ prompt }) => {
-          project.prompt = prompt;
-          await storage.projects.save(project);
-          document.querySelector('.stage-tab[data-stage="create"]')?.click();
-        });
+        openGenerateModal();
       } else if (key === "p" && event.shiftKey) {
         event.preventDefault();
         openCommandPalette(projects);
@@ -358,6 +354,28 @@ export async function renderWorkspace(app, projectId) {
     }, 10000);
   }
 
+  // Every Generate affordance (header action, Ctrl+K, explorer empty state)
+  // opens the same dialog and runs generation on submit.
+  async function openGenerateModal() {
+    openPromptModal(project, async (options) => {
+      project.prompt = options.prompt;
+      await storage.projects.save(project);
+      if (
+        !document
+          .querySelector('.stage-tab[data-stage="create"]')
+          ?.classList.contains("active")
+      ) {
+        await setActiveStage("create");
+      }
+      window.dispatchEvent(
+        new CustomEvent("nubia:generate-from-prompt", { detail: options }),
+      );
+    });
+  }
+  window.addEventListener("nubia:open-generate", () => openGenerateModal(), {
+    signal: listenerSignal,
+  });
+
   async function setActiveStage(stage) {
     document
       .querySelectorAll(".stage-tab")
@@ -379,13 +397,7 @@ export async function renderWorkspace(app, projectId) {
     primaryHost.innerHTML = `<button id="mode-primary" class="button button-primary mode-primary-action-button" type="button">${primaryText}</button>`;
     primaryHost.querySelector("#mode-primary").addEventListener("click", () => {
       if (stage === "create") {
-        openPromptModal(project, async (options) => {
-          project.prompt = options.prompt;
-          await storage.projects.save(project);
-          window.dispatchEvent(
-            new CustomEvent("nubia:generate-from-prompt", { detail: options }),
-          );
-        });
+        openGenerateModal();
         return;
       }
       const targetId =

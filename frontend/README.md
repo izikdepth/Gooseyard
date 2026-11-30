@@ -23,7 +23,7 @@ cd /home/izik/Nubia
 go run ./cmd --serve --port=:8080
 ```
 
-The frontend expects the backend at `http://localhost:8080` by default. Change it at `#/settings` (Backend section) — the value is saved locally and applied after reload. A `?backend=<url>` query parameter overrides it for one session on localhost only. Note the content security policy in `frontend/index.html` allow-lists specific backend hosts; add your backend origin there if you point Nubia elsewhere.
+The frontend expects the backend at `http://localhost:8080` by default. A `?backend=<url>` query parameter overrides it for one session on localhost only. Note the content security policy in `frontend/index.html` allow-lists specific backend hosts; add your backend origin there if you point Nubia elsewhere.
 
 ## Verify the stages
 

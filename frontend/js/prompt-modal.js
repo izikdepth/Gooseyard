@@ -132,9 +132,15 @@ export async function openPromptModal(project, onSubmit) {
   prompt.addEventListener("input", autoGrow);
   autoGrow();
   const oldOverflow = document.body.style.overflow;
+  function onRouteChange() {
+    close();
+  }
+  // Navigating to another route re-renders #app under this body-mounted dialog.
+  window.addEventListener("hashchange", onRouteChange);
   function close() {
-    backdrop.close();
+    if (backdrop.open) backdrop.close();
     backdrop.remove();
+    window.removeEventListener("hashchange", onRouteChange);
     if (opener?.isConnected) opener.focus();
   }
   backdrop
@@ -209,27 +215,18 @@ export async function openPromptModal(project, onSubmit) {
     }
   });
   backdrop.addEventListener("close", () => {
+    // Esc (native cancel/close) would otherwise leave the element in the DOM
+    // and silently block reopening.
+    if (backdrop.isConnected) backdrop.remove();
+    window.removeEventListener("hashchange", onRouteChange);
     if (opener?.isConnected) opener.focus();
   });
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    let pressedOutside = false;
-    const outside = (e) => {
-      const r = backdrop.getBoundingClientRect();
-      return (
-        e.clientX < r.left ||
-        e.clientX > r.right ||
-        e.clientY < r.top ||
-        e.clientY > r.bottom
-      );
-    };
-    backdrop.addEventListener(
-      "pointerdown",
-      (e) => (pressedOutside = outside(e)),
-    );
-    backdrop.addEventListener("pointerup", (e) => {
-      if (pressedOutside && outside(e)) close();
-    });
-  }
+  // The dialog element covers the viewport (inset: 0), so both the native
+  // closedby="any" light dismiss and rect-based hit tests never see an
+  // "outside" click. Clicks on the dialog element itself are overlay clicks.
+  backdrop.addEventListener("pointerdown", (event) => {
+    if (event.target === backdrop) close();
+  });
   backdrop.showModal();
   prompt.focus();
 }

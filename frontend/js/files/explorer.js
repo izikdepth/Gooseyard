@@ -44,7 +44,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     if (!project.tree.files.length) {
       tree.innerHTML = `<div class="explorer-empty"><strong>No files yet</strong><button id="explorer-empty-new" class="button button-secondary" type="button">New file</button><button id="explorer-empty-ai" class="button button-primary" type="button">Generate with AI</button></div>`;
       tree.querySelector("#explorer-empty-new")?.addEventListener("click",()=>createEntry("",false));
-      tree.querySelector("#explorer-empty-ai")?.addEventListener("click",()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true})));
+      tree.querySelector("#explorer-empty-ai")?.addEventListener("click",()=>window.dispatchEvent(new CustomEvent("nubia:open-generate")));
       return;
     }
     tree.replaceChildren();

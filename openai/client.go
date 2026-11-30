@@ -17,7 +17,7 @@ import (
 )
 
 const DefaultBaseURL = "https://api.openai.com/v1"
-const DefaultModel = "gpt-6"
+const DefaultModel = "gpt-6.2-sol"
 
 // defaultProviderAttempts covers transient DePIN-style failures where no
 // worker answered within the SLA (502/503/504 or a refunded hold).

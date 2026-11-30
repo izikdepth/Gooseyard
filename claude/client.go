@@ -17,7 +17,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const DefaultModel = "claude-sonnet-4-20250514"
+const DefaultModel = "claude-sonnet-5-5"
 
 // anthropicBaseURL returns the operator override for staging/tests when set;
 // users never configure endpoints.

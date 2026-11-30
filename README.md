@@ -6,7 +6,7 @@
 
 Discover → Compose → Build → Test → Verify → Deploy
 
-Built by [Cosmic Bull](https://cosmicbull.net)
+Built by [Izik](https://github.com/izikdepth) in collaboration with[Cosmic Bull](https://cosmicbull.net) and [Quavence](https://quavence.com)
 
 </div>
 
@@ -72,10 +72,10 @@ A complete build/test/deploy pipeline (remote `gno` execution, mainnet workflows
 
 ## Networks
 
-| Network | Chain ID | Role |
-|---|---|---|
-| Onyx testnet | `onyx-1` | Primary development target |
-| Gno.land mainnet | `gnoland-1` | Supported target |
+| Network          | Chain ID    | Role                       |
+| ---------------- | ----------- | -------------------------- |
+| Onyx testnet     | `onyx-1`    | Primary development target |
+| Gno.land mainnet | `gnoland-1` | Supported target           |
 
 Local development (`gnodev`) support is planned for a later phase.
 
@@ -88,6 +88,13 @@ npm install && npm install --prefix cosmicbull-mcp
 npm run build:mcp   # compiles src/ TypeScript into dist/
 npm test            # MCP read-only guard tests + frontend model tests
 go test ./...
+```
+
+## Run
+
+```sh
+go run ./cmd --serve --port=:8080
+cd frontend && python3 -m http.server 4173
 ```
 
 ## Roadmap

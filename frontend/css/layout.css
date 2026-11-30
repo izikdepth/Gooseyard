@@ -1795,13 +1795,6 @@ input[type="checkbox"]:focus-visible {
 .settings-section h2 {
   font-size: 14px;
 }
-.settings-section p,
-.field-note,
-.storage-status,
-.storage-backup-line,
-.provider-meta,
-.provider-empty,
-.provider-key-row code,
 .provider-card {
   position: relative;
   display: grid;
@@ -2119,3 +2112,34 @@ html:has(.workspace-shell), body:has(.workspace-shell) { height: 100dvh; max-hei
   .empty-project-panel .template-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+
+/* Settings polish: label columns are plain text, not boxed widgets. */
+.settings-section {
+  gap: 36px;
+  padding: 26px 28px;
+}
+.settings-section h2 {
+  margin: 0 0 5px;
+  font-weight: 600;
+}
+.settings-section p {
+  margin: 0;
+}
+.field-note {
+  display: block;
+  margin-top: 8px;
+}
+.field-stack > label {
+  margin-bottom: 6px;
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+.storage-protection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.provider-empty p {
+  margin: 0 0 4px;
+}

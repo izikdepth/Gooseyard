@@ -36,14 +36,6 @@ export async function renderSettings(app) {
           </section>
 
           <section class="settings-section">
-            <div><h2>Backend</h2><p>Address of the Nubia backend for generation, tests, and chain data.</p></div>
-            <div class="field-stack">
-              <input id="backend-url" class="form-control" type="url" placeholder="http://localhost:8080" aria-label="Backend URL" />
-              <small class="field-note">Saved locally and used after reload. The default is http://localhost:8080.</small>
-            </div>
-          </section>
-
-          <section class="settings-section">
             <div><h2>Adena wallet</h2><p>Browser wallet for Gno signing.</p></div>
             <div class="field-stack"><div id="wallet-state" class="wallet-state"><span class="status-dot"></span><span>Checking Adena...</span></div><div id="wallet-controls" class="wallet-settings-controls"></div></div>
           </section>
@@ -115,30 +107,6 @@ export async function renderSettings(app) {
     });
   }
   renderNetworkControl(wallet.getState().selectedNetwork);
-
-  // Backend URL setting: saved locally, applied on the next load.
-  const backendUrlInput = document.querySelector('#backend-url');
-  (async () => {
-    const saved = await storage.get('settings.backendUrl', '');
-    if (backendUrlInput) backendUrlInput.value = saved;
-  })();
-  backendUrlInput?.addEventListener('change', async () => {
-    const value = backendUrlInput.value.trim();
-    if (!value) {
-      await storage.remove('settings.backendUrl');
-      markSaving();
-      return;
-    }
-    try {
-      const parsed = new URL(value);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('bad protocol');
-      await storage.set('settings.backendUrl', parsed.toString().replace(/\/+$/, ''));
-      markSaving();
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Backend URL saved. Reload to apply.' }));
-    } catch (_error) {
-      markSaveError('Enter a valid http(s) backend URL.');
-    }
-  });
 
   networkButtons.forEach((button) => {
     button.addEventListener('click', async () => {
@@ -479,10 +447,11 @@ function closeProviderMenus() {
 
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeProviderMenus(); });
 
-// Provider presets: Nubia manages endpoints and models; users only add keys.
+// Provider presets: fixed endpoints plus a default model (prefilled in the
+// Advanced section, where the model can be overridden per provider).
 const PROVIDER_PRESETS = Object.freeze({
-  claude: { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514', label: 'Anthropic' },
-  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6', label: 'OpenAI' },
+  claude: { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-5', label: 'Anthropic' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', label: 'OpenAI' },
   quavence: { baseUrl: 'https://quavence.com/v1', model: 'qwen/qwen3-vl-8b', label: 'Quavence' }
 });
 
@@ -495,8 +464,13 @@ function openProviderEditor(existing, onSave) {
       <div class="provider-form">
         <label>Label<input id="provider-label" type="text" /></label>
         <label>Provider<select id="provider-kind"><option value="claude">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option><option value="quavence">Quavence</option></select></label>
-        <div id="provider-endpoint-note" class="field-note"></div>
+        <details class="provider-advanced">
+          <summary>Advanced</summary>
+          <label>Endpoint<input id="provider-endpoint" type="url" readonly /></label>
+          <label>Model<input id="provider-model" type="text" placeholder="Provider default" /></label>
+        </details>
         <label>API key<input id="provider-key" type="password" autocomplete="off" /></label>
+        <small id="provider-key-note" class="provider-key-note"></small>
         <label class="provider-session-choice"><input id="provider-session-key" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
         <label class="provider-session-choice"><input id="provider-passphrase-key" type="checkbox" /><span>Protect this key with a passphrase</span></label>
         <label id="provider-passphrase-field" hidden>Passphrase<input id="provider-passphrase" type="password" autocomplete="off" /></label>
@@ -506,18 +480,24 @@ function openProviderEditor(existing, onSave) {
   document.body.appendChild(modal);
 
   const kindSelect = modal.querySelector('#provider-kind');
-  const endpointNote = modal.querySelector('#provider-endpoint-note');
-  function renderEndpointNote() {
+  const endpointInput = modal.querySelector('#provider-endpoint');
+  const modelInput = modal.querySelector('#provider-model');
+  const keyNote = modal.querySelector('#provider-key-note');
+  function renderProviderDetails() {
     const preset = PROVIDER_PRESETS[kindSelect.value];
-    endpointNote.textContent = preset
-      ? `Endpoint and model are managed by Nubia — ${preset.baseUrl} · ${preset.model}. Just add your API key.`
+    endpointInput.value = preset?.baseUrl || '';
+    endpointInput.readOnly = Boolean(preset);
+    const savedModel = existing?.kind === kindSelect.value ? existing?.modelId : '';
+    modelInput.value = savedModel || preset?.model || '';
+    keyNote.textContent = preset
+      ? `Your key is sent through the Nubia backend to ${preset.label} for each request and isn't stored on the server.`
       : '';
   }
-  kindSelect.addEventListener('change', renderEndpointNote);
+  kindSelect.addEventListener('change', renderProviderDetails);
 
   modal.querySelector('#provider-label').value = existing?.label || '';
   kindSelect.value = existing?.kind || 'openai';
-  renderEndpointNote();
+  renderProviderDetails();
 
   modal.querySelector('#provider-cancel').addEventListener('click', () => modal.remove());
   modal.querySelector('#provider-save').addEventListener('click', async () => {
@@ -531,7 +511,7 @@ function openProviderEditor(existing, onSave) {
         label,
         kind: kindSelect.value,
         baseUrl: preset?.baseUrl || '',
-        modelId: preset?.model || ''
+        modelId: modelInput.value.trim() || preset?.model || ''
       });
       const apiKey = modal.querySelector('#provider-key').value;
       if (apiKey && modal.querySelector('#provider-passphrase-key').checked) {
