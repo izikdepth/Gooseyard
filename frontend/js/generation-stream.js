@@ -1,0 +1,150 @@
+import * as storage from "./storage.js";
+import { ensureTree, validatePath, validateProject, upsertFile, deleteFile, renamePath, getFile } from "./files/model.js";
+
+export function beginGeneration(project, requestId) {
+  ensureTree(project);
+  project.generationDraft = {
+    requestId,
+    status: "generating",
+    raw: "",
+    files: {},
+    baselineTree: JSON.stringify(project.tree),
+    error: null,
+  };
+  project.updatedAt = Date.now();
+  return project.generationDraft;
+}
+
+export function appendDraft(project, chunk) {
+  const draft = project.generationDraft;
+  if (!draft || draft.status !== "generating") return null;
+  if (chunk?.requestId && chunk.requestId !== draft.requestId) return null;
+  draft.raw += typeof chunk?.text === "string" ? chunk.text : "";
+
+  const parsed = parseDraftFiles(draft.raw);
+  for (const [path, content] of Object.entries(parsed)) {
+    const pathError = validatePath(path);
+    if (pathError) continue;
+    draft.files[path] = content;
+  }
+  return draft;
+}
+
+export function setGenerationState(project, status, error = null) {
+  if (!project.generationDraft) return;
+  project.generationDraft.status = status;
+  project.generationDraft.error = error ? { code: error.code || "provider_error", message: error.message || String(error) } : null;
+  project.updatedAt = Date.now();
+}
+
+export function cancelGeneration(project) {
+  setGenerationState(project, "cancelled");
+}
+
+export function discardDraft(project) {
+  project.generationDraft = null;
+  project.updatedAt = Date.now();
+}
+
+export function hasDraft(project) {
+  const status = project?.generationDraft?.status;
+  return Boolean(status && status !== "saved");
+}
+
+export function assertSavedCode(project, action = "Test, review, or deploy") {
+  if (hasDraft(project)) {
+    const status = project.generationDraft.status;
+    throw new Error(`${action} is unavailable while a generation draft exists (${status}). Discard or save the draft first.`);
+  }
+}
+
+export function parseDraftFiles(raw) {
+  const files = {};
+  if (typeof raw !== "string") return files;
+
+  const delimited = /=== FILE:\s*([^\n]+?)\s*\|\s*reason:[\s\S]*?===\s*([\s\S]*?)\s*=== END FILE ===/gi;
+  let match;
+  while ((match = delimited.exec(raw))) {
+    const path = match[1].trim();
+    if (!validatePath(path)) files[path] = stripFence(match[2]);
+  }
+
+  const pathMatches = [...raw.matchAll(/"path"\s*:\s*"((?:\\.|[^"\\])*)"/g)];
+  const contentMatches = [...raw.matchAll(/"content"\s*:\s*"((?:\\.|[^"\\])*)"/g)];
+  for (let i = 0; i < pathMatches.length && i < contentMatches.length; i++) {
+    const path = decodeJsonString(pathMatches[i][1]);
+    const content = decodeJsonString(contentMatches[i][1]);
+    if (path && content !== null && !validatePath(path)) files[path] = content;
+  }
+  return files;
+}
+
+function decodeJsonString(value) {
+  try { return JSON.parse(`"${value}"`); } catch { return null; }
+}
+
+function stripFence(text) {
+  return text.trim().replace(/^```(?:gno|json|text)?\s*/i, "").replace(/```\s*$/i, "").trim();
+}
+
+export async function saveDraftAtomically(project, operations) {
+  ensureTree(project);
+  const draft = project.generationDraft;
+  if (!draft) throw new Error("No generation draft to save.");
+  if (draft.status !== "completed") throw new Error("The generation is not complete and cannot be saved.");
+
+  const savedTree = draft.baselineTree ? JSON.parse(draft.baselineTree) : JSON.parse(JSON.stringify(project.tree));
+  const candidate = JSON.parse(JSON.stringify(project));
+  candidate.tree = savedTree;
+  ensureTree(candidate);
+
+  for (const op of operations) {
+    const pathError = validatePath(op.path);
+    if (pathError) throw new Error(pathError);
+    if (op.op === "create" || op.op === "update") {
+      if (typeof op.content !== "string") throw new Error(`AI operation ${op.path} needs text content.`);
+      const baselineFile = getFile({ tree: savedTree }, op.path);
+      const currentFile = getFile(project, op.path);
+      if (baselineFile && currentFile && baselineFile.content !== currentFile.content) {
+        throw new Error(`A user edit changed ${op.path} while generation was running. Discard the draft or retry.`);
+      }
+      upsertFile(candidate, op.path, op.content, "ai");
+    } else if (op.op === "rename") {
+      if (!op.newPath || validatePath(op.newPath)) throw new Error(`Invalid rename target: ${op.newPath || "empty"}`);
+      renamePath(candidate, op.path, op.newPath);
+    } else if (op.op === "delete") {
+      deleteFile(candidate, op.path);
+    } else {
+      throw new Error(`Unknown AI operation: ${op.op}`);
+    }
+  }
+
+  const limitError = validateProject(candidate);
+  if (limitError) throw new Error(limitError);
+
+  candidate.updatedAt = Date.now();
+  candidate.testResults = null;
+  candidate.testSourceHash = "";
+  candidate.auditFindings = [];
+  candidate.auditSourceHash = "";
+  candidate.history ||= [];
+  candidate.history.unshift({ tree: draft.baselineTree, savedAt: Date.now(), reason: "AI batch" });
+  candidate.history = candidate.history.slice(0, 10);
+
+  const saved = await storage.projects.save(candidate);
+  if (!saved) throw new Error("Browser storage did not confirm the saved code.");
+
+  project.tree = candidate.tree;
+  project.source = candidate.source;
+  project.testResults = null;
+  project.testSourceHash = "";
+  project.auditFindings = [];
+  project.auditSourceHash = "";
+  project.history = candidate.history;
+  project.updatedAt = candidate.updatedAt;
+  project.generationDraft.status = "saved";
+  project.generationDraft.error = null;
+  window.dispatchEvent?.(new CustomEvent("nubia:source-changed", { detail: { project } }));
+  window.dispatchEvent?.(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+  return project;
+}

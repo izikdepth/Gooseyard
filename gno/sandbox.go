@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -66,16 +67,207 @@ func envBytes(name string, fallback uint64) (uint64, error) {
 	return n, nil
 }
 
+const cgroupMount = "/sys/fs/cgroup"
+
+var (
+	delegatedRootMu sync.Mutex
+	delegatedRoot   string
+)
+
+func parseCgroupV2Path(data string) (string, error) {
+	for _, line := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) == 3 && strings.TrimSpace(parts[0]) == "0" && parts[1] == "" {
+			path := strings.TrimSpace(parts[2])
+			if path == "" {
+				return "", fmt.Errorf("cgroup v2 line 0:: has an empty path")
+			}
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("cgroup v2 delegation unavailable: missing 0:: line in /proc/self/cgroup")
+}
+
+func readCgroupV2Path(procFile string) (string, error) {
+	data, err := os.ReadFile(procFile)
+	if err != nil {
+		return "", fmt.Errorf("cannot read %s: %w", procFile, err)
+	}
+	return parseCgroupV2Path(string(data))
+}
+
+func currentCgroupDir() (string, error) {
+	rel, err := readCgroupV2Path("/proc/self/cgroup")
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(cgroupMount, "cgroup.controllers")); err != nil {
+		return "", fmt.Errorf("cgroup v2 unavailable at %s: %w", cgroupMount, err)
+	}
+	clean := filepath.Clean(rel)
+	if clean == "." || clean == "/" {
+		return cgroupMount, nil
+	}
+	return filepath.Join(cgroupMount, strings.TrimPrefix(clean, "/")), nil
+}
+
+func sharedCgroupPath(path string) bool {
+	clean := filepath.ToSlash(filepath.Clean(path))
+	base := strings.ToLower(filepath.Base(clean))
+	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "nubia")) {
+		return false
+	}
+	for _, part := range []string{"/user.slice", "/session.slice", "/app.slice", "/init.scope", "/user@", "/session-"} {
+		if strings.Contains(clean, part) {
+			return true
+		}
+	}
+	if base == "cgroup" {
+		return true
+	}
+	if strings.HasSuffix(base, ".scope") {
+		return !strings.Contains(base, "nubia") && !strings.HasPrefix(base, "run-p")
+	}
+	return false
+}
+
+func delegatedCgroupRoot() (string, error) {
+	current, err := currentCgroupDir()
+	if err != nil {
+		return "", err
+	}
+	configured := strings.TrimSpace(os.Getenv("NUBIA_CGROUP_ROOT"))
+	if configured == "" {
+		configured = strings.TrimSpace(os.Getenv("GNO_CGROUP_ROOT"))
+	}
+	if configured != "" {
+		var root string
+		if configured == "." {
+			root = current
+		} else if filepath.IsAbs(configured) {
+			if configured != cgroupMount && !strings.HasPrefix(filepath.Clean(configured)+string(os.PathSeparator), filepath.Clean(cgroupMount)+string(os.PathSeparator)) {
+				return "", fmt.Errorf("NUBIA_CGROUP_ROOT must be inside %s", cgroupMount)
+			}
+			root = filepath.Clean(configured)
+		} else {
+			root = filepath.Join(current, configured)
+		}
+		if root == cgroupMount || sharedCgroupPath(root) {
+			return "", fmt.Errorf("refusing to reorganize shared cgroup %s; use a dedicated Nubia systemd service cgroup", root)
+		}
+		return root, nil
+	}
+
+	base := strings.ToLower(filepath.Base(current))
+	if strings.HasSuffix(base, ".service") && strings.Contains(base, "nubia") {
+		return current, nil
+	}
+	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "nubia")) {
+		return current, nil
+	}
+	return "", fmt.Errorf("cgroup delegation unavailable: process is in shared/session cgroup %s; run Nubia in a dedicated systemd scope/service with Delegate=yes", current)
+}
+
+func ensureCgroupLayout() (string, error) {
+	delegatedRootMu.Lock()
+	defer delegatedRootMu.Unlock()
+	var root string
+	var err error
+	if delegatedRoot != "" {
+		root = delegatedRoot
+	} else {
+		root, err = delegatedCgroupRoot()
+	}
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(root); err != nil {
+		return "", fmt.Errorf("delegated Nubia cgroup %s is unavailable: %w", root, err)
+	} else if !info.IsDir() {
+		return "", fmt.Errorf("delegated Nubia cgroup %s is not a directory", root)
+	}
+
+	procs, err := os.ReadFile(filepath.Join(root, "cgroup.procs"))
+	if err != nil {
+		return "", fmt.Errorf("cannot verify delegated parent cgroup %s has no internal processes: %w", root, err)
+	}
+	parentPIDs := make([]int, 0)
+	for _, field := range strings.Fields(string(procs)) {
+		pid, parseErr := strconv.Atoi(field)
+		if parseErr != nil {
+			return "", fmt.Errorf("cannot parse delegated cgroup process list in %s: invalid pid %q", root, field)
+		}
+		parentPIDs = append(parentPIDs, pid)
+	}
+
+	available, err := os.ReadFile(filepath.Join(root, "cgroup.controllers"))
+	if err != nil {
+		return "", fmt.Errorf("cannot verify controllers on delegated cgroup %s: %w", root, err)
+	}
+	controllers := map[string]bool{}
+	for _, name := range strings.Fields(string(available)) {
+		controllers[name] = true
+	}
+	for _, required := range []string{"memory", "pids"} {
+		if !controllers[required] {
+			return "", fmt.Errorf("required cgroup controller %q is missing from delegated subtree %s", required, root)
+		}
+	}
+
+	supervisor := filepath.Join(root, "supervisor")
+	if err := os.Mkdir(supervisor, 0o700); err != nil && !os.IsExist(err) {
+		return "", fmt.Errorf("cannot create delegated supervisor cgroup %s: %w", supervisor, err)
+	}
+	currentDir, err := currentCgroupDir()
+	if err != nil {
+		return "", err
+	}
+	if filepath.Clean(currentDir) != filepath.Clean(supervisor) {
+		for _, pid := range parentPIDs {
+			if err := cgroupAdd(supervisor, pid); err != nil {
+				return "", fmt.Errorf("cannot move server process %d into supervisor cgroup %s (no internal processes): %w", pid, supervisor, err)
+			}
+		}
+	}
+	remaining, err := os.ReadFile(filepath.Join(root, "cgroup.procs"))
+	if err != nil {
+		return "", fmt.Errorf("cannot verify no internal processes remain in delegated parent %s: %w", root, err)
+	}
+	if len(strings.TrimSpace(string(remaining))) != 0 {
+		return "", fmt.Errorf("no internal processes rule: processes remain in delegated parent %s; move all server processes to %s", root, supervisor)
+	}
+
+	for _, controller := range []string{"memory", "pids"} {
+		if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("+"+controller), 0o600); err != nil {
+			return "", fmt.Errorf("cannot enable cgroup controller %q on delegated parent %s: %w", controller, root, err)
+		}
+	}
+	enabled, err := os.ReadFile(filepath.Join(root, "cgroup.subtree_control"))
+	if err != nil {
+		return "", fmt.Errorf("cannot verify cgroup.subtree_control on %s: %w", root, err)
+	}
+	enabledFields := map[string]bool{}
+	for _, name := range strings.Fields(string(enabled)) {
+		enabledFields[strings.TrimPrefix(name, "+")] = true
+	}
+	for _, required := range []string{"memory", "pids"} {
+		if !enabledFields[required] {
+			return "", fmt.Errorf("required cgroup controller %q could not be enabled on delegated parent %s", required, root)
+		}
+	}
+	delegatedRoot = root
+	return root, nil
+}
+
 func createCgroup(memory uint64, pids int) (string, error) {
-	root := "/sys/fs/cgroup"
-	probe := filepath.Join(root, "cgroup.controllers")
-	if _, err := os.Stat(probe); err != nil {
-		return "", fmt.Errorf("cgroup v2 unavailable: %w", err)
+	root, err := ensureCgroupLayout()
+	if err != nil {
+		return "", err
 	}
 	name := fmt.Sprintf("nubia-gno-%d-%d", os.Getpid(), time.Now().UnixNano())
 	dir := filepath.Join(root, name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", fmt.Errorf("cannot create cgroup: %w", err)
+		return "", fmt.Errorf("cannot create run cgroup sibling %s: %w", dir, err)
 	}
 	cleanup := func() { _ = os.Remove(dir) }
 	if err := os.WriteFile(filepath.Join(dir, "memory.max"), []byte(strconv.FormatUint(memory, 10)), 0o600); err != nil {
@@ -97,6 +289,44 @@ func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+func killCgroup(dir string) {
+	if dir == "" {
+		return
+	}
+	killFile := filepath.Join(dir, "cgroup.kill")
+	if err := os.WriteFile(killFile, []byte("1"), 0o600); err == nil {
+		return
+	}
+	entries, _ := filepath.Glob(filepath.Join(dir, "*"))
+	for _, child := range entries {
+		if info, err := os.Stat(child); err == nil && info.IsDir() {
+			killCgroup(child)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil {
+		return
+	}
+	for _, field := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(field)
+		if err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+func cleanupCgroup(dir string) {
+	killCgroup(dir)
+	for i := 0; i < 20; i++ {
+		data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+		if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = os.Remove(dir)
 }
 
 func runSandboxed(ctx context.Context, requested time.Duration, workDir string, binary string, args ...string) Result {
@@ -196,7 +426,19 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		cmd = exec.CommandContext(ctx, "bwrap", bargs...)
 	}
 
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Noctty: true}
+	cgroupDir, err := createCgroup(memory, defaultProcessLimit)
+	if err != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
+	}
+	defer cleanupCgroup(cgroupDir)
+
+	originalArgs := append([]string(nil), cmd.Args...)
+	cgroupScript := `if ! printf '%s\n' "$$" > "$1/cgroup.procs"; then echo 'cannot place sandbox process in delegated cgroup' >&2; exit 125; fi; shift; exec "$@"`
+	helperArgs := []string{"/bin/sh", "-c", cgroupScript, "nubia-cgroup", cgroupDir}
+	helperArgs = append(helperArgs, originalArgs...)
+	cmd = exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, stderr := &limitedBuffer{limit: outputLimit}, &limitedBuffer{limit: outputLimit}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
@@ -205,26 +447,13 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		return Result{Status: "failed", Command: command, Error: "cannot start sandbox: " + err.Error()}
 	}
 
-	cgroupDir := ""
-	if backend == "bwrap" {
-		cgroupDir, err = createCgroup(memory, defaultProcessLimit)
-		if err != nil {
-			killProcessGroup(cmd)
-			return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
-		}
-		defer os.Remove(cgroupDir)
-		if err := cgroupAdd(cgroupDir, cmd.Process.Pid); err != nil {
-			killProcessGroup(cmd)
-			return Result{Status: "failed", Command: command, Error: "cannot enforce sandbox memory/process limits: " + err.Error()}
-		}
-	}
-
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var runErr error
 	select {
 	case runErr = <-done:
 	case <-ctx.Done():
+		killCgroup(cgroupDir)
 		killProcessGroup(cmd)
 		<-done
 		return Result{Status: "failed", Command: command, Output: trimCombined(stdout.String(), stderr.String(), outputLimit), Error: "command timed out"}

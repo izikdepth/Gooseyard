@@ -1,4 +1,5 @@
 import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
+import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
@@ -183,6 +184,7 @@ export function renderDeploy(container, project) {
     });
 
   deployButton.addEventListener("click", () => {
+    try { assertSavedCode(project, "Deployment"); } catch (error) { result.className = "deploy-result error-state"; result.textContent = error.message; return; }
     if (selectedNetwork === "mainnet") {
       confirmDialog.hidden = false;
       container.querySelector("#cancel-mainnet").focus();

@@ -77,6 +77,37 @@ python3 -m http.server 4173
 
 Open [http://localhost:4173/frontend/#/app](http://localhost:4173/frontend/#/app).
 
+### Cgroup v2 sandbox setup
+
+The sandbox requires a systemd-delegated cgroup v2 subtree. It reads the process cgroup from `/proc/self/cgroup` and never creates/run cgroups at `/sys/fs/cgroup` itself or in a shared terminal/session cgroup.
+
+For development, run Nubia in a dedicated systemd scope or service. The process can run as an ordinary user; it must not use `sudo` or execute as root. For example:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp deploy/nubia.service ~/.config/systemd/user/nubia.service
+# Edit ExecStart and WorkingDirectory for your checkout.
+systemctl --user daemon-reload
+systemctl --user enable --now nubia.service
+```
+
+The service must contain:
+
+```ini
+[Service]
+Delegate=yes
+Environment=NUBIA_CGROUP_ROOT=.
+```
+
+For a system-wide production service, install `deploy/nubia.service`, create the `nubia` user, and configure `ExecStart` and `WorkingDirectory`, then:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now nubia.service
+```
+
+No `sudo` is needed while Nubia is running. If delegation, the `memory` controller, or the `pids` controller is unavailable, startup fails clearly instead of falling back to an unbounded sandbox. The server moves itself into a child `supervisor` cgroup, enables those controllers on the delegated parent, and creates a sibling cgroup for every run.
+
 ## Roadmap
 
 Track progress in the [roadmap](./ROADMAP.md).

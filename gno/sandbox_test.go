@@ -1,6 +1,10 @@
 package gno
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,6 +29,117 @@ func TestRunSandboxedTimeoutValidation(t *testing.T) {
 	t.Setenv("GNO_SANDBOX_TIMEOUT_MS", "10001")
 	if _, err := getTimeout(10 * time.Second); err == nil {
 		t.Fatal("timeout above 10 seconds must be rejected")
+	}
+}
+
+func TestParseCgroupV2Path(t *testing.T) {
+	realOutput := "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-p85466-i87648.scope\n"
+	path, err := parseCgroupV2Path(realOutput)
+	if err != nil {
+		t.Fatalf("real cgroup v2 output should parse: %v", err)
+	}
+	want := "/user.slice/user-1000.slice/user@1000.service/app.slice/run-p85466-i87648.scope"
+	if path != want {
+		t.Fatalf("parsed cgroup path = %q, want %q", path, want)
+	}
+
+	mixed := "7:memory:/legacy\n0::/user.slice/test.scope\n5:pids:/legacy-pids\n"
+	path, err = parseCgroupV2Path(mixed)
+	if err != nil || path != "/user.slice/test.scope" {
+		t.Fatalf("mixed cgroup output should find 0:: line: path=%q err=%v", path, err)
+	}
+
+	if _, err := parseCgroupV2Path("1:name=systemd:/session\n"); err == nil {
+		t.Fatal("missing 0:: line should fail")
+	}
+}
+
+func TestReadCgroupV2PathPreservesReadError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-cgroup")
+	_, err := readCgroupV2Path(missing)
+	if err == nil || !strings.Contains(err.Error(), "cannot read") || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("file read error was hidden or unclear: %v", err)
+	}
+}
+
+func TestDelegatedCgroupRejectsSharedCgroup(t *testing.T) {
+	for _, path := range []string{
+		"/sys/fs/cgroup",
+		"/sys/fs/cgroup/user.slice",
+		"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-code.scope",
+	} {
+		if !sharedCgroupPath(path) {
+			t.Fatalf("shared cgroup path should be rejected: %s", path)
+		}
+	}
+	if sharedCgroupPath("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p85466-i87648.scope") {
+		t.Fatal("dedicated systemd-run scope should not be classified as shared")
+	}
+}
+
+func TestDelegatedCgroupRootRequiresExplicitOrSystemdService(t *testing.T) {
+	t.Setenv("NUBIA_CGROUP_ROOT", "")
+	t.Setenv("GNO_CGROUP_ROOT", "")
+	root, err := delegatedCgroupRoot()
+	if err == nil {
+		// This is valid only in a dedicated Nubia systemd service.
+		if strings.Contains(strings.ToLower(filepath.Base(root)), ".scope") {
+			t.Fatalf("shared scope was accepted as delegated root: %s", root)
+		}
+	}
+}
+
+func TestCgroupIntegrationNormalUser(t *testing.T) {
+	configured := os.Getenv("NUBIA_CGROUP_ROOT")
+	if configured == "" {
+		t.Skip("set NUBIA_CGROUP_ROOT to a dedicated delegated Nubia cgroup for integration testing")
+	}
+	root, err := ensureCgroupLayout()
+	if err != nil {
+		t.Fatalf("normal-user cgroup startup failed: %v", err)
+	}
+	dir, err := createCgroup(64*1024*1024, 8)
+	if err != nil {
+		t.Fatalf("normal-user run cgroup failed: %v", err)
+	}
+	defer cleanupCgroup(dir)
+	if filepath.Base(filepath.Dir(dir)) != filepath.Base(root) {
+		t.Fatalf("run cgroup %s is not a child/sibling under %s", dir, root)
+	}
+	memory, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+	if err != nil || strings.TrimSpace(string(memory)) != "67108864" {
+		t.Fatalf("memory limit missing: value=%q err=%v", memory, err)
+	}
+	pids, err := os.ReadFile(filepath.Join(dir, "pids.max"))
+	if err != nil || strings.TrimSpace(string(pids)) != "8" {
+		t.Fatalf("process limit missing: value=%q err=%v", pids, err)
+	}
+	cleanupCgroup(dir)
+	timeoutCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	binary, resolveErr := resolveGnoBinary()
+	if resolveErr == nil {
+		timed := runSandboxed(timeoutCtx, 50*time.Millisecond, t.TempDir(), binary, "version")
+		if timed.Status != "failed" {
+			t.Fatalf("canceled timeout should fail, got status=%s error=%q", timed.Status, timed.Error)
+		}
+	}
+	leftovers, globErr := filepath.Glob(filepath.Join(root, "nubia-gno-*"))
+	if globErr != nil {
+		t.Fatalf("cannot check run-cgroup cleanup: %v", globErr)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("run cgroups remain after completion/timeout: %v", leftovers)
+	}
+	if health := HealthCheck(context.Background()); health.Status != "passed" {
+		t.Fatalf("normal-user delegated sandbox health check failed: %s; output=%s", health.Error, health.Output)
+	}
+	leftovers, globErr = filepath.Glob(filepath.Join(root, "nubia-gno-*"))
+	if globErr != nil {
+		t.Fatalf("cannot check post-health run-cgroup cleanup: %v", globErr)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("run cgroups remain after health completion: %v", leftovers)
 	}
 }
 

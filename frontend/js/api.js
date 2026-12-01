@@ -67,6 +67,77 @@ export function generateContract(payload) {
   });
 }
 
+// Consume text/event-stream safely across split network chunks. TextDecoder
+// keeps split UTF-8 sequences intact, and the buffer parser waits for complete
+// SSE blank-line boundaries rather than assuming one chunk equals one line.
+export async function generateContractStream(payload, handlers = {}) {
+  const baseUrl = getBackendBaseUrl();
+  const controller = new AbortController();
+  handlers.controller = controller;
+  handlers.onController?.(controller);
+  let response;
+  try {
+    response = await fetch(baseUrl + "/api/contracts/generate?stream=1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) throw new DOMException("Generation cancelled", "AbortError");
+    throw new Error("Backend unreachable", { cause: error });
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let message = `Request failed (${response.status}).`;
+    try { const data = JSON.parse(text); message = data?.error?.message || data?.message || message; } catch {}
+    throw new Error(message);
+  }
+  if (!response.body) throw new Error("The provider stream is unavailable.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let buffer = "";
+  let doneSeen = false;
+  const consume = (block) => {
+    let event = "message";
+    const dataLines = [];
+    for (const line of block.replace(/\r/g, "").split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    let data;
+    try { data = JSON.parse(dataLines.join("\n")); } catch { handlers.onError?.({ code: "malformed_output", message: "The backend received malformed stream protocol data." }); return; }
+    if (event === "chunk") handlers.onChunk?.(data);
+    if (event === "done") { doneSeen = true; handlers.onDone?.(data); }
+    if (event === "error") handlers.onError?.(data);
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.search(/\n\n|\r\n\r\n/)) >= 0) {
+        const size = buffer.slice(0, boundary).endsWith("\r") ? 1 : 0;
+        const block = buffer.slice(0, boundary + size).replace(/\r\n/g, "\n");
+        buffer = buffer.slice(boundary + (buffer.slice(boundary, boundary + 4).startsWith("\r") ? 4 : 2));
+        consume(block);
+      }
+    }
+  } catch (error) {
+    if (controller.signal.aborted) throw new DOMException("Generation cancelled", "AbortError");
+    throw new Error("The provider stream disconnected unexpectedly.", { cause: error });
+  }
+  if (buffer.trim()) consume(buffer);
+  if (!doneSeen) handlers.onError?.({ code: "early_stream_end", message: "The stream ended before generation completed." });
+  return { abort: () => controller.abort(), doneSeen };
+}
+
 export function buildContract(payload) {
   return request("/api/gno/build", {
     method: "POST",

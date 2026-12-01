@@ -342,10 +342,21 @@ type Response struct {
 // Handler executes a model request and returns the final assistant message.
 type Handler func(context.Context, Request) (Response, error)
 
+// StreamChunk is one provider text chunk. File is the parser-known file path,
+// or empty while the model is still producing the output envelope.
+type StreamChunk struct {
+	File  string `json:"file,omitempty"`
+	Text  string `json:"text"`
+	Index int    `json:"index"`
+}
+
+type StreamHandler func(context.Context, Request, func(StreamChunk) error) (Response, error)
+
 // Server exposes the API over HTTP.
 type Server struct {
 	Addr           string
 	Handler        Handler
+	StreamHandler  StreamHandler
 	AllowedOrigins []string
 	RPCHTTPClient  *http.Client
 	generateMu     sync.Mutex
@@ -358,12 +369,59 @@ func DefaultHandler() Handler {
 	}
 }
 
+// DefaultStreamHandler streams supported providers directly. Claude and
+// OpenAI-compatible endpoints (OpenAI and Quavence) are streaming-capable.
+func DefaultStreamHandler() StreamHandler {
+	return func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		cfg := llm.ProviderConfig{Name: req.Provider, APIKey: req.APIKey, Model: req.Model}
+		if err := cfg.Validate(); err != nil {
+			return Response{}, err
+		}
+		prompt := req.normalizePrompt()
+		if prompt == "" {
+			return Response{}, errors.New("prompt is required")
+		}
+		var full string
+		var err error
+		seq := 0
+		next := func(text string) error {
+			seq++
+			chunk := StreamChunk{Text: text, Index: seq}
+			return onChunk(chunk)
+		}
+		switch strings.ToLower(strings.TrimSpace(cfg.Name)) {
+		case "claude", "anthropic":
+			provider := claude.Provider{APIKey: cfg.APIKey, Model: cfg.Model}
+			full, err = provider.StreamText(ctx, prompt, next)
+		case "openai", "gpt", "gpt-6":
+			provider, providerErr := openaiprovider.OpenAIProvider(cfg.APIKey, cfg.Model, "")
+			if providerErr != nil {
+				return Response{}, providerErr
+			}
+			full, err = provider.StreamChat(ctx, prompt, next)
+		case "quavence", "qvnc":
+			provider, providerErr := openaiprovider.QuavenceProvider(cfg.APIKey, cfg.Model)
+			if providerErr != nil {
+				return Response{}, providerErr
+			}
+			full, err = provider.StreamChat(ctx, prompt, next)
+		default:
+			return Response{}, fmt.Errorf("unsupported provider: %s", cfg.Name)
+		}
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Message: strings.TrimSpace(full)}, nil
+	}
+}
+
 func New(handler Handler) *Server {
 	if handler == nil {
 		handler = DefaultHandler()
 	}
 	return &Server{
 		Handler:        handler,
+		StreamHandler:  DefaultStreamHandler(),
 		AllowedOrigins: defaultAllowedOrigins(),
 		generateHits:   make(map[string][]time.Time),
 	}
@@ -674,7 +732,147 @@ func (s *Server) handleGenerateContract(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if r.Header.Get("Accept") == "text/event-stream" || r.URL.Query().Get("stream") == "1" {
+		s.processStreamingGeneration(w, r, req)
+		return
+	}
 	s.processGeneration(w, r, req)
+}
+
+func writeSSE(w http.ResponseWriter, event string, data any) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func inferStreamFile(raw string) string {
+	if marker := delimitedFilePattern.FindStringSubmatch(raw); len(marker) > 1 {
+		return strings.TrimSpace(marker[1])
+	}
+	for _, key := range []string{`"path":"`, `"path": "`} {
+		if index := strings.Index(raw, key); index >= 0 {
+			remainder := raw[index+len(key):]
+			if end := strings.Index(remainder, `"`); end >= 0 {
+				path := remainder[:end]
+				if err := json.Unmarshal([]byte(`"`+path+`"`), &path); err == nil {
+					if validateGeneratePath(path) == "" {
+						return path
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Request, req ContractGenerationRequest) {
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		prompt = strings.TrimSpace(req.Requirements)
+	}
+	if prompt == "" {
+		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "prompt is required"})
+		return
+	}
+
+	network := normalizeNetwork(req.Network)
+	if !isSupportedNetwork(network) {
+		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "unsupported Gno network"})
+		return
+	}
+	packagePath := strings.TrimSpace(req.PackagePath)
+	if packagePath == "" {
+		packagePath = "gno.land/r/demo/" + slugPackageName(req.Name)
+	} else if !packagePathPattern.MatchString(packagePath) {
+		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "package_path must be a valid Gno package path"})
+		return
+	}
+	if strings.TrimSpace(req.APIKey) == "" {
+		writeSSE(w, "error", map[string]any{"code": "missing_api_key", "message": "An API key is required for this provider."})
+		return
+	}
+	if valid, reason := validateContextRequest(&req); !valid {
+		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": reason})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	writeSSE(w, "start", map[string]any{"request_id": "stream-" + fmt.Sprintf("%d", time.Now().UnixNano()), "package_path": packagePath})
+
+	discover := envInt("NUBIA_DISCOVERY_PHASE", 1) == 1
+	if req.Discover != nil {
+		discover = *req.Discover
+	}
+	request := Request{Provider: strings.TrimSpace(req.Provider), APIKey: strings.TrimSpace(req.APIKey), Model: strings.TrimSpace(req.Model), Prompt: buildGenerationPrompt(&req, prompt), Discover: discover, UserPrompt: prompt, PackagePath: packagePath}
+
+	timeoutSeconds, _ := generationTimeout()
+	providerContext, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+	if s.StreamHandler == nil {
+		s.StreamHandler = DefaultStreamHandler()
+	}
+	var raw strings.Builder
+	seq := 0
+	response, err := s.StreamHandler(providerContext, request, func(chunk StreamChunk) error {
+		if providerContext.Err() != nil {
+			return providerContext.Err()
+		}
+		raw.WriteString(chunk.Text)
+		file := inferStreamFile(raw.String())
+		seq++
+		writeSSE(w, "chunk", StreamChunk{File: file, Text: chunk.Text, Index: seq})
+		return nil
+	})
+	if err != nil {
+		code := "provider_error"
+		message := "The provider could not complete this request."
+		lower := strings.ToLower(err.Error())
+		if errors.Is(providerContext.Err(), context.DeadlineExceeded) {
+			code = "timeout"
+			message = "The provider did not finish within the configured timeout."
+		} else if errors.Is(providerContext.Err(), context.Canceled) {
+			code = "cancelled"
+			message = "Generation was cancelled."
+		} else if strings.Contains(lower, "rate") || strings.Contains(lower, "429") {
+			code = "provider_rate_limited"
+			message = "The provider rate limit was reached. Please retry later."
+		} else if strings.Contains(lower, "auth") || strings.Contains(lower, "401") || strings.Contains(lower, "403") {
+			code = "provider_authentication"
+			message = "Provider authentication failed. Check the API key."
+		}
+		writeSSE(w, "error", map[string]any{"code": code, "message": message})
+		return
+	}
+
+	parsed, _, parseErr := parseGeneratedOperations(response.Message)
+	if parseErr != nil {
+		writeSSE(w, "error", map[string]any{"code": "malformed_output", "message": "The provider response was incomplete or malformed. Retry with a fresh generation.", "partial": raw.String()})
+		return
+	}
+	contextMap := contextFileMap(nil)
+	if req.Context != nil {
+		contextFiles, _ := contextBudget(req.Context.Files, req.Context.Selection, req.Context.Findings)
+		contextMap = contextFileMap(contextFiles)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "create"
+	}
+	operations, warnings := validateGenerateOperations(parsed.Operations, mode, contextMap)
+	operations, moduleWarnings, diagnostics := normalizeGeneratedPackageFiles(packagePath, operations)
+	warnings = append(warnings, moduleWarnings...)
+	if len(operations) == 0 {
+		writeSSE(w, "error", map[string]any{"code": "malformed_output", "message": "The provider returned no valid file operations."})
+		return
+	}
+	writeSSE(w, "done", map[string]any{"status": "generated", "package_path": packagePath, "summary": parsed.Summary, "operations": operations, "warnings": warnings, "diagnostics": diagnostics})
 }
 
 // handleFixContract applies an audit finding or test failure to one supplied

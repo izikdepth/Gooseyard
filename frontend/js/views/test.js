@@ -1,4 +1,5 @@
 import { testContract, buildContract } from "../api.js";
+import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import { ensureTree, packageDirectories, packageFiles, syncLegacySource } from "../files/model.js";
@@ -49,6 +50,7 @@ export function renderTest(container, project) {
   }
 
   async function runTests() {
+    try { assertSavedCode(project, "Testing"); } catch (error) { statusText.textContent = error.message; statusText.className = "status-text failed"; return; }
     const directories = packageDirectories(project);
     const directory = directories[0] || "";
     const packageFileSet = packageFiles(project, directory);

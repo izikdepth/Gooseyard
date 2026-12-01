@@ -22,6 +22,7 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
+import { cancelGeneration, discardDraft } from "../generation-stream.js";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -250,7 +251,39 @@ export async function renderWorkspace(app, projectId) {
       document.querySelector("#deploy-badge").textContent =
         project.deployHistory[0].network || "deployed";
   }
+  function refreshDraftStatus() {
+    const stageContent = document.querySelector("#stage-content");
+    if (!stageContent) return;
+    let bar = stageContent.querySelector(".generation-status-bar");
+    if (!project.generationDraft) { bar?.remove(); return; }
+    const draft = project.generationDraft;
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.className = "generation-status-bar";
+      bar.setAttribute("role", "status");
+      stageContent.prepend(bar);
+    }
+    const labels = { generating:"Generating draft", completed:"Saving draft", saving:"Saving draft", saved:"Saved", cancelled:"Cancelled — partial draft kept", failed:"Failed — partial draft kept" };
+    bar.textContent = "";
+    const label = document.createElement("strong");
+    label.textContent = labels[draft.status] || draft.status;
+    bar.append(label);
+    if (draft.status === "generating") {
+      const cancel = document.createElement("button"); cancel.type="button"; cancel.className="button button-secondary button-small"; cancel.textContent="Cancel";
+      cancel.onclick=()=>{ window.__nubiaCancelGeneration?.(); cancelGeneration(project); refreshDraftStatus(); };
+      bar.append(cancel);
+    }
+    if (["cancelled","failed"].includes(draft.status)) {
+      const discard = document.createElement("button"); discard.type="button"; discard.className="button button-secondary button-small"; discard.textContent="Discard draft";
+      discard.onclick=()=>{ discardDraft(project); storage.projects.save(project).catch(()=>{}); refreshDraftStatus(); };
+      const retry = document.createElement("button"); retry.type="button"; retry.className="button button-primary button-small"; retry.textContent="Retry fresh";
+      retry.onclick=()=>{ discardDraft(project); window.dispatchEvent(new CustomEvent("nubia:open-generate")); refreshDraftStatus(); };
+      bar.append(discard,retry);
+    }
+  }
   refreshModeState();
+  refreshDraftStatus();
+  window.addEventListener("nubia:draft-changed", refreshDraftStatus, { signal: listenerSignal });
   window.addEventListener(
     "nubia:source-changed",
     refreshModeState,

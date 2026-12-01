@@ -325,6 +325,51 @@ func TestChainTxProxyPendingAndRpcDown(t *testing.T) {
 	}
 }
 
+func TestStreamingGenerationMultipleChunksAndUnsafePath(t *testing.T) {
+	server := New(nil)
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		parts := []string{`{"summary":"x","operations":[`, `{"op":"create","path":"vault/vault.gno","content":"package va`, `ult\\nfunc One() {}"}`, `, {"op":"create","path":"../escape.gno","content":"bad"}` + `]}`}
+		for _, part := range parts {
+			if err := onChunk(StreamChunk{Text: part}); err != nil {
+				return Response{}, err
+			}
+		}
+		return Response{Message: `{"summary":"x","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault\\nfunc One() {}"},{"op":"create","path":"../escape.gno","content":"bad"}]}`}, nil
+	}
+	payload := `{"network":"onyx","name":"vault","package_path":"gno.land/r/demo/vault","prompt":"create vault","provider":"claude","api_key":"fake"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	request.Header.Set("Accept", "text/event-stream")
+	response := httptest.NewRecorder()
+	server.handleGenerateContract(response, request)
+	body := response.Body.String()
+	if !strings.Contains(body, "event: start") || !strings.Contains(body, "event: chunk") {
+		t.Fatalf("missing stream events: %s", body)
+	}
+	if strings.Contains(body, `"path":"../escape.gno"`) {
+		t.Fatalf("unsafe path leaked in stream response")
+	}
+	if !strings.Contains(body, "event: error") && !strings.Contains(body, "event: done") {
+		t.Fatalf("missing terminal stream event")
+	}
+}
+
+func TestStreamingGenerationCancellationAndMalformedOutput(t *testing.T) {
+	server := New(nil)
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		if err := onChunk(StreamChunk{Text: "partial"}); err != nil {
+			return Response{}, err
+		}
+		return Response{Message: "not valid json and no delimited file"}, nil
+	}
+	payload := `{"network":"onyx","name":"vault","prompt":"create","provider":"openai","api_key":"fake"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.handleGenerateContract(response, request)
+	if !strings.Contains(response.Body.String(), `"code":"malformed_output"`) {
+		t.Fatalf("expected malformed output event, got %s", response.Body.String())
+	}
+}
+
 func TestParseGeneratedOperationsStageTwo(t *testing.T) {
 	jsonOutput := ` {"summary":"Vault draft","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault","reason":"Main realm"}]} `
 	parsed, format, err := parseGeneratedOperations(jsonOutput)

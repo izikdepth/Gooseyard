@@ -1,4 +1,5 @@
 import { chat } from "../api.js";
+import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
@@ -73,6 +74,7 @@ export function renderAudit(container, project) {
   });
 
   async function runAudit() {
+    try { assertSavedCode(project, "Review"); } catch (error) { results.className = "audit-results error-state"; results.textContent = error.message; return; }
     if (
       !source.value.trim() ||
       source.value.startsWith("// Generate or paste")

@@ -7,6 +7,7 @@ import {
   slugName,
   validatePath,
 } from '../frontend/js/files/model.js';
+import { beginGeneration, appendDraft, setGenerationState, parseDraftFiles, hasDraft, assertSavedCode } from '../frontend/js/generation-stream.js';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -55,6 +56,32 @@ test('slugName produces valid package name components', () => {
   assert.equal(slugName('  My_Realm! '), 'my_realm');
   assert.equal(slugName('!!!'), 'nubia_contract');
   assert.equal(slugName(''), 'nubia_contract');
+});
+
+test('stream drafts split JSON and delimited files incrementally', () => {
+  const project = { id:'stream', name:'Stream', tree:{files:[{path:'vault/vault.gno',content:'package vault',modified:false}],folders:[],expandedFolders:['']},openTabs:[],history:[] };
+  beginGeneration(project,'request-1');
+  appendDraft(project,{text:'{"summary":"x","operations":[{"op":"update","path":"vault/vault.g',requestId:'request-1'});
+  appendDraft(project,{text:'no","content":"package va',requestId:'request-1'});
+  appendDraft(project,{text:'ult\\nfunc Hello() {}"}]}',requestId:'request-1'});
+  assert.equal(project.generationDraft.status,'generating');
+  assert.equal(project.generationDraft.files['vault/vault.gno'],'package vault\nfunc Hello() {}');
+  setGenerationState(project,'cancelled',{code:'cancelled',message:'Stopped'});
+  assert.equal(project.generationDraft.status,'cancelled');
+  assert.equal(hasDraft(project),true);
+  assert.throws(() => assertSavedCode(project,'Testing'),/unavailable/);
+
+  const delimited = '=== FILE: vault/vault.gno | reason: test ===\n```gno\npackage vault\n```\n=== END FILE ===';
+  assert.deepEqual(parseDraftFiles(delimited), {'vault/vault.gno':'package vault'});
+});
+
+test('unsafe draft paths are ignored and old request chunks are prevented', () => {
+  const project = { id:'stream', name:'Stream', tree:{files:[],folders:[],expandedFolders:['']},openTabs:[],history:[] };
+  beginGeneration(project,'new-request');
+  appendDraft(project,{text:'=== FILE: ../secret.gno | reason: test ===\npackage evil\n=== END FILE ===',requestId:'old-request'});
+  assert.deepEqual(project.generationDraft.files,{});
+  appendDraft(project,{text:'=== FILE: ../secret.gno | reason: test ===\npackage evil\n=== END FILE ===',requestId:'new-request'});
+  assert.deepEqual(project.generationDraft.files,{});
 });
 
 test('validatePath rejects traversal and invalid names', () => {

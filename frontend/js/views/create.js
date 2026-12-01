@@ -1,4 +1,5 @@
-import { generateContract } from "../api.js";
+import { generateContract, generateContractStream } from "../api.js";
+import { beginGeneration, appendDraft, setGenerationState, saveDraftAtomically } from "../generation-stream.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
@@ -196,7 +197,11 @@ export async function renderCreate(container, project) {
         }));
       }
 
-      const result = await generateContract({
+      const requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+      beginGeneration(project, requestId);
+      let finalResult = null;
+      let streamError = null;
+      await generateContractStream({
         network: getNetwork(networkKey).chainId,
         name: project.name,
         package_path: packagePath,
@@ -206,7 +211,35 @@ export async function renderCreate(container, project) {
         api_key: apiKey,
         model: event.detail?.model || active?.modelId || "",
         ...(context ? { context } : {}),
+      }, {
+        onController: (controller) => {
+          window.__nubiaCancelGeneration = () => {
+            controller.abort();
+            setGenerationState(project, "cancelled", { code: "cancelled", message: "Generation cancelled. Partial draft kept; saved code unchanged." });
+          };
+        },
+        onChunk: (chunk) => {
+          appendDraft(project, { ...chunk, requestId });
+          if (chunk.file) {
+            consolePanel.add("AI Draft", `Streaming ${chunk.file}`, "running");
+          }
+          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+        },
+        onDone: (result) => {
+          finalResult = result;
+          setGenerationState(project, "completed");
+          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+        },
+        onError: (error) => {
+          streamError = error;
+          setGenerationState(project, error.code === "cancelled" ? "cancelled" : "failed", error);
+          consolePanel.add("AI", error.message || "Generation failed", "error");
+          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+        },
       });
+      if (streamError) throw new Error(streamError.message);
+      if (!finalResult) throw new Error("The generation stream ended without a completed result.");
+      const result = finalResult;
 
       for (const warning of result.warnings || []) {
         consolePanel.add("AI", warning, "warning");
@@ -234,26 +267,21 @@ export async function renderCreate(container, project) {
         throw new Error(
           "The AI returned no file operations. Try rephrasing the prompt.",
         );
-      await aiModule.applyOperations(project, operations, async (queue) => {
-        for (const item of queue) {
-          consolePanel.add(
-            "Console",
-            `Review required: ${item.op.path}`,
-            "warning",
-            `${item.op.path}:1`,
-          );
-          const decision = await editor.showDiff(
-            item.original,
-            item.proposed,
-            item.op.path,
-          );
-          consolePanel.add(
-            "Console",
-            `${decision === "accepted" ? "Accepted" : "Rejected"} AI change to ${item.op.path}`,
-            decision === "accepted" ? "success" : "warning",
-          );
-        }
-      });
+      // Save only after the stream has completed and the full operation set
+      // passed backend validation. The draft remains separate until this succeeds.
+      try {
+        setGenerationState(project, "saving");
+        await saveDraftAtomically(project, result.operations.map((op) => ({
+          op: op.op || op.action,
+          path: op.path,
+          newPath: op.newPath,
+          content: op.content,
+          reason: op.reason,
+        })));
+      } catch (saveError) {
+        setGenerationState(project, "failed", { code: "save_failed", message: saveError.message });
+        throw saveError;
+      }
       for (const op of operations) {
         consolePanel.add(
           "AI",

@@ -1,9 +1,11 @@
 package openai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,6 +104,7 @@ type chatRequest struct {
 	Messages   []chatMessage `json:"messages"`
 	Tools      []chatTool    `json:"tools,omitempty"`
 	ToolChoice string        `json:"tool_choice,omitempty"`
+	Stream     bool          `json:"stream,omitempty"`
 }
 
 type chatMessage struct {
@@ -315,6 +318,110 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 		return "", errorsNoChoices()
 	}
 	text := strings.TrimSpace(result.Choices[0].Message.Content)
+	if text == "" {
+		return "", fmt.Errorf("OpenAI-compatible API returned no text")
+	}
+	return text, nil
+}
+
+// StreamChat streams OpenAI-compatible chat completions. The callback receives
+// decoded text chunks, never provider wire framing or API-key material.
+func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(string) error) (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	payload := chatRequest{Model: p.Name(), Messages: []chatMessage{{Role: "user", Content: prompt}}, Stream: true}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := (&http.Client{Timeout: providerHTTPTimeout()}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("call OpenAI-compatible streaming API: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		limited, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var apiErr struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(limited, &apiErr) == nil && apiErr.Error != nil {
+			return "", fmt.Errorf("OpenAI-compatible API: %s", apiErr.Error.Message)
+		}
+		if resp.StatusCode == 429 {
+			return "", fmt.Errorf("provider rate limit reached")
+		}
+		if resp.StatusCode == 401 || resp.StatusCode == 403 {
+			return "", fmt.Errorf("provider authentication failed")
+		}
+		return "", fmt.Errorf("OpenAI-compatible API returned %s", http.StatusText(resp.StatusCode))
+	}
+
+	var full strings.Builder
+	sawDone := false
+	reader := bufio.NewReader(resp.Body)
+	var data strings.Builder
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			if line == "" {
+				payload := strings.TrimSpace(data.String())
+				data.Reset()
+				if payload != "" {
+					if payload == "[DONE]" {
+						sawDone = true
+					} else {
+						var event struct {
+							Choices []struct {
+								Delta struct {
+									Content string `json:"content"`
+								} `json:"delta"`
+								FinishReason string `json:"finish_reason"`
+							} `json:"choices"`
+						}
+						if err := json.Unmarshal([]byte(payload), &event); err != nil {
+							return "", fmt.Errorf("decode OpenAI-compatible stream: malformed protocol message")
+						}
+						for _, choice := range event.Choices {
+							if choice.Delta.Content != "" {
+								if err := onChunk(choice.Delta.Content); err != nil {
+									return "", err
+								}
+								full.WriteString(choice.Delta.Content)
+							}
+						}
+					}
+				}
+			} else if strings.HasPrefix(line, "data:") {
+				part := strings.TrimPrefix(line, "data:")
+				part = strings.TrimPrefix(part, " ")
+				if data.Len() > 0 {
+					data.WriteByte('\n')
+				}
+				data.WriteString(part)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return "", fmt.Errorf("read OpenAI-compatible stream: %w", readErr)
+		}
+	}
+	if !sawDone && ctx.Err() == nil {
+		return full.String(), fmt.Errorf("provider stream ended before completion")
+	}
+	text := strings.TrimSpace(full.String())
 	if text == "" {
 		return "", fmt.Errorf("OpenAI-compatible API returned no text")
 	}

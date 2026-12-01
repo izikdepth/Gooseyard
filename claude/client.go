@@ -148,6 +148,50 @@ func ExecuteMCPToolCall(ctx context.Context, client *mcpclient.Client, block ant
 	return client.CallTool(ctx, block.Name, args)
 }
 
+// StreamText streams Anthropic text deltas and verifies message_stop.
+func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(string) error) (string, error) {
+	client := p.Client()
+	stream := client.Messages.NewStreaming(ctx, anthropic.MessageNewParams{
+		Model:     anthropic.Model(p.Name()),
+		MaxTokens: 8192,
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))},
+	})
+	var full strings.Builder
+	sawStop := false
+	for stream.Next() {
+		event := stream.Current()
+		if event.Type == "message_stop" {
+			sawStop = true
+			continue
+		}
+		if event.Type != "content_block_delta" {
+			continue
+		}
+		if event.Delta.Text != "" {
+			if err := onChunk(event.Delta.Text); err != nil {
+				stream.Close()
+				return "", err
+			}
+			full.WriteString(event.Delta.Text)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return full.String(), err
+	}
+	stream.Close()
+	if ctx.Err() != nil {
+		return full.String(), ctx.Err()
+	}
+	if !sawStop {
+		return full.String(), fmt.Errorf("provider stream ended before completion")
+	}
+	text := strings.TrimSpace(full.String())
+	if text == "" {
+		return "", fmt.Errorf("Anthropic API returned no text")
+	}
+	return text, nil
+}
+
 func PrintTextBlocks(blocks []anthropic.ContentBlockUnion) {
 	for _, block := range blocks {
 		if block.Type == "text" {
