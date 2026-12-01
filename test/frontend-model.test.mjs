@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import {
   packageDirectories,
@@ -13,6 +14,13 @@ const projectWith = (paths) => ({
   id: 'test',
   name: 'test',
   tree: { files: paths.map((path) => ({ path, content: 'package x' })) },
+});
+
+test('empty state exposes one canonical Generate action', () => {
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const explorerSource = fs.readFileSync(new URL('../frontend/js/files/explorer.js', import.meta.url), 'utf8');
+  assert.equal(createSource.includes('id="empty-project-generate"'), false);
+  assert.equal(explorerSource.includes('explorer-empty-ai'), false);
 });
 
 test('packageFiles returns the direct files of a nested package', () => {
