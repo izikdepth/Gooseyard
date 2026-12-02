@@ -349,7 +349,9 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	b.WriteString("GNO SEMANTICS: Pure packages under gno.land/p/... may be imported directly (and are vendored for offline sandbox testing). Stateful realms under gno.land/r/... must NOT be imported as libraries; use them as architectural reference or interact via supported realm calls.\n")
 
 	if len(incompatible) > 0 {
-		b.WriteString("\nCHAIN COMPATIBILITY WARNING (DO NOT IMPORT — NOT deployed on " + normNet + "):\n")
+		b.WriteString("\nCHAIN COMPATIBILITY WARNING (DO NOT IMPORT — NOT deployed on ")
+		b.WriteString(normNet)
+		b.WriteString("):\n")
 		for _, asset := range incompatible {
 			fmt.Fprintf(&b, "- %s (%s) exists ONLY on %s, NOT on %s.\n", asset.Name, asset.ImportPath, asset.Network, normNet)
 		}
@@ -362,7 +364,9 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	}
 
 	if len(pkgs) > 0 {
-		b.WriteString("REUSABLE COSMIC BULL /p/ PACKAGES ON " + normNet + " (prefer importing these before writing custom equivalents):\n")
+		b.WriteString("REUSABLE COSMIC BULL /p/ PACKAGES ON ")
+		b.WriteString(normNet)
+		b.WriteString(" (prefer importing these before writing custom equivalents):\n")
 		for idx, asset := range pkgs {
 			fmt.Fprintf(&b, "\n[%d] %s (%s)\n", idx+1, asset.Name, asset.ImportPath)
 			fmt.Fprintf(&b, "Purpose: %s\n", asset.Purpose)
@@ -431,7 +435,9 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	}
 
 	if len(realms) > 0 && b.Len() < maxBytes-300 {
-		b.WriteString("\nREFERENCE COSMIC BULL /r/ REALMS ON " + normNet + " (do not import; inspect patterns or cross-call):\n")
+		b.WriteString("\nREFERENCE COSMIC BULL /r/ REALMS ON ")
+		b.WriteString(normNet)
+		b.WriteString(" (do not import; inspect patterns or cross-call):\n")
 		for _, asset := range realms {
 			fmt.Fprintf(&b, "- %s (%s): %s", asset.Name, asset.ImportPath, asset.Purpose)
 			if len(asset.Dependencies) > 0 {
