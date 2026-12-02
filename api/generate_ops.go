@@ -472,7 +472,11 @@ func generationTimeout() (int64, error) {
 }
 
 func buildGenerationPrompt(req *ContractGenerationRequest, userPrompt string) string {
-	base := buildContractAuthoringPrompt(userPrompt)
+	return buildGenerationPromptForNetwork(req, req.Network, userPrompt, "")
+}
+
+func buildGenerationPromptForNetwork(req *ContractGenerationRequest, network, userPrompt, discoveryContext string) string {
+	base := buildContractAuthoringPromptForNetwork(userPrompt, network, discoveryContext)
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "create"

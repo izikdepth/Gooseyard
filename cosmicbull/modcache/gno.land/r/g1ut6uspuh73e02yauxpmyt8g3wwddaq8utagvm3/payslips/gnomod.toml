@@ -1,0 +1,7 @@
+module = "gno.land/r/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/payslips"
+gno = "0.9"
+
+[addpkg]
+  creator = "g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3"
+  height = 467309
+  max_deposit = "10000000ugnot"

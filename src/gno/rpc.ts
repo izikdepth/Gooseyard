@@ -21,7 +21,15 @@ function decodeAbciData(value: string | null | undefined): string {
   }
 }
 
-async function abciQuery(path: string, data: string, rpcUrl = getConfig().rpcUrl): Promise<string> {
+export interface AbciOptions {
+  rpcUrl?: string;
+  timeoutMs?: number;
+  attempts?: number;
+}
+
+async function abciQuery(path: string, data: string, optionsOrRpcUrl: string | AbciOptions = getConfig().rpcUrl): Promise<string> {
+  const opts: AbciOptions = typeof optionsOrRpcUrl === 'string' ? { rpcUrl: optionsOrRpcUrl } : optionsOrRpcUrl;
+  const rpcUrl = opts.rpcUrl ?? getConfig().rpcUrl;
   const requestBody = JSON.stringify({
     jsonrpc: '2.0',
     id: '1',
@@ -32,9 +40,10 @@ async function abciQuery(path: string, data: string, rpcUrl = getConfig().rpcUrl
     }
   });
 
-  const timeoutMs = Number(getConfig().rpcTimeoutMs ?? process.env.GNO_RPC_TIMEOUT_MS ?? '10000');
+  const timeoutMs = opts.timeoutMs ?? Number(getConfig().rpcTimeoutMs ?? process.env.GNO_RPC_TIMEOUT_MS ?? '10000');
+  const maxAttempts = Math.max(1, opts.attempts ?? 3);
 
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       const response = await fetch(rpcUrl, {
         method: 'POST',
@@ -68,7 +77,7 @@ async function abciQuery(path: string, data: string, rpcUrl = getConfig().rpcUrl
       const decoded = decodeAbciData(responseBase.Data);
       return decoded;
     } catch (error) {
-      if (attempt >= 3) {
+      if (attempt >= maxAttempts) {
         throw error;
       }
       await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
@@ -78,19 +87,23 @@ async function abciQuery(path: string, data: string, rpcUrl = getConfig().rpcUrl
   throw new Error(`ABCI query failed for ${path}: no response`);
 }
 
-export async function qrender(realmPath: string, renderPath = ''): Promise<string> {
-  return abciQuery('vm/qrender', `${realmPath}:${renderPath}`);
+export async function qrender(realmPath: string, renderPath = '', rpcUrl = getConfig().rpcUrl): Promise<string> {
+  return abciQuery('vm/qrender', `${realmPath}:${renderPath}`, rpcUrl);
 }
 
-export async function qeval(realmPath: string, expression: string): Promise<string> {
+export async function qeval(realmPath: string, expression: string, rpcUrl = getConfig().rpcUrl): Promise<string> {
   const data = `${realmPath}.${expression}`;
-  return abciQuery('vm/qeval', data);
+  return abciQuery('vm/qeval', data, rpcUrl);
 }
 
-export async function qfuncs(realmPath: string): Promise<string> {
-  return abciQuery('vm/qfuncs', realmPath);
+export async function qfuncs(realmPath: string, rpcOrOpts: string | AbciOptions = getConfig().rpcUrl): Promise<string> {
+  return abciQuery('vm/qfuncs', realmPath, rpcOrOpts);
 }
 
-export async function qfile(pkgPath: string): Promise<string> {
-  return abciQuery('vm/qfile', pkgPath);
+export async function qfile(pkgPath: string, rpcUrl = getConfig().rpcUrl): Promise<string> {
+  return abciQuery('vm/qfile', pkgPath, rpcUrl);
+}
+
+export async function qpkgmeta(pkgPath: string, rpcUrl = getConfig().rpcUrl): Promise<string> {
+  return abciQuery('vm/qpkgmeta_json', pkgPath, rpcUrl);
 }

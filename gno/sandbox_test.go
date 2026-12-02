@@ -23,12 +23,17 @@ func TestRunSandboxedSuccess(t *testing.T) {
 
 func TestRunSandboxedTimeoutValidation(t *testing.T) {
 	t.Setenv("GNO_SANDBOX_TIMEOUT_MS", "4999")
-	if _, err := getTimeout(10 * time.Second); err == nil {
+	if _, err := getTimeout(defaultTimeout); err == nil {
 		t.Fatal("timeout below 5 seconds must be rejected")
 	}
-	t.Setenv("GNO_SANDBOX_TIMEOUT_MS", "10001")
-	if _, err := getTimeout(10 * time.Second); err == nil {
-		t.Fatal("timeout above 10 seconds must be rejected")
+	t.Setenv("GNO_SANDBOX_TIMEOUT_MS", "60001")
+	if _, err := getTimeout(defaultTimeout); err == nil {
+		t.Fatal("timeout above 60 seconds must be rejected")
+	}
+	t.Setenv("GNO_SANDBOX_TIMEOUT_MS", "30000")
+	got, err := getTimeout(defaultTimeout)
+	if err != nil || got != 30*time.Second {
+		t.Fatalf("expected 30s timeout to be accepted, got %v err=%v", got, err)
 	}
 }
 
@@ -152,5 +157,29 @@ func TestRunSandboxedMemoryLimitValidation(t *testing.T) {
 	memory, err := getMemoryLimit()
 	if err != nil || memory != minMemoryLimit {
 		t.Fatalf("64 MiB limit should be accepted: memory=%d err=%v", memory, err)
+	}
+}
+
+func TestPrepareSandboxGnoHomePopulatesModCache(t *testing.T) {
+	src := resolveCosmicBullModCache()
+	if src == "" {
+		t.Skip("vendored cosmicbull/modcache not present")
+	}
+	root := t.TempDir()
+	gnoHome, err := prepareSandboxGnoHome(root)
+	if err != nil {
+		t.Fatalf("prepareSandboxGnoHome failed: %v", err)
+	}
+	if gnoHome == "" {
+		t.Fatal("expected non-empty gnoHome")
+	}
+	for _, rel := range []string{
+		"pkg/mod/gno.land/p/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/aging/aging.gno",
+		"pkg/mod/gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook/permbook.gno",
+		"pkg/mod/.markers",
+	} {
+		if _, err := os.Stat(filepath.Join(gnoHome, rel)); err != nil {
+			t.Fatalf("expected vendored file %s: %v", rel, err)
+		}
 	}
 }

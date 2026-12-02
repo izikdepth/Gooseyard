@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +19,8 @@ import (
 const (
 	defaultMemoryLimit  = 128 * 1024 * 1024
 	minMemoryLimit      = 64 * 1024 * 1024
-	defaultTimeout      = 5 * time.Second
-	maxTimeout          = 10 * time.Second
+	defaultTimeout      = 30 * time.Second
+	maxTimeout          = 60 * time.Second
 	defaultOutputLimit  = 1024 * 1024
 	defaultDiskLimit    = 64 * 1024 * 1024
 	defaultProcessLimit = 64
@@ -45,8 +46,8 @@ func getTimeout(requested time.Duration) (time.Duration, error) {
 		}
 		ms = n
 	}
-	if ms < 5000 || ms > 10000 {
-		return 0, fmt.Errorf("sandbox timeout must be between 5000 and 10000 ms")
+	if ms < 5000 || ms > int64(maxTimeout/time.Millisecond) {
+		return 0, fmt.Errorf("sandbox timeout must be between 5000 and %d ms", maxTimeout/time.Millisecond)
 	}
 	configured := time.Duration(ms) * time.Millisecond
 	if requested > 0 && requested < configured {
@@ -382,6 +383,10 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 			return Result{Status: "failed", Command: command, Error: "cannot initialize sandbox storage: " + err.Error()}
 		}
 	}
+	gnoHomeDir, err := prepareSandboxGnoHome(bwrapRoot)
+	if err != nil {
+		return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + err.Error()}
+	}
 
 	var cmd *exec.Cmd
 	if backend == "podman" {
@@ -392,7 +397,11 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		if err := os.Chmod(workDir, 0o777); err != nil {
 			return Result{Status: "failed", Command: command, Error: "cannot prepare per-run podman workspace: " + err.Error()}
 		}
-		podArgs := []string{"run", "--rm", "--network", "none", "--userns", "keep-id", "--read-only", "--memory", strconv.FormatUint(memory, 10), "--pids-limit", strconv.Itoa(defaultProcessLimit), "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "-v", workDir + ":/workspace:rw,Z", "-w", "/workspace", "--env", "GNOROOT=/gnoroot", "--env", "HOME=/home", "--env", "GOCACHE=/cache/go", "--env", "GOMODCACHE=/cache/mod", "--env", "PATH=/sandbox-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", image, "/sandbox-tools/bin/gno"}
+		podArgs := []string{"run", "--rm", "--network", "none", "--userns", "keep-id", "--read-only", "--memory", strconv.FormatUint(memory, 10), "--pids-limit", strconv.Itoa(defaultProcessLimit), "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "-v", workDir + ":/workspace:rw,Z"}
+		if gnoHomeDir != "" {
+			podArgs = append(podArgs, "-v", gnoHomeDir+":/gnohome:rw,Z", "--env", "GNOHOME=/gnohome")
+		}
+		podArgs = append(podArgs, "-w", "/workspace", "--env", "GNOROOT=/gnoroot", "--env", "HOME=/home", "--env", "GOCACHE=/cache/go", "--env", "GOMODCACHE=/cache/mod", "--env", "PATH=/sandbox-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", image, "/sandbox-tools/bin/gno")
 		podArgs = append(podArgs, args...)
 		cmd = exec.CommandContext(ctx, "podman", podArgs...)
 	} else {
@@ -420,8 +429,11 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		if _, err := os.Stat(goBinary); err != nil {
 			return Result{Status: "failed", Command: command, Error: "Go toolchain unavailable: " + err.Error()}
 		}
-		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev"}
-		bargs = append(bargs, "/sandbox-tools/bin/gno")
+		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10)}
+		if gnoHomeDir != "" {
+			bargs = append(bargs, "--dir", "/gnohome", "--bind", gnoHomeDir, "/gnohome", "--setenv", "GNOHOME", "/gnohome")
+		}
+		bargs = append(bargs, "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "/sandbox-tools/bin/gno")
 		bargs = append(bargs, args...)
 		cmd = exec.CommandContext(ctx, "bwrap", bargs...)
 	}
@@ -496,6 +508,80 @@ func HealthCheck(ctx context.Context) Result {
 }
 
 func filepathAbsWorkDir(dir string) error { _, err := filepath.Abs(dir); return err }
+
+func resolveCosmicBullModCache() string {
+	if configured := strings.TrimSpace(os.Getenv("GNO_MOD_CACHE")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && info.IsDir() {
+			return configured
+		}
+		return ""
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		for dir := cwd; ; dir = filepath.Dir(dir) {
+			candidate := filepath.Join(dir, "cosmicbull", "modcache")
+			if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+				return candidate
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	if exePath, err := os.Executable(); err == nil {
+		for dir := filepath.Dir(exePath); ; dir = filepath.Dir(dir) {
+			candidate := filepath.Join(dir, "cosmicbull", "modcache")
+			if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+				return candidate
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	return ""
+}
+
+// prepareSandboxGnoHome populates a per-run writable GNOHOME/pkg/mod tree from
+// the vendored Cosmic Bull module cache so offline sandbox runs can compile
+// contracts that import Cosmic Bull /p/ packages.
+func prepareSandboxGnoHome(sandboxRoot string) (string, error) {
+	src := resolveCosmicBullModCache()
+	if src == "" {
+		return "", nil
+	}
+	gnoHome := filepath.Join(sandboxRoot, "gnohome")
+	modDst := filepath.Join(gnoHome, "pkg", "mod")
+	if err := copyDir(src, modDst); err != nil {
+		return "", err
+	}
+	return gnoHome, nil
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
 
 func trimCombined(stdout, stderr string, limit uint64) string {
 	b := strings.TrimSpace(stdout + stderr)

@@ -614,3 +614,167 @@ func TestGenerateRepairCallCountStageFour(t *testing.T) {
 		t.Fatalf("repair call count wrong: calls=%d code=%d body=%s", calls, response.Code, response.Body.String())
 	}
 }
+
+func TestCosmicBullCatalogLoadsAllDeployedAssets(t *testing.T) {
+	assets := LoadCosmicBullCatalog()
+	if len(assets) != 52 {
+		t.Fatalf("expected 52 indexed Cosmic Bull assets (34 onyx-1 + 18 gnoland-1), got %d", len(assets))
+	}
+	onyxCount, mainnetCount := 0, 0
+	for _, asset := range assets {
+		if asset.Network == "onyx-1" {
+			onyxCount++
+		} else if asset.Network == "gnoland-1" {
+			mainnetCount++
+		}
+		if asset.ImportPath == "" || asset.Purpose == "" || asset.SHA256 == "" || len(asset.Files) == 0 {
+			t.Fatalf("incomplete catalog asset %s: %#v", asset.ID, asset)
+		}
+		if len(asset.Signatures) == 0 {
+			t.Fatalf("expected AST-extracted signatures for %s", asset.ID)
+		}
+	}
+	if onyxCount != 34 || mainnetCount != 18 {
+		t.Fatalf("unexpected network counts: onyx-1=%d, gnoland-1=%d", onyxCount, mainnetCount)
+	}
+}
+
+func TestCosmicBullCatalogSearchAndCompatibility(t *testing.T) {
+	onyxResults := SearchCosmicBullCatalog("overdue invoice", "onyx-1", "", 8)
+	if len(onyxResults) == 0 {
+		t.Fatal("expected onyx-1 results for overdue invoice")
+	}
+	foundAging := false
+	for _, asset := range onyxResults {
+		if asset.Name == "aging" && asset.Kind == "package" {
+			foundAging = true
+			if asset.ImportPath != "gno.land/p/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/aging" {
+				t.Fatalf("unexpected aging import path: %s", asset.ImportPath)
+			}
+		}
+	}
+	if !foundAging {
+		t.Fatalf("expected aging /p/ package in onyx-1 results, got %#v", onyxResults)
+	}
+
+	mainnetPerms := SearchCosmicBullCatalog("permissions rbac", "gnoland-1", "package", 5)
+	if len(mainnetPerms) == 0 || mainnetPerms[0].Name != "permbook" {
+		t.Fatalf("expected permbook on gnoland-1, got %#v", mainnetPerms)
+	}
+	if mainnetPerms[0].ImportPath != "gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook" {
+		t.Fatalf("unexpected mainnet permbook path: %s", mainnetPerms[0].ImportPath)
+	}
+	if len(mainnetPerms[0].Dependencies) == 0 {
+		t.Fatalf("expected permbook dependencies to be populated")
+	}
+
+	incompatibleOnyx := FindIncompatibleCosmicBullAssets("permbook permissions", "onyx-1", 5)
+	if len(incompatibleOnyx) == 0 || incompatibleOnyx[0].Name != "permbook" {
+		t.Fatalf("expected permbook flagged incompatible on onyx-1, got %#v", incompatibleOnyx)
+	}
+
+	incompatibleMainnet := FindIncompatibleCosmicBullAssets("aging overdue", "gnoland-1", 5)
+	if len(incompatibleMainnet) == 0 || incompatibleMainnet[0].Name != "aging" {
+		t.Fatalf("expected aging flagged incompatible on gnoland-1, got %#v", incompatibleMainnet)
+	}
+}
+
+func TestAssetCatalogEndpoint(t *testing.T) {
+	server := New(nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/assets/catalog?network=gnoland-1&q=crowdfund&include_source=1", nil)
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", res.Code, res.Body.String())
+	}
+	var payload struct {
+		Network string                 `json:"network"`
+		Total   int                    `json:"total_catalog_size"`
+		Assets  []CatalogAssetResponse `json:"assets"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode catalog response: %v", err)
+	}
+	if payload.Network != "gnoland-1" || payload.Total != 52 || len(payload.Assets) == 0 {
+		t.Fatalf("unexpected catalog response: %#v", payload)
+	}
+	for _, asset := range payload.Assets {
+		if asset.Network != "gnoland-1" || !asset.CompatibleOnNetwork {
+			t.Fatalf("expected only gnoland-1 compatible assets, got %#v", asset)
+		}
+		if len(asset.Files) == 0 {
+			t.Fatalf("expected source files when include_source=1 for %s", asset.ImportPath)
+		}
+	}
+
+	badReq := httptest.NewRequest(http.MethodGet, "/api/assets/catalog?network=devnet", nil)
+	badRes := httptest.NewRecorder()
+	server.ServeHTTP(badRes, badReq)
+	if badRes.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown network, got %d", badRes.Code)
+	}
+}
+
+func TestDiscoveryContextIncludesSourceSignaturesDependenciesAndCompatibility(t *testing.T) {
+	mainnetCtx := FormatCosmicBullDiscoveryContext("gnoland-1", "permissions and fee splitting", 12000, true)
+	for _, needle := range []string{
+		"TARGET NETWORK: gnoland-1",
+		"gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook",
+		"gno.land/p/nt/groups/v0",
+		"Exported API:",
+		"--- SOURCE gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook/",
+		"must NOT be imported as libraries",
+	} {
+		if !strings.Contains(mainnetCtx, needle) {
+			t.Fatalf("mainnet discovery context missing %q:\n%s", needle, mainnetCtx)
+		}
+	}
+
+	onyxCtx := FormatCosmicBullDiscoveryContext("onyx-1", "permbook permissions", 12000, true)
+	if !strings.Contains(onyxCtx, "CHAIN COMPATIBILITY WARNING") || !strings.Contains(onyxCtx, "permbook") {
+		t.Fatalf("expected onyx-1 compatibility warning for mainnet-only permbook:\n%s", onyxCtx)
+	}
+}
+
+func TestGenerateStreamingForwardsMainnetCosmicBullContext(t *testing.T) {
+	server := New(nil)
+	var seenPrompt string
+	var seenNetwork string
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		seenPrompt = req.Prompt
+		seenNetwork = req.Network
+		return Response{Message: `{"summary":"ok","operations":[{"op":"create","path":"treasury/treasury.gno","content":"package treasury","reason":"realm"}]}`}, nil
+	}
+	payload := `{"network":"mainnet","name":"treasury","package_path":"gno.land/r/demo/treasury","prompt":"Create a role-based treasury using permbook and coinio","provider":"claude","api_key":"fake"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	req.Header.Set("Accept", "text/event-stream")
+	res := httptest.NewRecorder()
+	server.handleGenerateContract(res, req)
+
+	if seenNetwork != "gnoland-1" {
+		t.Fatalf("expected normalized network gnoland-1, got %q", seenNetwork)
+	}
+	if !strings.Contains(seenPrompt, "gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook") {
+		t.Fatalf("expected streaming prompt to contain mainnet permbook import path")
+	}
+	if !strings.Contains(seenPrompt, "Exported API:") {
+		t.Fatalf("expected streaming prompt to contain exported API signatures")
+	}
+}
+
+func TestCompactPromptsIncludeNetworkAndCosmicBullAssets(t *testing.T) {
+	catalog := FormatCosmicBullDiscoveryContext("gnoland-1", "crowdfund escrow duebook", 2200, false)
+	disc := compactDiscoveryPrompt("build a crowdfund realm", "gnoland-1", catalog)
+	auth := compactAuthoringPrompt("build a crowdfund realm", `{"package_name":"crowdfund"}`, "gno.land/r/demo/crowdfund", "gnoland-1", catalog)
+	for _, text := range []string{disc, auth} {
+		if !strings.Contains(text, "gnoland-1") {
+			t.Fatalf("expected gnoland-1 in compact prompt: %s", text)
+		}
+		if !strings.Contains(text, "gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/") {
+			t.Fatalf("expected mainnet /p/ import path in compact prompt: %s", text)
+		}
+		if len(text) > 8192 {
+			t.Fatalf("compact prompt exceeded 8KB budget: %d bytes", len(text))
+		}
+	}
+}

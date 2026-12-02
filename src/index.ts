@@ -7,13 +7,18 @@ import {
   DEFAULT_ALLOWED_FUNCS,
   DISALLOWED_WRITE_FUNCS,
   ensureRealmAllowed,
+  findCatalogAsset,
   getConfig,
   guardAllowlistAgainstCurRealm,
+  isCosmicBullPath,
   parseGnoFunctionNames,
+  parseGnoFunctionSignatures,
+  resolveRpcUrl,
+  searchCatalogAssets,
   validateAddress,
   validateEvalExpression
 } from './config.js';
-import { qeval, qfile, qfuncs, qrender } from './gno/rpc.js';
+import { qeval, qfile, qfuncs, qpkgmeta, qrender } from './gno/rpc.js';
 
 const addressSchema = z.string().trim().min(1).regex(/^g1[a-z0-9]{38}$/, {
   message: 'Address must match ^g1[a-z0-9]{38}$'
@@ -21,9 +26,11 @@ const addressSchema = z.string().trim().min(1).regex(/^g1[a-z0-9]{38}$/, {
 
 const nonNegativeIntSchema = z.number().int().nonnegative();
 const maybeStringSchema = z.string().trim().default('');
+const networkSchema = z.enum(['onyx-1', 'gnoland-1']).optional();
 
 const realmSchema = z.object({
-  realm: z.string().trim().min(1)
+  realm: z.string().trim().min(1),
+  network: networkSchema
 });
 
 const renderSchema = z.object({
@@ -32,7 +39,22 @@ const renderSchema = z.object({
 });
 
 const sourceSchema = z.object({
-  pkgPath: z.string().trim().min(1)
+  pkgPath: z.string().trim().min(1),
+  network: networkSchema,
+  file: z.string().trim().optional()
+});
+
+const catalogSearchSchema = z.object({
+  query: z.string().trim().default(''),
+  network: z.enum(['onyx-1', 'gnoland-1', 'all']).default('onyx-1'),
+  kind: z.enum(['package', 'realm', 'all']).default('all'),
+  limit: z.number().int().min(1).max(30).default(10)
+});
+
+const catalogAssetSchema = z.object({
+  nameOrPath: z.string().trim().min(1),
+  network: networkSchema,
+  verifyLive: z.boolean().optional()
 });
 
 const invoiceIdSchema = z.object({
@@ -190,13 +212,51 @@ function buildReadExpression(funcName: string, args: Array<string | number | boo
   return `${funcName}(${safeArgs.join(', ')})`;
 }
 
-async function listFunctions(realm: string) {
-  const allowedRealm = ensureRealmAllowed(realm);
-  const result = await qfuncs(allowedRealm);
-  const functionNames = parseGnoFunctionNames(result);
+function ensureInspectablePackageOrRealm(target: string): string {
+  const normalized = target.trim();
+  if (!normalized) {
+    throw new Error('realm or package path is required');
+  }
+  if (isCosmicBullPath(normalized)) {
+    return normalized;
+  }
+  return ensureRealmAllowed(normalized);
+}
+
+async function listFunctions(realm: string, network?: string) {
+  const target = ensureInspectablePackageOrRealm(realm);
+  const { network: resolvedNetwork, rpcUrl } = resolveRpcUrl(network);
   const allowedSet = new Set(DEFAULT_ALLOWED_FUNCS);
-  const functions = Array.from(new Set(functionNames)).filter((value) => allowedSet.has(value));
-  return { realm: allowedRealm, functions };
+  try {
+    const result = await qfuncs(target, rpcUrl);
+    const signatures = parseGnoFunctionSignatures(result);
+    const functionNames = parseGnoFunctionNames(result);
+    const readAllowedFunctions = Array.from(new Set(functionNames)).filter((value) => allowedSet.has(value));
+    return {
+      realm: target,
+      network: resolvedNetwork,
+      source: 'live-rpc',
+      functions: signatures,
+      readAllowedFunctions
+    };
+  } catch (error) {
+    const { asset } = findCatalogAsset(target, resolvedNetwork);
+    if (asset) {
+      return {
+        realm: target,
+        network: resolvedNetwork,
+        source: 'vendored-catalog-fallback',
+        rpcError: error instanceof Error ? error.message : String(error),
+        functions: asset.signatures.map((sig) => ({
+          signature: sig,
+          name: /^func\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(sig)?.[1] ?? sig,
+          mutatesState: /\bcur\s+realm\b/.test(sig)
+        })),
+        readAllowedFunctions: []
+      };
+    }
+    throw error;
+  }
 }
 
 async function readRealmRender(realm: string, path: string) {
@@ -214,9 +274,246 @@ async function readEval(realm: string, funcName: string, args: Array<string | nu
   return { realm: allowedRealm, expression, raw, value: parseTupleLike(raw) };
 }
 
-async function readSource(pkgPath: string) {
-  const result = await qfile(pkgPath);
-  return { pkgPath, source: result };
+function extractGnoDependencies(files: Record<string, string>): string[] {
+  const deps = new Set<string>();
+  for (const [name, content] of Object.entries(files)) {
+    if (!name.endsWith('.gno') || name.endsWith('_test.gno') || name.endsWith('_filetest.gno')) continue;
+    for (const match of content.matchAll(/^\s*(?:[A-Za-z_][A-Za-z0-9_]*\s+)?"(gno\.land\/[^"]+)"/gm)) {
+      deps.add(match[1]);
+    }
+  }
+  return Array.from(deps).sort();
+}
+
+async function readSource(pkgPath: string, network?: string, file?: string) {
+  const { network: resolvedNetwork, rpcUrl } = resolveRpcUrl(network);
+  const target = file ? `${pkgPath.replace(/\/+$/, '')}/${file.replace(/^\/+/, '')}` : pkgPath.trim();
+  const { asset } = findCatalogAsset(pkgPath, resolvedNetwork);
+
+  try {
+    const raw = await qfile(target, rpcUrl);
+    if (file || /\.(gno|toml|md)$/i.test(target)) {
+      return {
+        pkgPath: target,
+        network: resolvedNetwork,
+        live: true,
+        source: raw,
+        dependencies: asset?.dependencies ?? [],
+        signatures: asset?.signatures ?? []
+      };
+    }
+
+    const fileList = raw
+      .split('\n')
+      .map((entry) => entry.trim())
+      .filter((entry) => /\.(gno|toml|md)$/i.test(entry));
+
+    if (fileList.length === 0) {
+      return {
+        pkgPath: target,
+        network: resolvedNetwork,
+        live: true,
+        source: raw,
+        files: {},
+        dependencies: asset?.dependencies ?? [],
+        signatures: asset?.signatures ?? []
+      };
+    }
+
+    const files: Record<string, string> = {};
+    for (const fn of fileList.slice(0, 12)) {
+      const content = await qfile(`${target.replace(/\/+$/, '')}/${fn}`, rpcUrl);
+      files[fn] = content;
+    }
+
+    const combined = Object.entries(files)
+      .map(([name, body]) => `// === ${name} ===\n${body}`)
+      .join('\n\n');
+    return {
+      pkgPath: target,
+      network: resolvedNetwork,
+      live: true,
+      fileList,
+      files,
+      source: combined,
+      dependencies: asset?.dependencies ?? extractGnoDependencies(files),
+      signatures: asset?.signatures ?? []
+    };
+  } catch (error) {
+    if (asset) {
+      const files = file && asset.files[file] ? { [file]: asset.files[file] } : asset.files;
+      const combined = Object.entries(files)
+        .map(([name, body]) => `// === ${name} ===\n${body}`)
+        .join('\n\n');
+      return {
+        pkgPath: target,
+        network: resolvedNetwork,
+        live: false,
+        fallback: 'vendored-catalog',
+        rpcError: error instanceof Error ? error.message : String(error),
+        files,
+        source: combined,
+        dependencies: asset.dependencies,
+        signatures: asset.signatures
+      };
+    }
+    throw error;
+  }
+}
+
+async function readPackageMeta(pkgPath: string, network?: string) {
+  const { network: resolvedNetwork, rpcUrl } = resolveRpcUrl(network);
+  const target = pkgPath.trim();
+  const { asset } = findCatalogAsset(target, resolvedNetwork);
+  try {
+    const raw = await qpkgmeta(target, rpcUrl);
+    let parsed: unknown = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // keep raw string
+    }
+    return {
+      pkgPath: target,
+      network: resolvedNetwork,
+      live: true,
+      meta: parsed,
+      ...(asset
+        ? {
+            catalog: {
+              name: asset.name,
+              kind: asset.kind,
+              dependencies: asset.dependencies,
+              signatures: asset.signatures
+            }
+          }
+        : {})
+    };
+  } catch (error) {
+    if (asset) {
+      return {
+        pkgPath: target,
+        network: resolvedNetwork,
+        live: false,
+        fallback: 'vendored-catalog',
+        rpcError: error instanceof Error ? error.message : String(error),
+        meta: {
+          name: asset.name,
+          kind: asset.kind,
+          import_path: asset.import_path,
+          network: asset.network,
+          gnomod: asset.gnomod ?? '',
+          dependencies: asset.dependencies,
+          signatures: asset.signatures,
+          sha256: asset.sha256,
+          purpose: asset.purpose,
+          limitations: asset.limitations ?? ''
+        }
+      };
+    }
+    throw error;
+  }
+}
+
+function searchCosmicBullAssets(args: z.infer<typeof catalogSearchSchema>) {
+  const matches = searchCatalogAssets(args);
+  const incompatible =
+    args.network !== 'all'
+      ? searchCatalogAssets({ ...args, network: 'all', limit: 10 })
+          .filter((asset) => asset.network !== args.network && !(args.network in asset.network_paths))
+          .slice(0, 3)
+          .map((asset) => ({
+            name: asset.name,
+            kind: asset.kind,
+            deployed_network: asset.network,
+            import_path: asset.import_path,
+            message: `${asset.name} (${asset.import_path}) is deployed ONLY on ${asset.network}, NOT on ${args.network}.`
+          }))
+      : [];
+  return {
+    query: args.query,
+    network: args.network,
+    kind: args.kind,
+    count: matches.length,
+    compatible_on_network: matches.length > 0 || incompatible.length === 0,
+    ...(incompatible.length > 0 ? { incompatible_on_target_network: incompatible } : {}),
+    assets: matches.map((asset) => ({
+      name: asset.name,
+      kind: asset.kind,
+      role: asset.role,
+      category: asset.category ?? '',
+      network: asset.network,
+      import_path: asset.import_path,
+      network_paths: asset.network_paths,
+      purpose: asset.purpose,
+      dependencies: asset.dependencies,
+      signatures: asset.signatures,
+      limitations: asset.limitations,
+      source_url: asset.source_url,
+      compatible_on_network: asset.compatible_on_network
+    }))
+  };
+}
+
+async function getCosmicBullAsset(args: z.infer<typeof catalogAssetSchema>) {
+  const targetNetwork = args.network ? resolveRpcUrl(args.network).network : undefined;
+  const { asset, otherNetworks } = findCatalogAsset(args.nameOrPath, targetNetwork);
+  if (!asset) {
+    if (otherNetworks.length > 0) {
+      return {
+        found: false,
+        compatible_on_network: false,
+        requested_network: targetNetwork,
+        message: `'${args.nameOrPath}' is NOT deployed on ${targetNetwork}. Available on: ${otherNetworks.map((o) => `${o.network} (${o.import_path})`).join(', ')}`,
+        other_networks: otherNetworks.map((o) => ({
+          network: o.network,
+          import_path: o.import_path,
+          kind: o.kind
+        }))
+      };
+    }
+    throw new Error(`Cosmic Bull asset '${args.nameOrPath}' was not found in the catalog.`);
+  }
+
+  let liveVerified = false;
+  let liveError = '';
+  let files = asset.files;
+  if (args.verifyLive) {
+    try {
+      const live = await readSource(asset.import_path, asset.network);
+      if ('files' in live && live.files && Object.keys(live.files).length > 0) {
+        files = live.files as Record<string, string>;
+        liveVerified = true;
+      }
+    } catch (error) {
+      liveError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  return {
+    found: true,
+    compatible_on_network: true,
+    name: asset.name,
+    kind: asset.kind,
+    role: asset.role,
+    category: asset.category ?? '',
+    network: asset.network,
+    import_path: asset.import_path,
+    network_paths: asset.network_paths,
+    purpose: asset.purpose,
+    summary: asset.summary ?? '',
+    doc: asset.doc ?? '',
+    limitations: asset.limitations ?? '',
+    source_url: asset.source_url,
+    license: asset.license,
+    gnomod: asset.gnomod ?? '',
+    dependencies: asset.dependencies,
+    signatures: asset.signatures,
+    sha256: asset.sha256,
+    live_verified: liveVerified,
+    live_error: liveError || undefined,
+    files
+  };
 }
 
 async function readInvoiceInfo(realm: string, issuer: string, id: number) {
@@ -291,12 +588,32 @@ async function ensureStartupAllowlist(): Promise<void> {
   const config = getConfig();
   const realm = config.allowedRealms[0];
   if (!realm) throw new Error('No allowed realm configured');
-  const signatures = parseGnoFunctionNames(await qfuncs(realm));
+  let rawFuncs: string;
+  try {
+    rawFuncs = await qfuncs(realm, { rpcUrl: config.rpcUrl, timeoutMs: 2000, attempts: 1 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Startup allowlist RPC check skipped (offline/unavailable): ${message}`);
+    return;
+  }
+  const parsedSigs = parseGnoFunctionSignatures(rawFuncs);
   const allowlists = config.allowedFuncs;
-  guardAllowlistAgainstCurRealm(signatures, allowlists);
-  const forbidden = signatures.filter((name) => name === 'Issue' || name === 'Pay' || name === 'Void' || name === 'Release' || name === 'Claim' || name === 'WithdrawFees' || name === 'SweepSurplus');
+  guardAllowlistAgainstCurRealm(
+    parsedSigs.map((entry) => entry.signature),
+    allowlists
+  );
+  const forbidden = allowlists.filter(
+    (name) =>
+      name === 'Issue' ||
+      name === 'Pay' ||
+      name === 'Void' ||
+      name === 'Release' ||
+      name === 'Claim' ||
+      name === 'WithdrawFees' ||
+      name === 'SweepSurplus'
+  );
   if (forbidden.length > 0) {
-    throw new Error(`Startup read-only validation failed: state-changing functions detected in qfuncs output: ${forbidden.join(', ')}`);
+    throw new Error(`Startup read-only validation failed: state-changing functions detected in allowlist: ${forbidden.join(', ')}`);
   }
 }
 
@@ -315,14 +632,67 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
+      name: 'cosmicbull_search_assets',
+      description: 'Search the Cosmic Bull catalog of reusable /p/ packages and /r/ realms across onyx-1 testnet and gnoland-1 mainnet with compatibility, signatures, and dependencies.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Keywords describing needed functionality (e.g. "escrow payments", "permissions", "accounting", "subscriptions")' },
+          network: { type: 'string', enum: ['onyx-1', 'gnoland-1', 'all'], description: 'Target Gno network (default: onyx-1)' },
+          kind: { type: 'string', enum: ['package', 'realm', 'all'], description: 'Filter by pure /p/ package or /r/ realm' },
+          limit: { type: 'integer', minimum: 1, maximum: 30 }
+        }
+      }
+    },
+    {
+      name: 'cosmicbull_get_asset',
+      description: 'Get full source files, gnomod.toml, exported signatures, dependencies, and cross-chain compatibility for a Cosmic Bull package or realm.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          nameOrPath: { type: 'string', description: 'Asset name (e.g. "coinio", "permbook", "invoices") or full gno.land/... import path' },
+          network: { type: 'string', enum: ['onyx-1', 'gnoland-1'] },
+          verifyLive: { type: 'boolean', description: 'Optionally verify live on-chain source via vm/qfile' }
+        },
+        required: ['nameOrPath']
+      }
+    },
+    {
       name: 'gno_list_functions',
-      description: 'List the read-only exported functions of the invoices realm via vm/qfuncs.',
-      inputSchema: { type: 'object', properties: { realm: { type: 'string' } }, required: ['realm'] }
+      description: 'List exported function signatures (marking read-only vs state-changing cur realm) of a Cosmic Bull or allowlisted realm via vm/qfuncs on onyx-1 or gnoland-1.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          realm: { type: 'string' },
+          network: { type: 'string', enum: ['onyx-1', 'gnoland-1'] }
+        },
+        required: ['realm']
+      }
     },
     {
       name: 'gno_read_source',
-      description: 'Read the source of the realm package with vm/qfile.',
-      inputSchema: { type: 'object', properties: { pkgPath: { type: 'string' } }, required: ['pkgPath'] }
+      description: 'Read full source files, gnomod.toml, and dependencies of a Gno package or realm via vm/qfile (with vendored Cosmic Bull fallback) on onyx-1 or gnoland-1.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pkgPath: { type: 'string' },
+          network: { type: 'string', enum: ['onyx-1', 'gnoland-1'] },
+          file: { type: 'string' }
+        },
+        required: ['pkgPath']
+      }
+    },
+    {
+      name: 'gno_package_meta',
+      description: 'Check live deployment metadata for a package or realm via vm/qpkgmeta_json on onyx-1 or gnoland-1.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pkgPath: { type: 'string' },
+          network: { type: 'string', enum: ['onyx-1', 'gnoland-1'] }
+        },
+        required: ['pkgPath']
+      }
     },
     { name: 'invoices_render', description: 'Render the realm view with vm/qrender.', inputSchema: { type: 'object', properties: { realm: { type: 'string' }, path: { type: 'string' } }, required: ['realm'] } },
     { name: 'invoices_is_overdue', description: 'Read one invoice using IsOverdue.', inputSchema: { type: 'object', properties: { realm: { type: 'string' }, issuer: { type: 'string', pattern: '^g1[a-z0-9]{38}$' }, id: { type: 'integer', minimum: 0 } }, required: ['realm', 'issuer', 'id'] } },
@@ -357,13 +727,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   try {
     switch (toolName) {
+      case 'cosmicbull_search_assets': {
+        const parsed = catalogSearchSchema.parse(rawArgs);
+        return buildTextResult(searchCosmicBullAssets(parsed));
+      }
+      case 'cosmicbull_get_asset': {
+        const parsed = catalogAssetSchema.parse(rawArgs);
+        return buildTextResult(await getCosmicBullAsset(parsed));
+      }
       case 'gno_list_functions': {
         const parsed = realmSchema.parse(rawArgs);
-        return buildTextResult(await listFunctions(parsed.realm));
+        return buildTextResult(await listFunctions(parsed.realm, parsed.network));
       }
       case 'gno_read_source': {
         const parsed = sourceSchema.parse(rawArgs);
-        return buildTextResult(await readSource(parsed.pkgPath));
+        return buildTextResult(await readSource(parsed.pkgPath, parsed.network, parsed.file));
+      }
+      case 'gno_package_meta': {
+        const parsed = sourceSchema.parse(rawArgs);
+        return buildTextResult(await readPackageMeta(parsed.pkgPath, parsed.network));
       }
       case 'invoices_render': {
         const parsed = renderSchema.parse(rawArgs);

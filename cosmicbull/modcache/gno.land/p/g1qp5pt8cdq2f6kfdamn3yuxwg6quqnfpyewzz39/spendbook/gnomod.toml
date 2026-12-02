@@ -1,0 +1,7 @@
+module = "gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/spendbook"
+gno = "0.9"
+
+[addpkg]
+  creator = "g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39"
+  height = 1236132
+  max_deposit = "20000000ugnot"

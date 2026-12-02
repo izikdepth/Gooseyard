@@ -92,7 +92,7 @@ func Build(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
 }
 
 func Test(ctx context.Context, name, source string) Result {
@@ -105,7 +105,7 @@ func Test(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", ".")
 }
 
 func Preview(ctx context.Context, name, source string) Result {
@@ -118,7 +118,7 @@ func Preview(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", "-run", "^$", ".")
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-run", "^$", ".")
 }
 
 func writeFiles(name string, files []ProjectFile) (string, error) {
@@ -188,7 +188,7 @@ func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", ".")
 }
 
 // BuildFiles validates and builds an exact set of project files.
@@ -202,5 +202,5 @@ func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, 10*time.Second, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
 }

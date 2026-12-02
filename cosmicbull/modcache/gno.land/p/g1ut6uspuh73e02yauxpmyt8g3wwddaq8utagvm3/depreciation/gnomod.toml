@@ -1,0 +1,7 @@
+module = "gno.land/p/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/depreciation"
+gno = "0.9"
+
+[addpkg]
+  creator = "g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3"
+  height = 332075
+  max_deposit = "10000000ugnot"

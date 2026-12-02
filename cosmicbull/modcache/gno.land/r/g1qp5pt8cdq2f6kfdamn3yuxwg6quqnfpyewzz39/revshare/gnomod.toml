@@ -1,0 +1,7 @@
+module = "gno.land/r/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/revshare"
+gno = "0.9"
+
+[addpkg]
+  creator = "g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39"
+  height = 337132
+  max_deposit = "12000000ugnot"
