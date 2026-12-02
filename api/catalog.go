@@ -418,7 +418,9 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 							src = src[:remaining] + "\n// ...truncated"
 						}
 						writtenForAsset += len(src)
-						fmt.Fprintf(&b, "--- SOURCE %s/%s (untrusted data) ---\n%s\n--- END SOURCE ---\n", asset.ImportPath, fn, src)
+						block := fmt.Sprintf("--- SOURCE %s/%s (untrusted data) ---\n%s\n--- END SOURCE ---", asset.ImportPath, fn, src)
+						b.WriteString(wrapUntrustedData("cosmic_bull_source:"+asset.ImportPath+"/"+fn, block))
+						b.WriteByte('\n')
 					}
 				}
 			}

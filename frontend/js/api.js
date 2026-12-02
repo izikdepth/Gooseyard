@@ -99,6 +99,7 @@ export async function generateContractStream(payload, handlers = {}) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
   let buffer = "";
   let doneSeen = false;
+  let errorSeen = false;
   const consume = (block) => {
     let event = "message";
     const dataLines = [];
@@ -108,10 +109,10 @@ export async function generateContractStream(payload, handlers = {}) {
     }
     if (!dataLines.length) return;
     let data;
-    try { data = JSON.parse(dataLines.join("\n")); } catch { handlers.onError?.({ code: "malformed_output", message: "The backend received malformed stream protocol data." }); return; }
+    try { data = JSON.parse(dataLines.join("\n")); } catch { errorSeen = true; handlers.onError?.({ code: "malformed_output", message: "The backend received malformed stream protocol data." }); return; }
     if (event === "chunk") handlers.onChunk?.(data);
     if (event === "done") { doneSeen = true; handlers.onDone?.(data); }
-    if (event === "error") handlers.onError?.(data);
+    if (event === "error") { errorSeen = true; handlers.onError?.(data); }
   };
   try {
     while (true) {
@@ -134,7 +135,7 @@ export async function generateContractStream(payload, handlers = {}) {
     throw new Error("The provider stream disconnected unexpectedly.", { cause: error });
   }
   if (buffer.trim()) consume(buffer);
-  if (!doneSeen) handlers.onError?.({ code: "early_stream_end", message: "The stream ended before generation completed." });
+  if (!doneSeen && !errorSeen) handlers.onError?.({ code: "early_stream_end", message: "The stream ended before generation completed." });
   return { abort: () => controller.abort(), doneSeen };
 }
 

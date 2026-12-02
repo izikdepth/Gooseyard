@@ -17,7 +17,7 @@ func TestRunSandboxedSuccess(t *testing.T) {
 		t.Fatalf("default memory limit should be valid: %v", err)
 	}
 	if memory != defaultMemoryLimit {
-		t.Fatalf("expected 128 MiB default, got %d", memory)
+		t.Fatalf("expected %d default, got %d", defaultMemoryLimit, memory)
 	}
 }
 
@@ -182,4 +182,25 @@ func TestPrepareSandboxGnoHomePopulatesModCache(t *testing.T) {
 			t.Fatalf("expected vendored file %s: %v", rel, err)
 		}
 	}
+}
+
+func TestAcquireSandboxSlotConcurrencyAndCancel(t *testing.T) {
+	t.Setenv("GNO_SANDBOX_MAX_CONCURRENT", "1")
+	release, err := acquireSandboxSlot(context.Background())
+	if err != nil {
+		t.Fatalf("expected slot acquisition: %v", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := acquireSandboxSlot(waitCtx); err == nil {
+		t.Fatal("expected second slot acquisition to block and cancel while slot held")
+	}
+
+	release()
+	release2, err := acquireSandboxSlot(context.Background())
+	if err != nil {
+		t.Fatalf("expected slot re-acquisition after release: %v", err)
+	}
+	release2()
 }

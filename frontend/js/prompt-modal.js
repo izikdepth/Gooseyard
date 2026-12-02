@@ -165,6 +165,12 @@ export async function openPromptModal(project, onSubmit) {
   });;
 
   submit.addEventListener("click", async () => {
+    if (project.generationDraft?.status === "generating") {
+      const box = backdrop.querySelector("#prompt-error");
+      box.hidden = false;
+      backdrop.querySelector("#prompt-error-message").textContent = "A generation is already in progress. Cancel it before submitting a new prompt.";
+      return;
+    }
     const value = prompt.value.trim();
     if (!value) {
       prompt.focus();

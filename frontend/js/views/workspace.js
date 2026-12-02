@@ -390,7 +390,14 @@ export async function renderWorkspace(app, projectId) {
   // Every Generate affordance (header action, Ctrl+K, explorer empty state)
   // opens the same dialog and runs generation on submit.
   async function openGenerateModal() {
+    if (project.generationDraft?.status === "generating") {
+      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Generation is already running — wait or cancel it before injecting a new prompt." }));
+      return;
+    }
     openPromptModal(project, async (options) => {
+      if (project.generationDraft?.status === "generating") {
+        throw new Error("Generation is already running — wait or cancel it before starting a new prompt.");
+      }
       project.prompt = options.prompt;
       await storage.projects.save(project);
       if (

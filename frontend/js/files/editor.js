@@ -8,6 +8,8 @@ export class ProjectEditor {
     this.monaco = null;
     this.editor = null;
     this.diffEditor = null;
+    this.activeFile = null;
+    this.isPreviewing = false;
     this.loaded = false;
   }
   async mount() {
@@ -65,11 +67,14 @@ export class ProjectEditor {
     }
   }
   showFile(file) {
+    this.isPreviewing = false;
+    this.activeFile = file;
     for (const tab of this.project.tree.openTabs || [])
       tab.active = tab.path === file.path;
     const host = this.container.querySelector(".monaco-host");
     if (!host) return;
     if (!this.editor) {
+      host.replaceChildren();
       this.editor = this.monaco.editor.create(host, {
         value: file.content || "",
         language: file.language || languageFor(file.path),
@@ -79,20 +84,23 @@ export class ProjectEditor {
         insertSpaces: false,
         wordWrap: "off",
         fontSize: 12,
+        readOnly: false,
         automaticLayout: true,
       });
       this.editor.onDidChangeModelContent(() => {
-        file.content = this.editor.getValue();
-        file.modified = true;
-        file.updatedAt = Date.now();
+        if (this.isPreviewing || !this.activeFile) return;
+        this.activeFile.content = this.editor.getValue();
+        this.activeFile.modified = true;
+        this.activeFile.updatedAt = Date.now();
         this.project.updatedAt = Date.now();
         window.dispatchEvent(
           new CustomEvent("nubia:file-edited", {
-            detail: { project: this.project, file },
+            detail: { project: this.project, file: this.activeFile },
           }),
         );
       });
     } else {
+      this.editor.updateOptions({ readOnly: false });
       const model = this.monaco.editor.createModel(
         file.content || "",
         languageFor(file.path),
@@ -100,6 +108,52 @@ export class ProjectEditor {
       this.editor.setModel(model);
     }
     this.renderTabs();
+  }
+  showPreview(path, content) {
+    if (!this.monaco) return;
+    const host = this.container.querySelector(".monaco-host");
+    if (!host) return;
+    this.isPreviewing = true;
+    this.activeFile = null;
+    if (!this.editor) {
+      host.replaceChildren();
+      this.editor = this.monaco.editor.create(host, {
+        value: content || "",
+        language: languageFor(path),
+        theme: "vs-dark",
+        minimap: { enabled: false },
+        tabSize: 4,
+        insertSpaces: false,
+        wordWrap: "off",
+        fontSize: 12,
+        readOnly: true,
+        automaticLayout: true,
+      });
+      this.editor.onDidChangeModelContent(() => {
+        if (this.isPreviewing || !this.activeFile) return;
+        this.activeFile.content = this.editor.getValue();
+        this.activeFile.modified = true;
+        this.activeFile.updatedAt = Date.now();
+        this.project.updatedAt = Date.now();
+        window.dispatchEvent(
+          new CustomEvent("nubia:file-edited", {
+            detail: { project: this.project, file: this.activeFile },
+          }),
+        );
+      });
+      return;
+    }
+    this.editor.updateOptions({ readOnly: true });
+    const model = this.editor.getModel();
+    if (!model || model.getLanguageId() !== languageFor(path)) {
+      this.editor.setModel(
+        this.monaco.editor.createModel(content || "", languageFor(path)),
+      );
+    } else if (model.getValue() !== (content || "")) {
+      model.setValue(content || "");
+    }
+    const lineCount = this.editor.getModel()?.getLineCount?.() || 1;
+    this.editor.revealLine(lineCount);
   }
   // Shows an AI-proposed change and resolves with "accepted" or "rejected"
   // once the user decides, so callers can review multiple files in sequence.

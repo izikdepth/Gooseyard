@@ -99,3 +99,22 @@ test('validatePath rejects traversal and invalid names', () => {
   assert.ok(validatePath('a\\b'));
   assert.ok(validatePath(''));
 });
+
+test('in-progress streaming JSON and delimited drafts extract live code before closing delimiters', () => {
+  const partialJson = '{"summary":"ok","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault\\nfunc Live() int {\\n\\treturn 42';
+  const parsedJson = parseDraftFiles(partialJson);
+  assert.equal(parsedJson['vault/vault.gno'], 'package vault\nfunc Live() int {\n\treturn 42');
+
+  const partialDelimited = '=== FILE: vault/vault.gno | reason: live ===\npackage vault\nfunc One() {}';
+  const parsedDelim = parseDraftFiles(partialDelimited);
+  assert.equal(parsedDelim['vault/vault.gno'], 'package vault\nfunc One() {}');
+});
+
+test('stale or injected requestIds cannot stop an active generation draft', () => {
+  const project = { id: 'stream', name: 'Stream', tree: { files: [], folders: [], expandedFolders: [''] }, openTabs: [], history: [] };
+  beginGeneration(project, 'active-1');
+  setGenerationState(project, 'failed', { code: 'cancelled', message: 'Injected cancel' }, 'stale-0');
+  assert.equal(project.generationDraft.status, 'generating');
+  setGenerationState(project, 'cancelled', { code: 'cancelled', message: 'Injected stop' }, 'injected-2');
+  assert.equal(project.generationDraft.status, 'generating');
+});

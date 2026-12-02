@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	defaultMemoryLimit  = 128 * 1024 * 1024
+	defaultMemoryLimit  = 256 * 1024 * 1024
 	minMemoryLimit      = 64 * 1024 * 1024
 	defaultTimeout      = 30 * time.Second
 	maxTimeout          = 60 * time.Second
@@ -73,7 +74,44 @@ const cgroupMount = "/sys/fs/cgroup"
 var (
 	delegatedRootMu sync.Mutex
 	delegatedRoot   string
+	sandboxSemMu    sync.Mutex
+	sandboxSemLimit int
+	sandboxSem      chan struct{}
 )
+
+func maxConcurrentSandboxes() int {
+	if s := strings.TrimSpace(os.Getenv("GNO_SANDBOX_MAX_CONCURRENT")); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n >= 1 {
+			return n
+		}
+	}
+	n := runtime.NumCPU() * 2
+	if n < 2 {
+		n = 2
+	}
+	if n > 16 {
+		n = 16
+	}
+	return n
+}
+
+func acquireSandboxSlot(ctx context.Context) (func(), error) {
+	limit := maxConcurrentSandboxes()
+	sandboxSemMu.Lock()
+	if sandboxSem == nil || sandboxSemLimit != limit {
+		sandboxSemLimit = limit
+		sandboxSem = make(chan struct{}, limit)
+	}
+	sem := sandboxSem
+	sandboxSemMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 func parseCgroupV2Path(data string) (string, error) {
 	for _, line := range strings.Split(strings.TrimSuffix(data, "\n"), "\n") {
@@ -275,6 +313,8 @@ func createCgroup(memory uint64, pids int) (string, error) {
 		cleanup()
 		return "", fmt.Errorf("cannot set cgroup memory.max: %w", err)
 	}
+	// Best-effort swap disable so 128 MiB memory limits do not thrash swap under load.
+	_ = os.WriteFile(filepath.Join(dir, "memory.swap.max"), []byte("0"), 0o600)
 	if err := os.WriteFile(filepath.Join(dir, "pids.max"), []byte(strconv.Itoa(pids)), 0o600); err != nil {
 		cleanup()
 		return "", fmt.Errorf("cannot set cgroup pids.max: %w", err)
@@ -320,10 +360,13 @@ func killCgroup(dir string) {
 
 func cleanupCgroup(dir string) {
 	killCgroup(dir)
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 40; i++ {
 		data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
 		if err != nil || len(strings.TrimSpace(string(data))) == 0 {
 			break
+		}
+		if i == 15 {
+			killCgroup(dir)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -348,6 +391,11 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 	if err != nil || outputLimit == 0 {
 		return Result{Status: "failed", Command: command, Error: "sandbox output limit unavailable or invalid"}
 	}
+	releaseSlot, slotErr := acquireSandboxSlot(ctx)
+	if slotErr != nil {
+		return Result{Status: "failed", Command: command, Error: "sandbox queue cancelled: " + slotErr.Error()}
+	}
+	defer releaseSlot()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -383,13 +431,14 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 			return Result{Status: "failed", Command: command, Error: "cannot initialize sandbox storage: " + err.Error()}
 		}
 	}
-	gnoHomeDir, err := prepareSandboxGnoHome(bwrapRoot)
-	if err != nil {
-		return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + err.Error()}
-	}
-
+	goMemLimit := strconv.FormatUint((memory * 9) / 10, 10)
 	var cmd *exec.Cmd
+	var cidFile string
 	if backend == "podman" {
+		gnoHomeDir, err := prepareSandboxGnoHome(bwrapRoot)
+		if err != nil {
+			return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + err.Error()}
+		}
 		image := strings.TrimSpace(os.Getenv("GNO_SANDBOX_IMAGE"))
 		if image == "" {
 			image = "localhost/nubia-gno:develop"
@@ -397,11 +446,12 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		if err := os.Chmod(workDir, 0o777); err != nil {
 			return Result{Status: "failed", Command: command, Error: "cannot prepare per-run podman workspace: " + err.Error()}
 		}
-		podArgs := []string{"run", "--rm", "--network", "none", "--userns", "keep-id", "--read-only", "--memory", strconv.FormatUint(memory, 10), "--pids-limit", strconv.Itoa(defaultProcessLimit), "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "-v", workDir + ":/workspace:rw,Z"}
+		cidFile = filepath.Join(bwrapRoot, "container.cid")
+		podArgs := []string{"run", "--rm", "--cidfile", cidFile, "--network", "none", "--userns", "keep-id", "--read-only", "--memory", strconv.FormatUint(memory, 10), "--memory-swap", strconv.FormatUint(memory, 10), "--pids-limit", strconv.Itoa(defaultProcessLimit), "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "-v", workDir + ":/workspace:rw,Z"}
 		if gnoHomeDir != "" {
 			podArgs = append(podArgs, "-v", gnoHomeDir+":/gnohome:rw,Z", "--env", "GNOHOME=/gnohome")
 		}
-		podArgs = append(podArgs, "-w", "/workspace", "--env", "GNOROOT=/gnoroot", "--env", "HOME=/home", "--env", "GOCACHE=/cache/go", "--env", "GOMODCACHE=/cache/mod", "--env", "PATH=/sandbox-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", image, "/sandbox-tools/bin/gno")
+		podArgs = append(podArgs, "-w", "/workspace", "--env", "GNOROOT=/gnoroot", "--env", "HOME=/home", "--env", "GOCACHE=/cache/go", "--env", "GOMODCACHE=/cache/mod", "--env", "GOMEMLIMIT="+goMemLimit, "--env", "PATH=/sandbox-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", image, "/sandbox-tools/bin/gno")
 		podArgs = append(podArgs, args...)
 		cmd = exec.CommandContext(ctx, "podman", podArgs...)
 	} else {
@@ -429,13 +479,50 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		if _, err := os.Stat(goBinary); err != nil {
 			return Result{Status: "failed", Command: command, Error: "Go toolchain unavailable: " + err.Error()}
 		}
-		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10)}
-		if gnoHomeDir != "" {
-			bargs = append(bargs, "--dir", "/gnohome", "--bind", gnoHomeDir, "/gnohome", "--setenv", "GNOHOME", "/gnohome")
+		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--setenv", "GOMEMLIMIT", goMemLimit, "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10)}
+		modCacheSrc := resolveCosmicBullModCache()
+		if modCacheSrc != "" {
+			gnoLandSrc := filepath.Join(modCacheSrc, "gno.land")
+			markersSrc := filepath.Join(modCacheSrc, ".markers")
+			if gInfo, gErr := os.Stat(gnoLandSrc); gErr == nil && gInfo.IsDir() {
+				if mInfo, mErr := os.Stat(markersSrc); mErr == nil && mInfo.IsDir() {
+					// Zero-copy read-only bind of the Cosmic Bull module cache inside a
+					// tiny writable tmpfs /gnohome so gno can still create pkg/mod/.lock.
+					bargs = append(bargs,
+						"--dir", "/gnohome",
+						"--tmpfs", "/gnohome:size=4194304",
+						"--dir", "/gnohome/pkg/mod/gno.land",
+						"--dir", "/gnohome/pkg/mod/.markers",
+						"--ro-bind", gnoLandSrc, "/gnohome/pkg/mod/gno.land",
+						"--ro-bind", markersSrc, "/gnohome/pkg/mod/.markers",
+						"--setenv", "GNOHOME", "/gnohome",
+					)
+				}
+			}
+			if !strings.Contains(strings.Join(bargs, " "), "GNOHOME") {
+				gnoHomeDir, prepErr := prepareSandboxGnoHome(bwrapRoot)
+				if prepErr != nil {
+					return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + prepErr.Error()}
+				}
+				if gnoHomeDir != "" {
+					bargs = append(bargs, "--dir", "/gnohome", "--bind", gnoHomeDir, "/gnohome", "--setenv", "GNOHOME", "/gnohome")
+				}
+			}
 		}
 		bargs = append(bargs, "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "/sandbox-tools/bin/gno")
 		bargs = append(bargs, args...)
 		cmd = exec.CommandContext(ctx, "bwrap", bargs...)
+	}
+	if cidFile != "" {
+		defer func() {
+			if raw, readErr := os.ReadFile(cidFile); readErr == nil {
+				if cid := strings.TrimSpace(string(raw)); cid != "" {
+					rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer rmCancel()
+					_ = exec.CommandContext(rmCtx, "podman", "rm", "-f", cid).Run()
+				}
+			}
+		}()
 	}
 
 	cgroupDir, err := createCgroup(memory, defaultProcessLimit)

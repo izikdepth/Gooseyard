@@ -8,6 +8,7 @@ export function beginGeneration(project, requestId) {
     status: "generating",
     raw: "",
     files: {},
+    activeFile: "",
     baselineTree: JSON.stringify(project.tree),
     error: null,
   };
@@ -22,23 +23,33 @@ export function appendDraft(project, chunk) {
   draft.raw += typeof chunk?.text === "string" ? chunk.text : "";
 
   const parsed = parseDraftFiles(draft.raw);
+  const paths = Object.keys(parsed);
   for (const [path, content] of Object.entries(parsed)) {
     const pathError = validatePath(path);
     if (pathError) continue;
     draft.files[path] = content;
   }
+  const hinted = typeof chunk?.file === "string" && !validatePath(chunk.file) ? chunk.file : "";
+  if (hinted && draft.files[hinted] !== undefined) {
+    draft.activeFile = hinted;
+  } else if (paths.length > 0) {
+    draft.activeFile = paths[paths.length - 1];
+  } else if (hinted) {
+    draft.activeFile = hinted;
+  }
   return draft;
 }
 
-export function setGenerationState(project, status, error = null) {
+export function setGenerationState(project, status, error = null, requestId = null) {
   if (!project.generationDraft) return;
+  if (requestId && project.generationDraft.requestId !== requestId) return;
   project.generationDraft.status = status;
   project.generationDraft.error = error ? { code: error.code || "provider_error", message: error.message || String(error) } : null;
   project.updatedAt = Date.now();
 }
 
-export function cancelGeneration(project) {
-  setGenerationState(project, "cancelled");
+export function cancelGeneration(project, requestId = null) {
+  setGenerationState(project, "cancelled", null, requestId);
 }
 
 export function discardDraft(project) {
@@ -62,20 +73,44 @@ export function parseDraftFiles(raw) {
   const files = {};
   if (typeof raw !== "string") return files;
 
-  const delimited = /=== FILE:\s*([^\n]+?)\s*\|\s*reason:[\s\S]*?===\s*([\s\S]*?)\s*=== END FILE ===/gi;
-  let match;
-  while ((match = delimited.exec(raw))) {
-    const path = match[1].trim();
-    if (!validatePath(path)) files[path] = stripFence(match[2]);
+  // Completed and in-progress delimited blocks: === FILE: path | reason: ... === ...
+  const delimitedHeader = /=== FILE:\s*([^\n|]+?)(?:\s*\|\s*reason:[^\n]*)?\s*===/gi;
+  const headers = [...raw.matchAll(delimitedHeader)];
+  for (let i = 0; i < headers.length; i++) {
+    const path = headers[i][1].trim();
+    const start = headers[i].index + headers[i][0].length;
+    const nextStart = i + 1 < headers.length ? headers[i + 1].index : raw.length;
+    const body = raw.slice(start, nextStart);
+    const endIdx = body.search(/===\s*END FILE\s*===/i);
+    const slice = endIdx >= 0 ? body.slice(0, endIdx) : body;
+    if (!validatePath(path)) {
+      files[path] = stripFence(slice);
+    }
   }
 
-  const pathMatches = [...raw.matchAll(/"path"\s*:\s*"((?:\\.|[^"\\])*)"/g)];
-  const contentMatches = [...raw.matchAll(/"content"\s*:\s*"((?:\\.|[^"\\])*)"/g)];
-  for (let i = 0; i < pathMatches.length && i < contentMatches.length; i++) {
-    const path = decodeJsonString(pathMatches[i][1]);
-    const content = decodeJsonString(contentMatches[i][1]);
-    if (path && content !== null && !validatePath(path)) files[path] = content;
+  // Incremental JSON object operation extraction: pair each "content" string
+  // (complete or actively streaming) with the latest "path" inside the current
+  // operations entry so live streaming updates as characters arrive.
+  const pathPattern = /"path"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  const contentStartPattern = /"content"\s*:\s*"/g;
+  const pathHits = [...raw.matchAll(pathPattern)]
+    .map((m) => ({ index: m.index, path: decodeJsonString(m[1]) }))
+    .filter((hit) => hit.path && !validatePath(hit.path));
+  const contentHits = [...raw.matchAll(contentStartPattern)];
+
+  let pathCursor = 0;
+  for (const hit of contentHits) {
+    const contentOffset = hit.index + hit[0].length;
+    while (pathCursor + 1 < pathHits.length && pathHits[pathCursor + 1].index < hit.index) {
+      pathCursor++;
+    }
+    const owner = pathHits[pathCursor];
+    if (!owner || owner.index > hit.index) continue;
+    // Skip if another complete/partial operation started after this "path".
+    const { value } = decodePartialJsonString(raw, contentOffset);
+    files[owner.path] = value;
   }
+
   return files;
 }
 
@@ -83,14 +118,53 @@ function decodeJsonString(value) {
   try { return JSON.parse(`"${value}"`); } catch { return null; }
 }
 
+function decodePartialJsonString(raw, startIndex) {
+  let out = "";
+  for (let i = startIndex; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') {
+      return { value: out, closed: true };
+    }
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    if (i + 1 >= raw.length) {
+      return { value: out, closed: false };
+    }
+    const next = raw[++i];
+    if (next === "n") out += "\n";
+    else if (next === "r") out += "\r";
+    else if (next === "t") out += "\t";
+    else if (next === "b") out += "\b";
+    else if (next === "f") out += "\f";
+    else if (next === '"' || next === "\\" || next === "/") out += next;
+    else if (next === "u") {
+      const hex = raw.slice(i + 1, i + 5);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        out += String.fromCharCode(parseInt(hex, 16));
+        i += 4;
+      } else {
+        return { value: out, closed: false };
+      }
+    } else {
+      out += next;
+    }
+  }
+  return { value: out, closed: false };
+}
+
 function stripFence(text) {
   return text.trim().replace(/^```(?:gno|json|text)?\s*/i, "").replace(/```\s*$/i, "").trim();
 }
 
-export async function saveDraftAtomically(project, operations) {
+export async function saveDraftAtomically(project, operations, requestId = null) {
   ensureTree(project);
   const draft = project.generationDraft;
   if (!draft) throw new Error("No generation draft to save.");
+  if (requestId && draft.requestId !== requestId) {
+    throw new Error("Ignored stale generation result because a newer request is active.");
+  }
   if (draft.status !== "completed") throw new Error("The generation is not complete and cannot be saved.");
 
   const savedTree = draft.baselineTree ? JSON.parse(draft.baselineTree) : JSON.parse(JSON.stringify(project.tree));
