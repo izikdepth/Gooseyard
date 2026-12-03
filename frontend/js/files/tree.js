@@ -1,26 +1,30 @@
-import { languageForPath } from "./model.js";
+import { languageForPath } from "./model.js?v=20261203-v6";
 
 export function buildTree(project) {
   const folders = new Map();
   folders.set("", { name: "", path: "", folders: new Map(), files: [] });
+  const ensureFolder = (folderPath) => {
+    let current = "";
+    let parent = folders.get("");
+    for (const part of String(folderPath || "").split("/").filter(Boolean)) {
+      current = current ? `${current}/${part}` : part;
+      if (!folders.has(current)) {
+        const created = { name: part, path: current, folders: new Map(), files: [] };
+        folders.set(current, created);
+        parent.folders.set(current, created);
+      }
+      parent = folders.get(current);
+    }
+    return parent;
+  };
+  for (const folderPath of project.tree?.folders || []) {
+    if (folderPath) ensureFolder(folderPath);
+  }
   for (const file of project.tree?.files || []) {
     const parts = file.path.split("/");
     const fileName = parts.pop();
-    let parent = "";
-    let node = folders.get("");
-    for (const part of parts) {
-      parent = parent ? `${parent}/${part}` : part;
-      if (!folders.has(parent))
-        folders.set(parent, {
-          name: part,
-          path: parent,
-          folders: new Map(),
-          files: [],
-        });
-      node = folders.get(parent);
-    }
-    const root = findFolder(folders, parts);
-    root.files.push({ ...file, name: fileName });
+    const target = parts.length ? ensureFolder(parts.join("/")) : folders.get("");
+    target.files.push({ ...file, name: fileName });
   }
   return folders.get("");
 }

@@ -4,6 +4,7 @@ import { chat } from "./api.js";
 import { isBackendFailure } from "./backend-errors.js";
 import * as storage from "./storage.js";
 import { sourceHash } from "./source-state.js";
+import { isTestFile, primaryContractFile } from "./files/model.js?v=20261203-v6";
 
 const AUDIT_PROMPT_HEADER = `Audit the following Gno smart contract source as a security reviewer.
 Return ONLY valid JSON in this exact shape:
@@ -63,17 +64,21 @@ export function summarizeAnalysis(raw) {
 }
 
 export async function runAutoAudit({ project, consolePanel, provider, apiKey, model }) {
-  const primary =
-    project.tree?.files?.find((file) => file.path === "realm.gno") ||
-    project.tree?.files?.find((file) => /\.gno$/i.test(file.path) && !/_test\.gno$/i.test(file.path)) ||
-    project.tree?.files?.find((file) => /\.gno$/i.test(file.path));
-  if (!primary?.content) {
+  const primary = primaryContractFile(project);
+  if (!primary?.content || isTestFile(primary.path)) {
     consolePanel?.add("Audit", "No Gno file to audit.", "warning");
     return null;
   }
+  const testFiles = (project.tree?.files || [])
+    .filter((f) => isTestFile(f.path) && /\.gno$/i.test(f.path))
+    .map((f) => `// --- ${f.path} ---\n${f.content}`)
+    .join("\n\n");
+  const auditBody = testFiles
+    ? `${primary.content}\n\nCompanion Unit Tests (reference only; report line numbers against ${primary.path}):\n${testFiles}`
+    : primary.content;
   consolePanel?.add("Audit", `Running AI audit on ${primary.path}…`, "running");
   try {
-    const response = await chat({ provider, api_key: apiKey, model: model || "", prompt: AUDIT_PROMPT_HEADER + primary.content });
+    const response = await chat({ provider, api_key: apiKey, model: model || "", prompt: AUDIT_PROMPT_HEADER + auditBody });
     const findings = extractFindings(response.message);
     project.auditFindings = findings.map((finding, index) => ({
       ...finding,

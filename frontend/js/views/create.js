@@ -9,13 +9,13 @@ import {
   reconcileStaleGeneration,
   updateActiveGenerationController,
   clearActiveGeneration,
-} from "../generation-stream.js";
+} from "../generation-stream.js?v=20261203-v6";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261203-providers2";
+import * as providers from "../providers.js?v=20261203-v6";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
-import { slugName } from "../files/model.js";
+import { slugName } from "../files/model.js?v=20261203-v6";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
 
@@ -65,12 +65,12 @@ export async function renderCreate(container, project) {
     aiModule,
     storageModule,
   ] = await Promise.all([
-    import("../files/model.js"),
-    import("../files/explorer.js?v=20261203-files"),
-    import("../files/editor.js"),
+    import("../files/model.js?v=20261203-v6"),
+    import("../files/explorer.js?v=20261203-v6"),
+    import("../files/editor.js?v=20261203-v6"),
     import("../files/console.js"),
     import("../files/tabs.js"),
-    import("../files/ai-ops.js"),
+    import("../files/ai-ops.js?v=20261203-v6"),
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
@@ -174,10 +174,15 @@ export async function renderCreate(container, project) {
       try {
         const [{ generateContract }, providers] = await Promise.all([
           import("../api.js"),
-          import("../providers.js?v=20261203-providers2"),
+          import("../providers.js?v=20261203-v6"),
         ]);
-      const active = await providers.getActive();
+      const allProviders = await providers.list();
+      const active =
+        (event.detail?.providerId && allProviders.find((p) => p.id === event.detail.providerId)) ||
+        (event.detail?.provider && allProviders.find((p) => p.kind === event.detail.provider)) ||
+        (await providers.getActive());
       const selectedKind = event.detail?.provider || active?.kind || "claude";
+      const selectedModel = event.detail?.model || active?.modelId || "";
       const apiKey =
         event.detail?.apiKey ||
         (active ? await providers.getKey(active.id) : "");
@@ -261,9 +266,9 @@ export async function renderCreate(container, project) {
         package_path: packagePath,
         mode: hasFiles ? "edit" : "create",
         prompt: event.detail?.prompt || project.prompt,
-        provider: event.detail?.provider || active?.kind || "claude",
+        provider: selectedKind,
         api_key: apiKey,
-        model: event.detail?.model || active?.modelId || "",
+        model: selectedModel,
         ...(context ? { context } : {}),
       }, {
         onController: (controller) => {
@@ -355,35 +360,48 @@ export async function renderCreate(container, project) {
         throw saveError;
       }
       if (breadcrumb) breadcrumb.textContent = "";
+      let firstOpenedContract = null;
       for (const op of operations) {
         consolePanel.add(
           "AI",
-          `${op.action === "delete" ? "Deleted" : op.action === "rename" ? "Renamed" : "Created"} ${op.path}`,
+          `${op.action === "delete" ? "Deleted" : op.action === "rename" ? `Renamed ${op.path} → ${op.newPath}` : `Saved ${op.path}`}`,
           "success",
         );
-        if (op.action === "create" || op.action === "update") {
+        if ((op.action === "create" || op.action === "update") && !modelModule.isTestFile(op.path) && !/gnomod\.toml$/i.test(op.path)) {
           const file = project.tree.files.find(
             (entry) => entry.path === op.path,
           );
           if (file) {
             editor.openFile(project, file, true);
-            editor.showFile(file);
+            if (!firstOpenedContract) firstOpenedContract = file;
           }
         }
       }
-      // Expand folders that received files so new code is visible.
+      // Focus the primary smart contract file so test files stay separate in tests/.
+      const focusTarget = firstOpenedContract || modelModule.primaryContractFile(project);
+      if (focusTarget) {
+        editor.openFile(project, focusTarget, true);
+        editor.showFile(focusTarget);
+      }
+      // Expand contract folders so new contract code is visible while tests/ stays organized separately.
       const expanded = new Set(project.tree.expandedFolders || []);
       for (const op of operations) {
-        if (op.path.includes("/"))
-          expanded.add(op.path.split("/").slice(0, -1).join("/"));
+        if (op.path && op.path.includes("/") && !modelModule.isTestFile(op.path)) {
+          let cur = "";
+          for (const part of op.path.split("/").slice(0, -1)) {
+            cur = cur ? `${cur}/${part}` : part;
+            expanded.add(cur);
+          }
+        }
       }
       project.tree.expandedFolders = [...expanded];
+      modelModule.syncLegacySource(project);
       editor.syncAfterTreeChange?.();
       explorer.render();
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261203-v6");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -399,9 +417,7 @@ export async function renderCreate(container, project) {
           ranAt: Date.now(),
         };
         project.testSourceHash = sourceStateModule.sourceHash(
-          (project.tree.files.find((file) => file.path === "realm.gno") ||
-            project.tree.files.find((file) => /\.gno$/i.test(file.path)) ||
-            project.tree.files[0])?.content || "",
+          modelModule.primaryContractFile(project)?.content || "",
         );
         project.testRanAt = Date.now();
         project.updatedAt = Date.now();
@@ -416,13 +432,13 @@ export async function renderCreate(container, project) {
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js");
+      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261203-v6");
       await runAutoAudit({
         project,
         consolePanel,
-        provider: event.detail?.provider || active?.kind || "claude",
+        provider: selectedKind,
         apiKey,
-        model: event.detail?.model || active?.modelId || "",
+        model: selectedModel,
       });
 
       window.dispatchEvent(
@@ -433,13 +449,14 @@ export async function renderCreate(container, project) {
     } catch (error) {
       if (requestId && project.generationDraft?.requestId === requestId) {
         const draft = project.generationDraft;
-        const hasPartial = Object.keys(draft.files || {}).length > 0 || String(draft.raw || "").trim().length > 0;
+        const hasPartialFiles = Object.keys(draft.files || {}).length > 0;
         if (draft.status === "generating" || draft.status === "completed") {
-          if (hasPartial) {
-            setGenerationState(project, error?.name === "AbortError" ? "cancelled" : "failed", { code: error?.code || "request_failed", message: error?.message || "Generation failed." }, requestId);
-          } else {
-            discardDraft(project);
-          }
+          setGenerationState(
+            project,
+            error?.name === "AbortError" ? "cancelled" : "failed",
+            { code: error?.code || "request_failed", message: error?.message || "Generation failed.", hasPartialFiles },
+            requestId,
+          );
           window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
         }
       }

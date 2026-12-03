@@ -1,4 +1,4 @@
-import { ensureTree, validateProject } from './files/model.js';
+import { ensureTree, validateProject } from './files/model.js?v=20261203-v6';
 
 const PREFIX = 'nubia:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;

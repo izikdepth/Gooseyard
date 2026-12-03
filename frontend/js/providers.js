@@ -8,10 +8,10 @@ const memoryKeys = new Map();
 const sessionKeys = new Map();
 
 export const PROVIDER_PRESETS = Object.freeze({
-  ollama: { baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder:7b", label: "Ollama (Local · Free)", keyOptional: true },
-  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", label: "Gemini (Google AI)", keyOptional: false },
+  ollama: { baseUrl: "http://localhost:11434", model: "qwen2.5-coder:7b", label: "Ollama (Local · Free)", keyOptional: true },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", label: "Gemini (Google AI)", keyOptional: false },
   groq: { baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", label: "Groq", keyOptional: false },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "qwen/qwen3-coder:free", label: "OpenRouter", keyOptional: false },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", label: "OpenRouter", keyOptional: false },
   deepseek: { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", label: "DeepSeek", keyOptional: false },
   quavence: { baseUrl: "https://quavence.com/v1", model: "qwen/qwen3-vl-8b", label: "Quavence", keyOptional: false },
   openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-6.2-sol", label: "ChatGPT (OpenAI)", keyOptional: false },

@@ -109,7 +109,13 @@ func normalizedDeployFiles(req DeployPrepareRequest) []DeployProjectFile {
 	if len(req.Files) > 0 {
 		files := make([]DeployProjectFile, 0, len(req.Files)+1)
 		for _, file := range req.Files {
-			files = append(files, DeployProjectFile{Name: strings.TrimSpace(file.Name), Body: file.Body})
+			name := strings.TrimSpace(file.Name)
+			lower := strings.ToLower(name)
+			// Never include test files in on-chain deployment packages.
+			if strings.HasSuffix(lower, "_test.gno") || strings.HasSuffix(lower, "_filetest.gno") || strings.HasPrefix(lower, "tests/") || strings.HasPrefix(lower, "filetests/") {
+				continue
+			}
+			files = append(files, DeployProjectFile{Name: name, Body: file.Body})
 		}
 		return files
 	}

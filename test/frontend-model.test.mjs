@@ -7,7 +7,7 @@ import {
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js';
+} from '../frontend/js/files/model.js?v=20261203-v6';
 import {
   beginGeneration,
   appendDraft,
@@ -18,7 +18,7 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js';
+} from '../frontend/js/generation-stream.js?v=20261203-v6';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -29,7 +29,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261203-providers2';
+} from '../frontend/js/providers.js?v=20261203-v6';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -271,8 +271,13 @@ import {
   renamePath,
   addFolder,
   folderExists,
-} from '../frontend/js/files/model.js';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js';
+  isTestFile,
+  contractFiles,
+  testSuiteFiles,
+  primaryContractFile,
+} from '../frontend/js/files/model.js?v=20261203-v6';
+import { buildTree } from '../frontend/js/files/tree.js?v=20261203-v6';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261203-v6';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -349,4 +354,24 @@ test('interrupted completed/saving drafts are recovered so they cannot block for
   const project = { id: 'p', generationDraft: { requestId: 'x', status: 'saving', raw: '', files: {}, error: null } };
   assert.equal(recoverInterruptedDrafts(project), true);
   assert.equal(project.generationDraft.status, 'failed');
+});
+
+test('contracts and tests stay separated across build/deploy vs test suite and empty folders appear in buildTree', () => {
+  const project = newProject();
+  addFolder(project, 'contracts_docs');
+  upsertFile(project, 'tests/vault_test.gno', 'package vault\nimport "testing"\nfunc TestVault(t *testing.T) {}');
+  upsertFile(project, 'vault/vault.gno', 'package vault\nfunc Deposit() {}');
+  upsertFile(project, 'vault/gnomod.toml', 'module = "gno.land/r/demo/vault"\ngno = "0.9"\n');
+
+  assert.equal(isTestFile('tests/vault_test.gno'), true);
+  assert.equal(isTestFile('vault/vault.gno'), false);
+  assert.deepEqual(packageDirectories(project), ['vault']);
+  assert.equal(primaryContractFile(project)?.path, 'vault/vault.gno');
+  assert.deepEqual(contractFiles(project, 'vault').map((f) => f.path), ['vault/vault.gno', 'vault/gnomod.toml']);
+  assert.deepEqual(testSuiteFiles(project, 'vault').map((f) => f.name).sort(), ['gnomod.toml', 'vault.gno', 'vault_test.gno']);
+
+  const root = buildTree(project);
+  assert.equal(root.folders.has('contracts_docs'), true);
+  assert.equal(root.folders.has('tests'), true);
+  assert.equal(root.folders.has('vault'), true);
 });

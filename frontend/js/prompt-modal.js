@@ -1,8 +1,8 @@
 // Accessible AI prompt dialog. Provider data comes only from Settings storage.
 import * as storage from "./storage.js";
-import * as providers from "./providers.js?v=20261203-providers2";
+import * as providers from "./providers.js?v=20261203-v6";
 import { icon, shortcutLabel } from "./icons.js";
-import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js";
+import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261203-v6";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
@@ -201,11 +201,13 @@ export async function openPromptModal(project, onSubmit) {
     }
     const next = [value, ...history.filter((x) => x !== value)].slice(0, 10);
     await storage.set("activity.promptHistory", next);
+    await providers.setActive(selected.id);
     submit.disabled = true;
     submit.textContent = "Generating…";
     try {
       await onSubmit({
         prompt: value,
+        providerId: selected.id,
         provider: selected.kind,
         model: modelInput.value.trim(),
         apiKey,

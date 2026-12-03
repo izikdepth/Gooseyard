@@ -3,7 +3,7 @@ import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js?v=20261203-providers2';
+import * as providers from '../providers.js?v=20261203-v6';
 import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 
@@ -480,10 +480,10 @@ document.addEventListener('keydown', (event) => { if (event.key === 'Escape') cl
 // Provider presets: fixed endpoints plus a default model (prefilled in the
 // Advanced section, where the model can be overridden per provider).
 const FALLBACK_PRESETS = Object.freeze({
-  ollama: { baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b', label: 'Ollama (Local · Free)', keyOptional: true },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', label: 'Gemini (Google AI)', keyOptional: false },
+  ollama: { baseUrl: 'http://localhost:11434', model: 'qwen2.5-coder:7b', label: 'Ollama (Local · Free)', keyOptional: true },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', label: 'Gemini (Google AI)', keyOptional: false },
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', label: 'Groq', keyOptional: false },
-  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'qwen/qwen3-coder:free', label: 'OpenRouter', keyOptional: false },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/free', label: 'OpenRouter', keyOptional: false },
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', label: 'DeepSeek', keyOptional: false },
   quavence: { baseUrl: 'https://quavence.com/v1', model: 'qwen/qwen3-vl-8b', label: 'Quavence', keyOptional: false },
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', label: 'ChatGPT (OpenAI)', keyOptional: false },
@@ -529,6 +529,7 @@ function openProviderEditor(existing, onSave) {
         <input id="provider-key" name="apiKey" type="password" autocomplete="off" />
         <small id="provider-key-note" class="provider-key-note"></small>
       </div>
+      <label class="provider-session-choice" for="provider-default-choice"><input id="provider-default-choice" name="makeDefault" type="checkbox" ${isEditing ? '' : 'checked'} /><span>Make this my default provider</span></label>
       <label class="provider-session-choice" for="provider-session-key"><input id="provider-session-key" name="sessionOnly" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
       <label class="provider-session-choice" for="provider-passphrase-key"><input id="provider-passphrase-key" name="usePassphrase" type="checkbox" /><span>Protect this key with a passphrase</span></label>
       <div id="provider-passphrase-field" class="provider-field" hidden>
@@ -551,6 +552,7 @@ function openProviderEditor(existing, onSave) {
   const modelInput = modal.querySelector('#provider-model');
   const keyInput = modal.querySelector('#provider-key');
   const keyNote = modal.querySelector('#provider-key-note');
+  const defaultCheckbox = modal.querySelector('#provider-default-choice');
   const sessionCheckbox = modal.querySelector('#provider-session-key');
   const passphraseCheckbox = modal.querySelector('#provider-passphrase-key');
   const passphraseField = modal.querySelector('#provider-passphrase-field');
@@ -673,6 +675,9 @@ function openProviderEditor(existing, onSave) {
         baseUrl: preset?.baseUrl || '',
         modelId: modelInput.value.trim() || preset?.model || ''
       });
+      if (defaultCheckbox?.checked) {
+        await providers.setActive(saved.id);
+      }
       if (usePassphrase) {
         await keyVault.enable(passphrase);
         await keyVault.saveEncryptedKey(saved.id, apiKey);

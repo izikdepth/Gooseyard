@@ -1,8 +1,8 @@
 import { testContract, buildContract } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, packageFiles, syncLegacySource } from "../files/model.js";
+import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261203-v6";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -53,8 +53,8 @@ export function renderTest(container, project) {
     try { assertSavedCode(project, "Testing"); } catch (error) { statusText.textContent = error.message; statusText.className = "status-text failed"; return; }
     const directories = packageDirectories(project);
     const directory = directories[0] || "";
-    const packageFileSet = packageFiles(project, directory);
-    if (!packageFileSet.length) {
+    const suiteFiles = testSuiteFiles(project, directory);
+    if (!suiteFiles.length) {
       statusText.textContent = "No source";
       statusText.className = "status-text failed";
       results.className = "test-results error-state";
@@ -88,10 +88,7 @@ export function renderTest(container, project) {
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-|-$/g, "") || "nubia-contract",
-        files: packageFileSet.map((file) => ({
-          name: directory ? file.path.slice(directory.length + 1) : file.path,
-          body: file.content,
-        })),
+        files: suiteFiles.map(({ name, body }) => ({ name, body })),
       });
 
       const elapsed = ((performance.now() - started) / 1000).toFixed(1) + "s";
@@ -192,8 +189,8 @@ export function renderTest(container, project) {
   buildButton.addEventListener("click", async () => {
     const directories = packageDirectories(project);
     const directory = directories[0] || "";
-    const packageFileSet = packageFiles(project, directory);
-    if (!packageFileSet.length) {
+    const contractFileSet = contractFiles(project, directory);
+    if (!contractFileSet.length) {
       statusText.textContent = "No source";
       statusText.className = "status-text failed";
       log.textContent = "Source is missing.";
@@ -211,7 +208,7 @@ export function renderTest(container, project) {
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-|-$/g, "") || "nubia-contract",
-        files: packageFileSet.map((file) => ({
+        files: contractFileSet.map((file) => ({
           name: directory ? file.path.slice(directory.length + 1) : file.path,
           body: file.content,
         })),

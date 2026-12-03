@@ -2165,6 +2165,42 @@ dialog.prompt-modal-backdrop:modal { overscroll-behavior: contain; }
 
 html:has(.workspace-shell), body:has(.workspace-shell) { height: 100dvh; max-height: 100dvh; overflow: hidden; }
 .workspace-shell, .workspace-main, .stage-content { min-height: 0; overflow: hidden; }
+.stage-content {
+  display: flex;
+  flex-direction: column;
+}
+.stage-content > .code-workspace,
+.stage-content > .test-layout,
+.stage-content > .audit-layout,
+.stage-content > .deploy-layout {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  block-size: auto;
+}
+.generation-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: safe center;
+  gap: 8px 12px;
+  margin-block-start: 8px;
+  margin-inline: 12px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
+.generation-status-bar .generation-status-text {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.generation-status-bar .generation-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: safe center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
 @media (max-width: 760px) {
   dialog.prompt-modal-backdrop { width: 100vw; max-width: none; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
   .prompt-modal { height: 100dvh; max-height: 100dvh; }

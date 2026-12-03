@@ -1,5 +1,5 @@
 import * as storage from "./storage.js";
-import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js";
+import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js?v=20261203-v6";
 
 // Tracks only genuinely in-flight AI generation requests in this browser tab.
 // Persisted or orphaned `status === "generating"` drafts without an active entry
@@ -131,8 +131,13 @@ export function discardDraft(project) {
 
 export function hasDraft(project) {
   reconcileStaleGeneration(project);
-  const status = project?.generationDraft?.status;
-  return Boolean(status && status !== "saved");
+  const draft = project?.generationDraft;
+  const status = draft?.status;
+  if (!status || status === "saved") return false;
+  if ((status === "failed" || status === "cancelled") && Object.keys(draft.files || {}).length === 0) {
+    return false;
+  }
+  return true;
 }
 
 export function assertSavedCode(project, action = "Test, review, or deploy") {
@@ -234,22 +239,24 @@ function stripFence(text) {
 export async function saveDraftAtomically(project, operations, requestId = null) {
   ensureTree(project);
   const draft = project.generationDraft;
-  if (!draft) throw new Error("No generation draft to save.");
-  if (requestId && draft.requestId !== requestId) {
+  if (draft && requestId && draft.requestId && draft.requestId !== requestId) {
     throw new Error("Ignored stale generation result because a newer request is active.");
   }
-  // `create.js` marks the draft "saving" right before calling this; both states are valid here.
-  if (draft.status !== "completed" && draft.status !== "saving") {
-    throw new Error(`The generation is not complete and cannot be saved (status: ${draft.status}).`);
+  if (draft?.status === "cancelled") {
+    throw new Error("Generation was cancelled and will not overwrite saved files.");
+  }
+  if (!Array.isArray(operations) || operations.length === 0) {
+    throw new Error("No file operations were returned to save.");
   }
 
-  const baselineTree = draft.baselineTree ? JSON.parse(draft.baselineTree) : null;
-  // Start from the CURRENT tree so files the user created or edited while the AI
-  // was streaming are kept; only paths the AI touches are conflict-checked.
+  const baselineTree = draft?.baselineTree ? JSON.parse(draft.baselineTree) : null;
+  // Start from the CURRENT tree so files/folders the user created or edited while
+  // the AI was streaming are kept; only paths the AI touches are conflict-checked.
   const candidate = JSON.parse(JSON.stringify({ ...project, generationDraft: undefined }));
   ensureTree(candidate);
 
   for (const op of operations) {
+    const action = op.op || op.action;
     const pathError = validatePath(op.path);
     if (pathError) throw new Error(pathError);
     const baselineFile = baselineTree ? getFile({ tree: baselineTree }, op.path) : null;
@@ -257,32 +264,32 @@ export async function saveDraftAtomically(project, operations, requestId = null)
     if (baselineFile && currentFile && baselineFile.content !== currentFile.content) {
       throw new Error(`A user edit changed ${op.path} while generation was running. Discard the draft or retry.`);
     }
-    if (op.op === "create" || op.op === "update") {
+    if (action === "create" || action === "update") {
       if (typeof op.content !== "string") throw new Error(`AI operation ${op.path} needs text content.`);
       const file = upsertFile(candidate, op.path, op.content, "ai");
       file.modified = false;
       file.aiNewUntilViewed = true;
       if (op.reason) file.reason = op.reason;
-    } else if (op.op === "rename") {
+    } else if (action === "rename") {
       if (!op.newPath || validatePath(op.newPath)) throw new Error(`Invalid rename target: ${op.newPath || "empty"}`);
       renamePath(candidate, op.path, op.newPath);
-    } else if (op.op === "delete") {
+    } else if (action === "delete") {
       deletePath(candidate, op.path);
     } else {
-      throw new Error(`Unknown AI operation: ${op.op}`);
+      throw new Error(`Unknown AI operation: ${action}`);
     }
   }
 
   const limitError = validateProject(candidate);
   if (limitError) throw new Error(limitError);
 
-  candidate.updatedAt = Date.now();
+  candidate.updatedAt = Math.max(Date.now(), Number(project.updatedAt || 0) + 1);
   candidate.testResults = null;
   candidate.testSourceHash = "";
   candidate.auditFindings = [];
   candidate.auditSourceHash = "";
   candidate.history ||= [];
-  candidate.history.unshift({ tree: draft.baselineTree || JSON.stringify(project.tree), savedAt: Date.now(), reason: "AI batch" });
+  candidate.history.unshift({ tree: draft?.baselineTree || JSON.stringify(project.tree), savedAt: candidate.updatedAt, reason: "AI batch" });
   candidate.history = candidate.history.slice(0, 10);
 
   const saved = await storage.projects.save(candidate);
@@ -296,11 +303,9 @@ export async function saveDraftAtomically(project, operations, requestId = null)
   project.auditSourceHash = "";
   project.history = candidate.history;
   project.updatedAt = candidate.updatedAt;
-  // Keep only a tiny "saved" marker; the raw stream and baseline are no longer needed
-  // and would otherwise be persisted with the project forever.
-  project.generationDraft = { requestId: draft.requestId, status: "saved", raw: "", files: {}, activeFile: "", baselineTree: "", error: null };
-  window.dispatchEvent?.(new CustomEvent("nubia:source-changed", { detail: { project } }));
-  window.dispatchEvent?.(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+  project.generationDraft = { requestId: draft?.requestId || requestId || "", status: "saved", raw: "", files: {}, activeFile: "", baselineTree: "", error: null };
+  globalThis.window?.dispatchEvent?.(new CustomEvent("nubia:source-changed", { detail: { project } }));
+  globalThis.window?.dispatchEvent?.(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
   return project;
 }
 

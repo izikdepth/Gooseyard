@@ -10,13 +10,25 @@ import {
   upsertFile,
   addFolder,
   folderExists,
-} from "./model.js";
-import { fileIcon, folderForPath } from "./tree.js";
+} from "./model.js?v=20261203-v6";
+import { fileIcon, folderForPath } from "./tree.js?v=20261203-v6";
 import { icon, shortcutLabel } from "../icons.js";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);
   let selectedPath = project.tree.openTabs?.[0]?.path || "";
+  let selectedIsFolder = false;
+
+  function expandWithAncestors(targetPath) {
+    const set = new Set(project.tree.expandedFolders || []);
+    set.add("");
+    let cur = "";
+    for (const part of String(targetPath || "").split("/").filter(Boolean)) {
+      cur = cur ? `${cur}/${part}` : part;
+      set.add(cur);
+    }
+    project.tree.expandedFolders = [...set];
+  }
   container.innerHTML = `<div class="file-explorer-toolbar" aria-label="File explorer actions"><button data-action="new-file" aria-label="New file" title="New file"></button><button data-action="new-folder" aria-label="New folder" title="New folder"></button><button data-action="upload" aria-label="Upload files" title="Upload files"></button><button data-action="download" aria-label="Download project" title="Download project"></button><button data-action="collapse" aria-label="Collapse all folders" title="Collapse all"></button><input id="file-upload-input" type="file" multiple hidden /></div><div id="file-tree" class="file-tree" role="tree" aria-label="Project files"></div>`;
   const input = container.querySelector("#file-upload-input");
   container.querySelector('[data-action="new-file"]')?.append(icon("plus",16));
@@ -94,7 +106,9 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       return parent;
     }
     // Explicitly created (possibly empty) folders.
-    for (const folderPath of project.tree.folders) folderNode(folderPath);
+    for (const folderPath of project.tree.folders) {
+      if (folderPath) folderNode(folderPath);
+    }
     for (const file of [...project.tree.files].sort((a, b) =>
       a.path.localeCompare(b.path),
     )) {
@@ -108,7 +122,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       for (const child of folder.children.values()) {
         const expanded = project.tree.expandedFolders.includes(child.path);
         const row = document.createElement("div");
-        row.className = "tree-folder";
+        row.className = `tree-folder${selectedIsFolder && selectedPath === child.path ? " selected" : ""}`;
         row.setAttribute("role", "treeitem");
         row.setAttribute("aria-level", String(level));
         row.setAttribute("aria-expanded", String(expanded));
@@ -203,6 +217,8 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   function toggleFolder(path) {
+    selectedPath = path;
+    selectedIsFolder = true;
     const set = new Set(project.tree.expandedFolders);
     set.has(path) ? set.delete(path) : set.add(path);
     project.tree.expandedFolders = [...set];
@@ -211,6 +227,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
 
   async function openFile(path) {
     selectedPath = path;
+    selectedIsFolder = false;
     const file = getFileCaseInsensitive(project, path);
     if (!file) {
       renderTree();
@@ -285,44 +302,56 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   async function createEntry(parent, folder) {
-    const name = window.prompt(
+    const rawName = window.prompt(
       folder ? "Folder name" : "File name",
       folder ? "new-folder" : "untitled.gno",
     );
+    if (rawName === null) return;
+    const name = rawName.trim().replace(/^\/+|\/+$/g, "");
     if (!name) return;
-    const path = parent ? `${parent}/${name}` : name;
+    const cleanParent = String(parent || "").replace(/^\/+|\/+$/g, "");
+    const path = cleanParent ? `${cleanParent}/${name}` : name;
     const error = validatePath(path);
     if (error) {
       consolePanel?.add("Problems", error, "error");
+      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: error }));
       return;
     }
     if (folder) {
       if (folderExists(project, path)) {
-        consolePanel?.add("Problems", "A folder with that name already exists.", "error");
+        const dupMsg = "A folder with that name already exists.";
+        consolePanel?.add("Problems", dupMsg, "error");
+        window.dispatchEvent(new CustomEvent("nubia:toast", { detail: dupMsg }));
         return;
       }
-      await commit("Folder created", () => {
+      const created = await commit("Folder created", () => {
         addFolder(project, path);
-        project.tree.expandedFolders = [
-          ...new Set([...project.tree.expandedFolders, parent, path]),
-        ];
+        expandWithAncestors(path);
       });
+      if (created) {
+        selectedPath = path;
+        selectedIsFolder = true;
+        renderTree();
+      }
       return;
     }
     if (getFileCaseInsensitive(project, path) || folderExists(project, path)) {
-      consolePanel?.add(
-        "Problems",
-        "A file or folder with that name already exists.",
-        "error",
-      );
+      const dupMsg = "A file or folder with that name already exists.";
+      consolePanel?.add("Problems", dupMsg, "error");
+      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: dupMsg }));
       return;
     }
     let file = null;
     const created = await commit("File created", () => {
       file = upsertFile(project, path, "", "user");
-      if (parent) project.tree.expandedFolders = [...new Set([...project.tree.expandedFolders, parent])];
+      if (path.includes("/")) expandWithAncestors(path.split("/").slice(0, -1).join("/"));
     });
-    if (created && file) editor.openFile(project, file);
+    if (created && file) {
+      selectedPath = file.path;
+      selectedIsFolder = false;
+      editor.openFile(project, file, true);
+      editor.showFile(file);
+    }
   }
 
   async function inlineRename(path, folder) {
@@ -430,10 +459,10 @@ export async function renderExplorer(container, project, editor, consolePanel) {
 
   container
     .querySelector('[data-action="new-file"]')
-    .addEventListener("click", () => createEntry("", false));
+    .addEventListener("click", () => createEntry(selectedIsFolder ? selectedPath : "", false));
   container
     .querySelector('[data-action="new-folder"]')
-    .addEventListener("click", () => createEntry("", true));
+    .addEventListener("click", () => createEntry(selectedIsFolder ? selectedPath : "", true));
   container
     .querySelector('[data-action="upload"]')
     .addEventListener("click", () => input.click());

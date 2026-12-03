@@ -162,14 +162,39 @@ export function renamePath(project, oldPath, newPath) {
   mapTabs(project, (tab) => (underPath(tab.path, oldPath) ? { ...tab, path: move(tab.path) } : tab));
 }
 
+export function isTestFile(path) {
+  const p = String(path || "");
+  return /(^|\/)(tests|filetests)\//i.test(p) || /_(test|filetest)\.gno$/i.test(p);
+}
+
+export function primaryContractFile(project) {
+  ensureTree(project);
+  return (
+    getFile(project, "realm.gno") ||
+    project.tree.files.find((file) => /\.gno$/i.test(file.path) && !isTestFile(file.path)) ||
+    project.tree.files.find((file) => !isTestFile(file.path)) ||
+    project.tree.files[0] ||
+    null
+  );
+}
+
 export function packageDirectories(project) {
   ensureTree(project);
   const dirs = new Set();
   for (const file of project.tree.files) {
-    if (!/\.gno$/i.test(file.path) && !/^gnomod\.toml$/i.test(file.path) && !/^gno\.mod$/i.test(file.path)) continue;
+    if (isTestFile(file.path)) continue;
+    if (!/\.gno$/i.test(file.path) && !/(^|\/)gnomod\.toml$/i.test(file.path) && !/(^|\/)gno\.mod$/i.test(file.path)) continue;
     const parts = file.path.split("/");
     parts.pop();
     dirs.add(parts.join("/"));
+  }
+  if (dirs.size === 0) {
+    for (const file of project.tree.files) {
+      if (!/\.gno$/i.test(file.path)) continue;
+      const parts = file.path.split("/");
+      parts.pop();
+      dirs.add(parts.join("/"));
+    }
   }
   if (dirs.size === 0 && project.tree.files.length) dirs.add("");
   return [...dirs].sort();
@@ -183,6 +208,39 @@ export function packageFiles(project, directory) {
     const relative = file.path.slice(prefix.length);
     return relative !== "" && !relative.includes("/");
   });
+}
+
+// Contract-only files for building and on-chain deployment (excludes tests/ and *_test.gno).
+export function contractFiles(project, directory) {
+  return packageFiles(project, directory).filter((file) => !isTestFile(file.path));
+}
+
+// Combined contract + unit test files mapped into a flat sandbox package root so
+// `gno test .` compiles and executes tests stored in `tests/` against the contract.
+export function testSuiteFiles(project, directory) {
+  ensureTree(project);
+  const baseFiles = packageFiles(project, directory);
+  const out = [];
+  const seen = new Set();
+  const pushUnique = (name, body, path) => {
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) return;
+    seen.add(key);
+    out.push({ name, body, path });
+  };
+  for (const file of baseFiles) {
+    if (/_filetest\.gno$/i.test(file.path)) continue;
+    const rel = directory ? file.path.slice(directory.length + 1) : file.path;
+    pushUnique(rel, file.content, file.path);
+  }
+  for (const file of project.tree.files) {
+    if (!/_test\.gno$/i.test(file.path) || /_filetest\.gno$/i.test(file.path)) continue;
+    const lower = file.path.toLowerCase();
+    if (lower.startsWith("tests/") || (directory && lower.startsWith(`${directory.toLowerCase()}/tests/`))) {
+      pushUnique(file.path.split("/").pop(), file.content, file.path);
+    }
+  }
+  return out;
 }
 
 // Slugify a project name into a valid Gno package path component AND
@@ -199,7 +257,7 @@ export function slugName(name) {
 
 export function syncLegacySource(project) {
   ensureTree(project);
-  const primary = getFile(project, "realm.gno") || project.tree.files.find((file) => /\.gno$/i.test(file.path)) || project.tree.files[0];
+  const primary = primaryContractFile(project);
   project.source = primary?.content || "";
 }
 

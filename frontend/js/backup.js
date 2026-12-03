@@ -1,6 +1,6 @@
 // Creates, validates, and restores Nubia JSON backups.
 import * as storage from './storage.js';
-import * as providers from './providers.js?v=20261203-providers2';
+import * as providers from './providers.js?v=20261203-v6';
 
 export async function createBackup(includeKeys) {
   const providerItems = await storage.get('providers.list', []);

@@ -1,9 +1,9 @@
 import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, packageFiles, slugName } from "../files/model.js";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName } from "../files/model.js?v=20261203-v6";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -12,7 +12,7 @@ import {
 
 export function renderDeploy(container, project) {
   ensureTree(project);
-  const primaryGno = project.tree.files.find((file) => /\.gno$/i.test(file.path));
+  const primaryGno = primaryContractFile(project);
   if (primaryGno) project.source = primaryGno.content;
 
   container.innerHTML = `
@@ -212,8 +212,8 @@ export function renderDeploy(container, project) {
     if (!project.source.trim() || !packagePath || !sender) return;
     const network = selectedNetwork === "mainnet" ? "gnoland-1" : "onyx-1";
     const directory = project.selectedPackage || packageDirectories(project)[0] || "";
-    const packageFileSet = packageFiles(project, directory);
-    const files = packageFileSet.map((file) => ({
+    const deployableFiles = contractFiles(project, directory).filter((file) => /\.(gno|toml)$/i.test(file.path));
+    const files = deployableFiles.map((file) => ({
       name: directory ? file.path.slice(directory.length + 1) : file.path,
       body: file.content,
     }));
@@ -350,8 +350,8 @@ export function renderDeploy(container, project) {
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
     const memo = container.querySelector("#deploy-memo").value.trim();
     const directory = project.selectedPackage || packageDirectories(project)[0] || "";
-    const packageFileSet = packageFiles(project, directory);
-    const files = packageFileSet.map((file) => ({
+    const deployableFiles = contractFiles(project, directory).filter((file) => /\.(gno|toml)$/i.test(file.path));
+    const files = deployableFiles.map((file) => ({
       name: directory ? file.path.slice(directory.length + 1) : file.path,
       body: file.content,
     }));

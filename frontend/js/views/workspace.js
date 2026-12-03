@@ -3,27 +3,27 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261203-files";
-import { renderTest } from "./test.js";
-import { renderAudit } from "./audit.js";
-import { renderDeploy } from "./deploy.js";
+import { renderCreate } from "./create.js?v=20261203-v6";
+import { renderTest } from "./test.js?v=20261203-v6";
+import { renderAudit } from "./audit.js?v=20261203-v6";
+import { renderDeploy } from "./deploy.js?v=20261203-v6";
 import { mountWalletHeader } from "../ui/wallet-header.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261203-providers2";
-import { ensureTree, packageDirectories } from "../files/model.js";
-import { renderExplorer } from "../files/explorer.js?v=20261203-files";
-import { ProjectEditor } from "../files/editor.js";
+import { openPromptModal } from "../prompt-modal.js?v=20261203-v6";
+import { ensureTree, packageDirectories } from "../files/model.js?v=20261203-v6";
+import { renderExplorer } from "../files/explorer.js?v=20261203-v6";
+import { ProjectEditor } from "../files/editor.js?v=20261203-v6";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
   applyOperations,
   undoLastAI,
-} from "../files/ai-ops.js";
+} from "../files/ai-ops.js?v=20261203-v6";
 import { icon, shortcutLabel } from "../icons.js";
-import { cancelGeneration, discardDraft, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261203-v6";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -266,7 +266,10 @@ export async function renderWorkspace(app, projectId) {
     const stageContent = document.querySelector("#stage-content");
     if (!stageContent) return;
     let bar = stageContent.querySelector(".generation-status-bar");
-    if (!project.generationDraft) { bar?.remove(); return; }
+    if (!project.generationDraft || project.generationDraft.status === "saved") {
+      bar?.remove();
+      return;
+    }
     const draft = project.generationDraft;
     if (!bar) {
       bar = document.createElement("div");
@@ -274,23 +277,81 @@ export async function renderWorkspace(app, projectId) {
       bar.setAttribute("role", "status");
       stageContent.prepend(bar);
     }
-    const labels = { generating:"Generating draft", completed:"Saving draft", saving:"Saving draft", saved:"Saved", cancelled:"Cancelled — partial draft kept", failed:"Failed — partial draft kept" };
-    bar.textContent = "";
+    const partialEntries = Object.entries(draft.files || {}).filter(([p, c]) => p && typeof c === "string" && c.trim().length > 0);
+    const errReason = draft.error?.message ? `: ${draft.error.message}` : "";
+    const labels = {
+      generating: "Generating draft…",
+      completed: "Saving draft…",
+      saving: "Saving draft…",
+      cancelled: partialEntries.length
+        ? `Cancelled — ${partialEntries.length} partial file${partialEntries.length === 1 ? "" : "s"} kept`
+        : "Generation cancelled",
+      failed: partialEntries.length
+        ? `Failed${errReason} — ${partialEntries.length} partial file${partialEntries.length === 1 ? "" : "s"} kept`
+        : `Generation failed${errReason}`,
+    };
+    bar.replaceChildren();
     const label = document.createElement("strong");
+    label.className = "generation-status-text";
     label.textContent = labels[draft.status] || draft.status;
-    bar.append(label);
+    const actions = document.createElement("div");
+    actions.className = "generation-status-actions";
     if (draft.status === "generating") {
-      const cancel = document.createElement("button"); cancel.type="button"; cancel.className="button button-secondary button-small"; cancel.textContent="Cancel";
-      cancel.onclick=()=>{ window.__nubiaCancelGeneration?.(); cancelGeneration(project); refreshDraftStatus(); };
-      bar.append(cancel);
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "button button-secondary button-small";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => {
+        window.__nubiaCancelGeneration?.();
+        cancelGeneration(project);
+        refreshDraftStatus();
+      };
+      actions.append(cancel);
     }
-    if (["cancelled","failed"].includes(draft.status)) {
-      const discard = document.createElement("button"); discard.type="button"; discard.className="button button-secondary button-small"; discard.textContent="Discard draft";
-      discard.onclick=()=>{ discardDraft(project); storage.projects.save(project).catch(()=>{}); refreshDraftStatus(); };
-      const retry = document.createElement("button"); retry.type="button"; retry.className="button button-primary button-small"; retry.textContent="Retry fresh";
-      retry.onclick=()=>{ discardDraft(project); window.dispatchEvent(new CustomEvent("nubia:open-generate")); refreshDraftStatus(); };
-      bar.append(discard,retry);
+    if (["cancelled", "failed"].includes(draft.status)) {
+      if (partialEntries.length > 0) {
+        const savePartial = document.createElement("button");
+        savePartial.type = "button";
+        savePartial.className = "button button-secondary button-small";
+        savePartial.textContent = "Save partial";
+        savePartial.onclick = async () => {
+          try {
+            await saveDraftAtomically(
+              project,
+              partialEntries.map(([path, content]) => ({ op: "create", path, content, reason: "Recovered partial draft" })),
+              draft.requestId,
+            );
+            refreshDraftStatus();
+            await setActiveStage("create");
+            window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Partial draft saved to workspace." }));
+          } catch (err) {
+            window.dispatchEvent(new CustomEvent("nubia:toast", { detail: err?.message || "Could not save partial draft." }));
+          }
+        };
+        actions.append(savePartial);
+      }
+      const discard = document.createElement("button");
+      discard.type = "button";
+      discard.className = "button button-secondary button-small";
+      discard.textContent = partialEntries.length > 0 ? "Discard draft" : "Dismiss";
+      discard.onclick = () => {
+        discardDraft(project);
+        storage.projects.save(project).catch(() => {});
+        refreshDraftStatus();
+      };
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "button button-primary button-small";
+      retry.textContent = "Retry fresh";
+      retry.onclick = () => {
+        discardDraft(project);
+        storage.projects.save(project).catch(() => {});
+        refreshDraftStatus();
+        window.dispatchEvent(new CustomEvent("nubia:open-generate"));
+      };
+      actions.append(discard, retry);
     }
+    bar.append(label, actions);
   }
   refreshModeState();
   refreshDraftStatus();

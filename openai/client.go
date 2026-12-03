@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"Nubia/llm"
@@ -75,12 +76,19 @@ func isTransientProviderFailure(statusCode int, body []byte) bool {
 }
 
 type Provider struct {
-	APIKey         string
-	Model          string
-	BaseURL        string
-	OptionalAPIKey bool
-	CompactPrompt  bool
+	APIKey          string
+	Model           string
+	BaseURL         string
+	OptionalAPIKey  bool
+	CompactPrompt   bool
+	Label           string
+	PreferredModels []string
 }
+
+var (
+	resolvedModelMu sync.Mutex
+	resolvedModels  = make(map[string]string)
+)
 
 func (p Provider) Name() string {
 	model := strings.TrimSpace(p.Model)
@@ -90,12 +98,43 @@ func (p Provider) Name() string {
 	return model
 }
 
-func (p Provider) endpoint() string {
+func (p Provider) cacheKey() string {
+	keyPrefix := p.APIKey
+	if len(keyPrefix) > 8 {
+		keyPrefix = keyPrefix[:4] + ".." + keyPrefix[len(keyPrefix)-4:]
+	}
+	return p.base() + "|" + keyPrefix + "|" + p.Name()
+}
+
+func (p Provider) effectiveModel() string {
+	resolvedModelMu.Lock()
+	defer resolvedModelMu.Unlock()
+	if cached, ok := resolvedModels[p.cacheKey()]; ok && cached != "" {
+		return cached
+	}
+	return p.Name()
+}
+
+func (p Provider) rememberModel(resolved string) {
+	resolvedModelMu.Lock()
+	defer resolvedModelMu.Unlock()
+	resolvedModels[p.cacheKey()] = resolved
+}
+
+func (p Provider) base() string {
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	return base + "/chat/completions"
+	return base
+}
+
+func (p Provider) endpoint() string {
+	return p.base() + "/chat/completions"
+}
+
+func (p Provider) modelsEndpoint() string {
+	return p.base() + "/models"
 }
 
 func (p Provider) ConvertTools(tools []llm.Tool) any {
@@ -186,12 +225,8 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 	providerTools := ConvertTools(tools)
 
 	for turn := 0; turn < maxTurns; turn++ {
-		payload := chatRequest{Model: p.Name(), Messages: messages, Tools: providerTools}
-		body, err := json.Marshal(payload)
-		if err != nil {
-			return "", err
-		}
-		raw, err := p.postChat(ctx, body)
+		payload := chatRequest{Model: p.effectiveModel(), Messages: messages, Tools: providerTools}
+		raw, err := p.postChatRequest(ctx, payload)
 		if err != nil {
 			return "", err
 		}
@@ -221,95 +256,261 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 					continue
 				}
 			}
-			text, err := client.CallTool(ctx, call.Function.Name, args)
-			if err != nil {
-				text = "Tool " + call.Function.Name + " failed: " + err.Error()
+			var text string
+			if client == nil {
+				text = fmt.Sprintf("Tool %s unavailable", call.Function.Name)
+			} else {
+				out, callErr := p.ExecuteTool(ctx, client, llm.ToolCall{ID: call.ID, Name: call.Function.Name, Input: args})
+				if callErr != nil {
+					text = "Tool " + call.Function.Name + " failed: " + callErr.Error()
+				} else {
+					text = wrapToolResultData(out)
+				}
 			}
-			messages = append(messages, chatMessage{Role: "tool", ToolCallID: call.ID, Content: wrapToolResultData(text)})
+			messages = append(messages, chatMessage{Role: "tool", ToolCallID: call.ID, Content: text})
 		}
 	}
 	return "", fmt.Errorf("exceeded tool loop limit of %d turns", maxTurns)
 }
 
-// postChat performs one chat-completions call with retries on transient
-// DePIN-style failures (offline model, SLA timeouts). Returns the raw body.
-func (p Provider) postChat(ctx context.Context, body []byte) ([]byte, error) {
-	httpClient := &http.Client{Timeout: providerHTTPTimeout()}
-	var raw []byte
-	var lastStatus int
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+// ParseAPIError extracts human-readable provider errors across OpenAI
+// (`{"error":{"message":...}}`), Ollama (`{"error":"..."}`), Gemini/Vertex
+// arrays (`[{"error":{"message":...}}]`), and flat message/detail envelopes.
+func ParseAPIError(statusCode int, raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 {
+		var obj struct {
+			Error   json.RawMessage `json:"error"`
+			Message string          `json:"message"`
+			Detail  string          `json:"detail"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if len(obj.Error) > 0 && string(obj.Error) != "null" {
+				var nested struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(obj.Error, &nested) == nil && strings.TrimSpace(nested.Message) != "" {
+					return strings.TrimSpace(nested.Message)
+				}
+				var flat string
+				if json.Unmarshal(obj.Error, &flat) == nil && strings.TrimSpace(flat) != "" {
+					return strings.TrimSpace(flat)
+				}
+			}
+			if strings.TrimSpace(obj.Message) != "" {
+				return strings.TrimSpace(obj.Message)
+			}
+			if strings.TrimSpace(obj.Detail) != "" {
+				return strings.TrimSpace(obj.Detail)
+			}
+		}
+		var arr []struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+			if arr[0].Error != nil && strings.TrimSpace(arr[0].Error.Message) != "" {
+				return strings.TrimSpace(arr[0].Error.Message)
+			}
+			if strings.TrimSpace(arr[0].Message) != "" {
+				return strings.TrimSpace(arr[0].Message)
+			}
+		}
+		if len(trimmed) < 300 {
+			return fmt.Sprintf("%s (%s)", http.StatusText(statusCode), string(trimmed))
+		}
+	}
+	return http.StatusText(statusCode)
+}
+
+// IsModelNotFound reports whether an error response indicates a missing,
+// retired, or unavailable model ID worth auto-discovering via /models.
+func IsModelNotFound(statusCode int, raw []byte) bool {
+	if statusCode == http.StatusNotFound {
+		return true
+	}
+	if statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity {
+		lower := strings.ToLower(string(raw))
+		return strings.Contains(lower, "model_not_found") ||
+			strings.Contains(lower, "model_decommissioned") ||
+			strings.Contains(lower, "no endpoints found") ||
+			strings.Contains(lower, "does not exist") ||
+			strings.Contains(lower, "not found") ||
+			strings.Contains(lower, "decommissioned")
+	}
+	return false
+}
+
+func isNonChatModelID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	for _, needle := range []string{
+		"embedding", "embed-", "-embed", "whisper", "tts", "dall-e",
+		"moderation", "guard", "safeguard", "realtime", "transcribe",
+		"audio", "image", "imagen", "veo", "bge-", "all-minilm",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Provider) discoverFallbackModel(ctx context.Context, failedModel string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.modelsEndpoint(), nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if p.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("list models: %s", ParseAPIError(resp.StatusCode, body))
+	}
+
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return "", err
+	}
+
+	candidates := make([]string, 0, len(list.Data))
+	for _, item := range list.Data {
+		id := strings.TrimSpace(item.ID)
+		if id == "" || strings.EqualFold(id, failedModel) || isNonChatModelID(id) {
+			continue
+		}
+		candidates = append(candidates, id)
+	}
+	if len(candidates) == 0 {
+		if strings.Contains(p.base(), "localhost:11434") || strings.Contains(p.base(), "127.0.0.1:11434") {
+			return "", fmt.Errorf("no local Ollama models installed; run 'ollama pull qwen2.5-coder:7b'")
+		}
+		return "", fmt.Errorf("no compatible chat models returned by %s", p.modelsEndpoint())
+	}
+
+	preferred := p.PreferredModels
+	if len(preferred) == 0 {
+		preferred = []string{
+			"openrouter/free",
+			"deepseek-chat",
+			"llama-3.3-70b-versatile",
+			"llama-3.1-8b-instant",
+			"gpt-4o",
+			"gpt-4.1",
+			"qwen2.5-coder:7b",
+		}
+	}
+	for _, want := range preferred {
+		for _, c := range candidates {
+			if strings.EqualFold(c, want) {
+				return c, nil
+			}
+		}
+	}
+	return candidates[0], nil
+}
+
+func (p Provider) postChatRequest(ctx context.Context, payload chatRequest) ([]byte, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	raw, statusCode, err := p.postChatWithStatus(ctx, body)
+	if err == nil {
+		return raw, nil
+	}
+	if IsModelNotFound(statusCode, raw) {
+		if fallback, discErr := p.discoverFallbackModel(ctx, payload.Model); discErr == nil && fallback != "" {
+			p.rememberModel(fallback)
+			payload.Model = fallback
+			retryBody, mErr := json.Marshal(payload)
+			if mErr != nil {
+				return nil, mErr
+			}
+			return p.postChat(ctx, retryBody)
+		} else if discErr != nil && strings.Contains(discErr.Error(), "ollama pull") {
+			return nil, discErr
+		}
+	}
+	return nil, err
+}
+
+// postChat performs one chat-completions call with retries on transient
+// DePIN-style failures (offline model, SLA timeouts). Returns the raw body.
+func (p Provider) postChat(ctx context.Context, body []byte) ([]byte, error) {
+	raw, _, err := p.postChatWithStatus(ctx, body)
+	return raw, err
+}
+
+func (p Provider) postChatWithStatus(ctx context.Context, body []byte) ([]byte, int, error) {
+	httpClient := &http.Client{Timeout: providerHTTPTimeout()}
+	var raw []byte
+	var lastStatus int
+
 	for attempt := 1; attempt <= providerAttempts(); attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+		if err != nil {
+			return nil, 0, err
+		}
+		if p.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+p.APIKey)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			// Transport errors (timeouts, connection resets) are transient.
 			if attempt < providerAttempts() {
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					return nil, 0, ctx.Err()
 				case <-time.After(time.Duration(attempt) * 2 * time.Second):
 				}
-				req, err = http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
-				if err != nil {
-					return nil, err
-				}
-				req.Header.Set("Authorization", "Bearer "+p.APIKey)
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Accept", "application/json")
 				continue
 			}
-			return nil, fmt.Errorf("call OpenAI-compatible API: %w", err)
+			return nil, 0, fmt.Errorf("call OpenAI-compatible API: %w", err)
 		}
 		readErr := func() error {
 			defer resp.Body.Close()
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			b, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 			if readErr != nil {
 				return readErr
 			}
-			raw = body
+			raw = b
 			lastStatus = resp.StatusCode
 			return nil
 		}()
 		if readErr != nil {
-			return nil, readErr
+			return nil, lastStatus, readErr
 		}
 		if lastStatus >= 200 && lastStatus < 300 {
-			return raw, nil
+			return raw, lastStatus, nil
 		}
 		if attempt < providerAttempts() && isTransientProviderFailure(lastStatus, raw) {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, lastStatus, ctx.Err()
 			case <-time.After(time.Duration(attempt) * 2 * time.Second):
 			}
-			req, err = http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
-			if err != nil {
-				return nil, err
-			}
-			req.Header.Set("Authorization", "Bearer "+p.APIKey)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json")
 			continue
 		}
-		var apiErr struct {
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != nil {
-			return nil, fmt.Errorf("OpenAI-compatible API: %s", apiErr.Error.Message)
-		}
-		return nil, fmt.Errorf("OpenAI-compatible API returned %s: %s", http.StatusText(lastStatus), strings.TrimSpace(string(raw)))
+		return raw, lastStatus, fmt.Errorf("OpenAI-compatible API: %s", ParseAPIError(lastStatus, raw))
 	}
-	return nil, fmt.Errorf("OpenAI-compatible API returned %s after %d attempts", http.StatusText(lastStatus), providerAttempts())
+	return raw, lastStatus, fmt.Errorf("OpenAI-compatible API returned %s after %d attempts", http.StatusText(lastStatus), providerAttempts())
 }
 
 // Complete performs a single tool-less completion (used by the planning phase).
@@ -318,17 +519,13 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	payload := chatRequest{
-		Model: p.Name(),
+		Model: p.effectiveModel(),
 		Messages: []chatMessage{
 			{Role: "system", Content: DefaultSystemPrompt},
 			{Role: "user", Content: prompt},
 		},
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	raw, err := p.postChat(ctx, body)
+	raw, err := p.postChatRequest(ctx, payload)
 	if err != nil {
 		return "", err
 	}
@@ -346,99 +543,138 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 	return text, nil
 }
 
+// StreamText satisfies Nubia's common provider interface by delegating to StreamChat.
+func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(string) error) (string, error) {
+	return p.StreamChat(ctx, prompt, onChunk)
+}
+
 // StreamChat streams OpenAI-compatible chat completions. The callback receives
 // decoded text chunks, never provider wire framing or API-key material.
 func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(string) error) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
-	payload := chatRequest{
-		Model: p.Name(),
-		Messages: []chatMessage{
-			{Role: "system", Content: DefaultSystemPrompt},
-			{Role: "user", Content: prompt},
-		},
-		Stream: true,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	if p.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.APIKey)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	// Use ResponseHeaderTimeout instead of a fixed whole-request Client.Timeout so
-	// slow long-running streams obey ctx rather than cutting off prematurely at 180s.
+	model := p.effectiveModel()
 	streamClient := &http.Client{
 		Transport: &http.Transport{
 			ResponseHeaderTimeout: providerHTTPTimeout(),
 		},
 	}
-	resp, err := streamClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("call OpenAI-compatible streaming API: %w", err)
+
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		payload := chatRequest{
+			Model: model,
+			Messages: []chatMessage{
+				{Role: "system", Content: DefaultSystemPrompt},
+				{Role: "user", Content: prompt},
+			},
+			Stream: true,
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), bytes.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		if p.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+p.APIKey)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+
+		r, err := streamClient.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("call OpenAI-compatible streaming API: %w", err)
+		}
+		if r.StatusCode >= 200 && r.StatusCode < 300 {
+			resp = r
+			break
+		}
+		limited, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
+		r.Body.Close()
+		if attempt == 0 && IsModelNotFound(r.StatusCode, limited) {
+			if fallback, discErr := p.discoverFallbackModel(ctx, model); discErr == nil && fallback != "" {
+				p.rememberModel(fallback)
+				model = fallback
+				continue
+			} else if discErr != nil && strings.Contains(discErr.Error(), "ollama pull") {
+				return "", discErr
+			}
+		}
+		if r.StatusCode == 429 {
+			msg := ParseAPIError(r.StatusCode, limited)
+			if msg == http.StatusText(429) {
+				return "", fmt.Errorf("provider rate limit reached")
+			}
+			return "", fmt.Errorf("provider rate limit reached: %s", msg)
+		}
+		if r.StatusCode == 401 || r.StatusCode == 403 {
+			return "", fmt.Errorf("provider authentication failed: %s", ParseAPIError(r.StatusCode, limited))
+		}
+		return "", fmt.Errorf("OpenAI-compatible API: %s", ParseAPIError(r.StatusCode, limited))
+	}
+	if resp == nil {
+		return "", fmt.Errorf("OpenAI-compatible streaming API failed")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		limited, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		var apiErr struct {
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(limited, &apiErr) == nil && apiErr.Error != nil {
-			return "", fmt.Errorf("OpenAI-compatible API: %s", apiErr.Error.Message)
-		}
-		if resp.StatusCode == 429 {
-			return "", fmt.Errorf("provider rate limit reached")
-		}
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return "", fmt.Errorf("provider authentication failed")
-		}
-		return "", fmt.Errorf("OpenAI-compatible API returned %s", http.StatusText(resp.StatusCode))
-	}
 
 	var full strings.Builder
 	sawDone := false
+	sawStop := false
 	reader := bufio.NewReader(resp.Body)
 	var data strings.Builder
+
+	flushEvent := func() error {
+		payload := strings.TrimSpace(data.String())
+		data.Reset()
+		if payload == "" {
+			return nil
+		}
+		if payload == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+		var event struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return fmt.Errorf("decode OpenAI-compatible stream: malformed protocol message")
+		}
+		if event.Error != nil && strings.TrimSpace(event.Error.Message) != "" && len(event.Choices) == 0 {
+			return fmt.Errorf("OpenAI-compatible API: %s", strings.TrimSpace(event.Error.Message))
+		}
+		for _, choice := range event.Choices {
+			if choice.Delta.Content != "" {
+				if err := onChunk(choice.Delta.Content); err != nil {
+					return err
+				}
+				full.WriteString(choice.Delta.Content)
+			}
+			if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
+				sawStop = true
+			}
+		}
+		return nil
+	}
+
 	for {
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
 			line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 			if line == "" {
-				payload := strings.TrimSpace(data.String())
-				data.Reset()
-				if payload != "" {
-					if payload == "[DONE]" {
-						sawDone = true
-					} else {
-						var event struct {
-							Choices []struct {
-								Delta struct {
-									Content string `json:"content"`
-								} `json:"delta"`
-								FinishReason string `json:"finish_reason"`
-							} `json:"choices"`
-						}
-						if err := json.Unmarshal([]byte(payload), &event); err != nil {
-							return "", fmt.Errorf("decode OpenAI-compatible stream: malformed protocol message")
-						}
-						for _, choice := range event.Choices {
-							if choice.Delta.Content != "" {
-								if err := onChunk(choice.Delta.Content); err != nil {
-									return "", err
-								}
-								full.WriteString(choice.Delta.Content)
-							}
-						}
-					}
+				if err := flushEvent(); err != nil {
+					return "", err
 				}
 			} else if strings.HasPrefix(line, "data:") {
 				part := strings.TrimPrefix(line, "data:")
@@ -451,12 +687,15 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				if err := flushEvent(); err != nil {
+					return "", err
+				}
 				break
 			}
 			return "", fmt.Errorf("read OpenAI-compatible stream: %w", readErr)
 		}
 	}
-	if !sawDone && ctx.Err() == nil {
+	if !sawDone && !sawStop && ctx.Err() == nil {
 		return full.String(), fmt.Errorf("provider stream ended before completion")
 	}
 	text := strings.TrimSpace(full.String())
@@ -480,10 +719,14 @@ const (
 	GroqBaseURL            = "https://api.groq.com/openai/v1"
 	GroqDefaultModel       = "llama-3.3-70b-versatile"
 	OpenRouterBaseURL      = "https://openrouter.ai/api/v1"
-	OpenRouterDefaultModel = "qwen/qwen3-coder:free"
+	OpenRouterDefaultModel = "openrouter/free"
 	DeepSeekBaseURL        = "https://api.deepseek.com/v1"
 	DeepSeekDefaultModel   = "deepseek-chat"
 )
+
+func PresetBaseURL(override, envKey, fallback string) string {
+	return presetBaseURL(override, envKey, fallback)
+}
 
 func presetBaseURL(override, envKey, fallback string) string {
 	if trimmed := strings.TrimRight(strings.TrimSpace(override), "/"); trimmed != "" {
@@ -502,6 +745,7 @@ func initOpenAICompatibleProvider(label, apiKey, model, overrideBase, envKey, de
 		BaseURL:        presetBaseURL(overrideBase, envKey, defaultBase),
 		OptionalAPIKey: optionalKey,
 		CompactPrompt:  compact,
+		Label:          label,
 	}
 	if provider.Model == "" {
 		provider.Model = defaultModel
@@ -525,17 +769,21 @@ func OllamaProvider(apiKey, model, baseURL string) (Provider, error) {
 }
 
 func GeminiProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("gemini", apiKey, model, baseURL, "NUBIA_GEMINI_BASE_URL", GeminiBaseURL, GeminiDefaultModel, false, false)
+	return initOpenAICompatibleProvider("gemini", apiKey, model, baseURL, "NUBIA_GEMINI_BASE_URL", GeminiBaseURL, GeminiDefaultModel, false, true)
 }
 
 func GroqProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("groq", apiKey, model, baseURL, "NUBIA_GROQ_BASE_URL", GroqBaseURL, GroqDefaultModel, false, false)
+	return initOpenAICompatibleProvider("groq", apiKey, model, baseURL, "NUBIA_GROQ_BASE_URL", GroqBaseURL, GroqDefaultModel, false, true)
 }
 
 func OpenRouterProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("openrouter", apiKey, model, baseURL, "NUBIA_OPENROUTER_BASE_URL", OpenRouterBaseURL, OpenRouterDefaultModel, false, false)
+	p, err := initOpenAICompatibleProvider("openrouter", apiKey, model, baseURL, "NUBIA_OPENROUTER_BASE_URL", OpenRouterBaseURL, OpenRouterDefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = []string{"openrouter/free", "deepseek/deepseek-chat-v3-0324:free", "qwen/qwen3-coder:free"}
+	}
+	return p, err
 }
 
 func DeepSeekProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("deepseek", apiKey, model, baseURL, "NUBIA_DEEPSEEK_BASE_URL", DeepSeekBaseURL, DeepSeekDefaultModel, false, false)
+	return initOpenAICompatibleProvider("deepseek", apiKey, model, baseURL, "NUBIA_DEEPSEEK_BASE_URL", DeepSeekBaseURL, DeepSeekDefaultModel, false, true)
 }

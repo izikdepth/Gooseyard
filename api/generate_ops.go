@@ -1,12 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -145,6 +151,25 @@ func validText(content string) bool {
 	return true
 }
 
+func isFolderTargetPath(p string) bool {
+	base := path.Base(p)
+	return base != "" && base != "." && base != "/" && !strings.Contains(base, ".")
+}
+
+func contextHasPathOrFolder(contextFiles map[string]struct{}, target string) bool {
+	lower := strings.ToLower(target)
+	if _, ok := contextFiles[lower]; ok {
+		return true
+	}
+	prefix := lower + "/"
+	for existing := range contextFiles {
+		if strings.HasPrefix(existing, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateGenerateOperations(operations []GenerationOperation, mode string, contextFiles map[string]struct{}) ([]GenerationOperation, []string) {
 	valid := make([]GenerationOperation, 0, len(operations))
 	warnings := make([]string, 0)
@@ -152,6 +177,15 @@ func validateGenerateOperations(operations []GenerationOperation, mode string, c
 	limits := generateLimits()
 	total := 0
 	for _, op := range operations {
+		op.Op = strings.ToLower(strings.TrimSpace(op.Op))
+		op.Path = strings.TrimSpace(op.Path)
+		if len(op.Path) > 1 && strings.HasSuffix(op.Path, "/") {
+			op.Path = strings.TrimRight(op.Path, "/")
+		}
+		op.NewPath = strings.TrimSpace(op.NewPath)
+		if len(op.NewPath) > 1 && strings.HasSuffix(op.NewPath, "/") {
+			op.NewPath = strings.TrimRight(op.NewPath, "/")
+		}
 		if len(valid) >= limits.MaxFiles {
 			warnings = append(warnings, "Dropped operation for "+op.Path+": response exceeds the 100-file limit")
 			continue
@@ -165,18 +199,30 @@ func validateGenerateOperations(operations []GenerationOperation, mode string, c
 			warnings = append(warnings, "Dropped operation for "+op.Path+": "+pathError)
 			continue
 		}
-		key := strings.ToLower(op.Path)
+		// Coerce create/update mismatches instead of dropping valid generated files.
+		if mode == "create" && op.Op == "update" {
+			op.Op = "create"
+		} else if mode == "edit" && op.Op == "update" {
+			if _, exists := contextFiles[strings.ToLower(op.Path)]; !exists {
+				op.Op = "create"
+			}
+		}
+		key := op.Op + ":" + strings.ToLower(op.Path)
+		if op.Op == "create" || op.Op == "update" {
+			key = "write:" + strings.ToLower(op.Path)
+		}
 		if _, exists := seen[key]; exists {
 			warnings = append(warnings, "Dropped operation for "+op.Path+": duplicate path (case-insensitive)")
 			continue
 		}
 		seen[key] = struct{}{}
-		if !allowedGenerateFile(op.Path) {
+		isFolderOp := (op.Op == "delete" || op.Op == "rename") && isFolderTargetPath(op.Path)
+		if !isFolderOp && !allowedGenerateFile(op.Path) {
 			warnings = append(warnings, "Dropped operation for "+op.Path+": file type is not allowed")
 			continue
 		}
-		if mode == "edit" && op.Op != "create" {
-			if _, exists := contextFiles[strings.ToLower(op.Path)]; !exists {
+		if mode == "edit" && (op.Op == "delete" || op.Op == "rename") {
+			if !contextHasPathOrFolder(contextFiles, op.Path) {
 				warnings = append(warnings, "Dropped operation for "+op.Path+": edit target was not supplied in context.files")
 				continue
 			}
@@ -186,12 +232,12 @@ func validateGenerateOperations(operations []GenerationOperation, mode string, c
 				warnings = append(warnings, "Dropped operation for "+op.Path+": content is binary or invalid UTF-8")
 				continue
 			}
-			bytes := len([]byte(op.Content))
-			if bytes > limits.MaxFileBytes {
+			bytesLen := len([]byte(op.Content))
+			if bytesLen > limits.MaxFileBytes {
 				warnings = append(warnings, "Dropped operation for "+op.Path+": file exceeds the 256 KB limit")
 				continue
 			}
-			total += bytes
+			total += bytesLen
 			if total > limits.MaxTotalBytes {
 				warnings = append(warnings, "Dropped operation for "+op.Path+": response exceeds the 2 MB total limit")
 				continue
@@ -203,14 +249,12 @@ func validateGenerateOperations(operations []GenerationOperation, mode string, c
 				continue
 			}
 			if pathError := validateGeneratePath(op.NewPath); pathError != "" {
-				warnings = append(warnings, "Dropped operation for "+op.Path+": invalid rename target: "+pathError)
+				warnings = append(warnings, "Dropped operation for "+op.NewPath+": invalid rename target: "+pathError)
 				continue
 			}
-			if mode == "edit" {
-				if _, exists := contextFiles[strings.ToLower(op.Path)]; !exists {
-					warnings = append(warnings, "Dropped operation for "+op.Path+": rename source was not supplied in context.files")
-					continue
-				}
+			if !isFolderOp && !allowedGenerateFile(op.NewPath) {
+				warnings = append(warnings, "Dropped operation for "+op.Path+": rename target file type is not allowed")
+				continue
 			}
 		}
 		valid = append(valid, op)
@@ -226,6 +270,16 @@ func contextFileMap(files []GenerationContextFile) map[string]struct{} {
 	return out
 }
 
+func isTestGnoPath(p string) bool {
+	lower := strings.ToLower(strings.TrimSpace(p))
+	return strings.HasSuffix(lower, "_test.gno") ||
+		strings.HasSuffix(lower, "_filetest.gno") ||
+		strings.HasPrefix(lower, "tests/") ||
+		strings.Contains(lower, "/tests/") ||
+		strings.HasPrefix(lower, "filetests/") ||
+		strings.Contains(lower, "/filetests/")
+}
+
 func primaryLegacyFiles(packagePath string, operations []GenerationOperation) (source, tests string) {
 	finalName := strings.ToLower(packagePathBase(packagePath))
 	if finalName == "" {
@@ -236,31 +290,342 @@ func primaryLegacyFiles(packagePath string, operations []GenerationOperation) (s
 		if op.Op != "create" && op.Op != "update" {
 			continue
 		}
-		if strings.HasSuffix(strings.ToLower(op.Path), "_test.gno") {
+		if isTestGnoPath(op.Path) {
 			continue
 		}
-		if strings.HasPrefix(op.Path, primaryDir) && strings.HasSuffix(strings.ToLower(op.Path), ".gno") && source == "" {
+		if strings.HasPrefix(strings.ToLower(op.Path), primaryDir) && strings.HasSuffix(strings.ToLower(op.Path), ".gno") && source == "" {
 			source = op.Content
+		}
+	}
+	if source == "" {
+		for _, op := range operations {
+			if (op.Op == "create" || op.Op == "update") && !isTestGnoPath(op.Path) && strings.HasSuffix(strings.ToLower(op.Path), ".gno") {
+				source = op.Content
+				break
+			}
 		}
 	}
 	for _, op := range operations {
 		if op.Op != "create" && op.Op != "update" {
 			continue
 		}
-		if strings.HasPrefix(op.Path, primaryDir) && strings.HasSuffix(strings.ToLower(op.Path), "_test.gno") {
+		lower := strings.ToLower(op.Path)
+		if strings.HasSuffix(lower, "_test.gno") && (strings.HasPrefix(lower, "tests/") || strings.HasPrefix(lower, primaryDir) || strings.Contains(lower, "/tests/")) {
 			tests = op.Content
 			break
+		}
+	}
+	if tests == "" {
+		for _, op := range operations {
+			if (op.Op == "create" || op.Op == "update") && strings.HasSuffix(strings.ToLower(op.Path), "_test.gno") {
+				tests = op.Content
+				break
+			}
 		}
 	}
 	return source, tests
 }
 
+func isGoTestFuncName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	if len(name) == len(prefix) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(name[len(prefix):])
+	return !unicode.IsLower(r)
+}
+
+func isTestOnlyImportPath(importPath string) bool {
+	switch strings.Trim(importPath, `"`) {
+	case "testing", "gno.land/p/nt/uassert", "gno.land/p/nt/urequire", "gno.land/p/nt/testutils", "gno.land/p/demo/testutils":
+		return true
+	}
+	return false
+}
+
+func importLocalIdentifier(spec *ast.ImportSpec) string {
+	if spec.Name != nil && spec.Name.Name != "" {
+		return spec.Name.Name
+	}
+	trimmed := strings.Trim(spec.Path.Value, `"`)
+	parts := strings.Split(trimmed, "/")
+	return parts[len(parts)-1]
+}
+
+func bodyUsesIdent(src, ident string) bool {
+	if ident == "_" || ident == "." || ident == "" {
+		return true
+	}
+	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(ident) + `\b`)
+	return pattern.MatchString(src)
+}
+
+func extractMixedTestsFromGno(content, fallbackClause string) (cleanContract string, extractedTest string, changed bool) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "contract.gno", content, parser.ParseComments)
+	if err != nil || file == nil {
+		return content, "", false
+	}
+
+	type span struct{ start, end int }
+	var testSpans []span
+	var testBlocks []string
+	hasTestOnlyImport := false
+	for _, imp := range file.Imports {
+		if isTestOnlyImportPath(imp.Path.Value) {
+			hasTestOnlyImport = true
+		}
+	}
+
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name == nil {
+			continue
+		}
+		name := fn.Name.Name
+		if isGoTestFuncName(name, "Test") || isGoTestFuncName(name, "Benchmark") || isGoTestFuncName(name, "Fuzz") || isGoTestFuncName(name, "Example") {
+			startPos := fn.Pos()
+			if fn.Doc != nil && fn.Doc.Pos() < startPos {
+				startPos = fn.Doc.Pos()
+			}
+			s := fset.Position(startPos).Offset
+			e := fset.Position(fn.End()).Offset
+			if s >= 0 && e <= len(content) && e > s {
+				testSpans = append(testSpans, span{start: s, end: e})
+				testBlocks = append(testBlocks, strings.TrimSpace(content[s:e]))
+			}
+		}
+	}
+
+	if len(testBlocks) == 0 && !hasTestOnlyImport {
+		return content, "", false
+	}
+
+	// Remove test function spans from back to front so offsets stay exact.
+	remaining := content
+	for i := len(testSpans) - 1; i >= 0; i-- {
+		sp := testSpans[i]
+		remaining = remaining[:sp.start] + remaining[sp.end:]
+	}
+
+	// Re-parse remaining contract code to prune unused / test-only imports cleanly.
+	remFset := token.NewFileSet()
+	if remFile, remErr := parser.ParseFile(remFset, "contract.gno", remaining, parser.ParseComments); remErr == nil && remFile != nil {
+		// Build contract source without import decls first to test identifier usage.
+		noImportSrc := remaining
+		for i := len(remFile.Decls) - 1; i >= 0; i-- {
+			gen, ok := remFile.Decls[i].(*ast.GenDecl)
+			if !ok || gen.Tok != token.IMPORT {
+				continue
+			}
+			s := remFset.Position(gen.Pos()).Offset
+			e := remFset.Position(gen.End()).Offset
+			if s >= 0 && e <= len(noImportSrc) && e > s {
+				noImportSrc = noImportSrc[:s] + noImportSrc[e:]
+			}
+		}
+		keptSpecs := make([]string, 0, len(remFile.Imports))
+		for _, imp := range remFile.Imports {
+			if isTestOnlyImportPath(imp.Path.Value) {
+				continue
+			}
+			local := importLocalIdentifier(imp)
+			if bodyUsesIdent(noImportSrc, local) {
+				if imp.Name != nil {
+					keptSpecs = append(keptSpecs, imp.Name.Name+" "+imp.Path.Value)
+				} else {
+					keptSpecs = append(keptSpecs, imp.Path.Value)
+				}
+			}
+		}
+		pkgName := remFile.Name.Name
+		if pkgName == "" {
+			pkgName = fallbackClause
+		}
+		pkgEnd := remFset.Position(remFile.Name.End()).Offset
+		afterPkg := ""
+		if pkgEnd >= 0 && pkgEnd <= len(remaining) {
+			// Strip original import declarations from afterPkg.
+			tail := remaining[pkgEnd:]
+			for i := len(remFile.Decls) - 1; i >= 0; i-- {
+				gen, ok := remFile.Decls[i].(*ast.GenDecl)
+				if !ok || gen.Tok != token.IMPORT {
+					continue
+				}
+				s := remFset.Position(gen.Pos()).Offset - pkgEnd
+				e := remFset.Position(gen.End()).Offset - pkgEnd
+				if s >= 0 && e <= len(tail) && e > s {
+					tail = tail[:s] + tail[e:]
+				}
+			}
+			afterPkg = strings.TrimSpace(tail)
+		}
+		var cb strings.Builder
+		cb.WriteString("package ")
+		cb.WriteString(pkgName)
+		cb.WriteString("\n")
+		if len(keptSpecs) == 1 {
+			cb.WriteString("\nimport ")
+			cb.WriteString(keptSpecs[0])
+			cb.WriteString("\n")
+		} else if len(keptSpecs) > 1 {
+			cb.WriteString("\nimport (\n")
+			for _, spec := range keptSpecs {
+				cb.WriteString("\t")
+				cb.WriteString(spec)
+				cb.WriteString("\n")
+			}
+			cb.WriteString(")\n")
+		}
+		if afterPkg != "" {
+			cb.WriteString("\n")
+			cb.WriteString(afterPkg)
+			cb.WriteString("\n")
+		}
+		contractCandidate := cb.String()
+		if formatted, fmtErr := format.Source([]byte(contractCandidate)); fmtErr == nil {
+			cleanContract = string(formatted)
+		} else {
+			cleanContract = contractCandidate
+		}
+	} else {
+		cleanContract = strings.TrimSpace(remaining) + "\n"
+	}
+
+	if len(testBlocks) == 0 {
+		return cleanContract, "", true
+	}
+
+	joinedTests := strings.Join(testBlocks, "\n\n")
+	testImports := make([]string, 0, len(file.Imports)+1)
+	seenImp := make(map[string]struct{})
+	for _, imp := range file.Imports {
+		local := importLocalIdentifier(imp)
+		if bodyUsesIdent(joinedTests, local) {
+			spec := imp.Path.Value
+			if imp.Name != nil {
+				spec = imp.Name.Name + " " + imp.Path.Value
+			}
+			if _, ok := seenImp[spec]; !ok {
+				seenImp[spec] = struct{}{}
+				testImports = append(testImports, spec)
+			}
+		}
+	}
+	if bodyUsesIdent(joinedTests, "testing") {
+		if _, ok := seenImp[`"testing"`]; !ok {
+			testImports = append([]string{`"testing"`}, testImports...)
+		}
+	}
+	pkgName := file.Name.Name
+	if pkgName == "" {
+		pkgName = fallbackClause
+	}
+	var tb strings.Builder
+	tb.WriteString("package ")
+	tb.WriteString(pkgName)
+	tb.WriteString("\n")
+	if len(testImports) == 1 {
+		tb.WriteString("\nimport ")
+		tb.WriteString(testImports[0])
+		tb.WriteString("\n")
+	} else if len(testImports) > 1 {
+		tb.WriteString("\nimport (\n")
+		for _, spec := range testImports {
+			tb.WriteString("\t")
+			tb.WriteString(spec)
+			tb.WriteString("\n")
+		}
+		tb.WriteString(")\n")
+	}
+	tb.WriteString("\n")
+	tb.WriteString(joinedTests)
+	tb.WriteString("\n")
+	testCandidate := tb.String()
+	if formatted, fmtErr := format.Source([]byte(testCandidate)); fmtErr == nil {
+		extractedTest = string(formatted)
+	} else {
+		extractedTest = testCandidate
+	}
+	return cleanContract, extractedTest, true
+}
+
+func canonicalTestPath(sourceOrTestPath, packagePath string) string {
+	base := path.Base(sourceOrTestPath)
+	lower := strings.ToLower(base)
+	if strings.HasSuffix(lower, "_filetest.gno") {
+		return sourceOrTestPath
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if strings.HasSuffix(strings.ToLower(stem), "_test") {
+		return "tests/" + base
+	}
+	if stem == "" {
+		stem = packageClauseFor(packagePath)
+	}
+	return "tests/" + stem + "_test.gno"
+}
+
+func mergeGnoTestContent(existing, extra string) string {
+	if strings.TrimSpace(existing) == "" {
+		return extra
+	}
+	if strings.TrimSpace(extra) == "" {
+		return existing
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "extra_test.gno", extra, parser.ParseComments)
+	if err != nil || f == nil {
+		return strings.TrimRight(existing, "\n") + "\n\n" + strings.TrimSpace(extra) + "\n"
+	}
+	var funcs []string
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		startPos := fn.Pos()
+		if fn.Doc != nil && fn.Doc.Pos() < startPos {
+			startPos = fn.Doc.Pos()
+		}
+		s := fset.Position(startPos).Offset
+		e := fset.Position(fn.End()).Offset
+		if s >= 0 && e <= len(extra) && e > s {
+			funcs = append(funcs, strings.TrimSpace(extra[s:e]))
+		}
+	}
+	if len(funcs) == 0 {
+		return existing
+	}
+	merged := strings.TrimRight(existing, "\n") + "\n\n" + strings.Join(funcs, "\n\n") + "\n"
+	if formatted, fmtErr := format.Source([]byte(merged)); fmtErr == nil {
+		return string(formatted)
+	}
+	return merged
+}
+
 func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationOperation) ([]GenerationOperation, []string, []GenerationDiagnostic) {
 	finalName := packagePathBase(packagePath)
+	clause := packageClauseFor(packagePath)
 	warnings := make([]string, 0)
 	diagnostics := make([]GenerationDiagnostic, 0)
 	moduleName := strings.TrimSpace(packagePath)
-	normalized := make([]GenerationOperation, 0, len(operations)+1)
+	normalized := make([]GenerationOperation, 0, len(operations)+2)
+	pendingTests := make(map[string]GenerationOperation)
+	var pendingTestOrder []string
+
+	addOrMergeTestOp := func(op GenerationOperation) {
+		key := strings.ToLower(op.Path)
+		if prev, exists := pendingTests[key]; exists {
+			prev.Content = mergeGnoTestContent(prev.Content, op.Content)
+			pendingTests[key] = prev
+			return
+		}
+		pendingTests[key] = op
+		pendingTestOrder = append(pendingTestOrder, key)
+	}
 
 	for _, op := range operations {
 		if op.Op == "create" || op.Op == "update" {
@@ -269,8 +634,42 @@ func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationO
 				warnings = append(warnings, "The model supplied gnomod.toml; Nubia replaced it with the server-managed module file.")
 				continue
 			}
+			// Relocate newly created unit tests out of the contract folder into tests/.
+			if op.Op == "create" && strings.HasSuffix(lower, "_test.gno") && !strings.HasSuffix(lower, "_filetest.gno") && !strings.HasPrefix(lower, "tests/") && !strings.Contains(lower, "/tests/") {
+				op.Path = canonicalTestPath(op.Path, packagePath)
+				if op.Reason == "" {
+					op.Reason = "Contract unit tests"
+				}
+				addOrMergeTestOp(op)
+				continue
+			}
+			if strings.HasPrefix(lower, "tests/") && strings.HasSuffix(lower, "_test.gno") {
+				addOrMergeTestOp(op)
+				continue
+			}
+			// Strip any test functions or "testing" imports mixed into a contract .gno file.
+			if strings.HasSuffix(lower, ".gno") && !isTestGnoPath(op.Path) {
+				cleanSrc, extractedTests, changed := extractMixedTestsFromGno(op.Content, clause)
+				if changed {
+					op.Content = cleanSrc
+					if extractedTests != "" {
+						testPath := canonicalTestPath(op.Path, packagePath)
+						warnings = append(warnings, "Separated embedded unit tests from "+op.Path+" into "+testPath+".")
+						addOrMergeTestOp(GenerationOperation{
+							Op:      "create",
+							Path:    testPath,
+							Content: extractedTests,
+							Reason:  "Unit tests separated from smart contract source",
+						})
+					}
+				}
+			}
 		}
 		normalized = append(normalized, op)
+	}
+
+	for _, key := range pendingTestOrder {
+		normalized = append(normalized, pendingTests[key])
 	}
 
 	if finalName != "" {
@@ -286,8 +685,8 @@ func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationO
 		lower := strings.ToLower(op.Path)
 		if strings.HasSuffix(lower, ".gno") {
 			match := packageClausePattern.FindStringSubmatch(op.Content)
-			if match != nil && finalName != "" && match[1] != packageClauseFor(packagePath) {
-				diagnostics = append(diagnostics, GenerationDiagnostic{Path: op.Path, Line: 1, Severity: "warning", Message: "Package clause " + match[1] + " does not match package name " + packageClauseFor(packagePath) + "."})
+			if match != nil && finalName != "" && match[1] != clause {
+				diagnostics = append(diagnostics, GenerationDiagnostic{Path: op.Path, Line: 1, Severity: "warning", Message: "Package clause " + match[1] + " does not match package name " + clause + "."})
 			}
 		}
 	}
@@ -434,23 +833,215 @@ func stripFencesFromContent(content string) string {
 	return strings.TrimSpace(content)
 }
 
-func parseGeneratedOperations(raw string) (parsedGenerationEnvelope, string, error) {
-	clean := stripMarkdownFences(raw)
+var delimitedDeletePattern = regexp.MustCompile(`(?m)^===\s*DELETE:\s*([^\n|]+?)(?:\s*\|\s*reason:\s*([^\n=]*?))?\s*===\s*$`)
+var fencedJSONPattern = regexp.MustCompile("(?is)`{3}(?:json)?\\s*(\\{.*?\\})\\s*`{3}")
+var trailingCommaPattern = regexp.MustCompile(`,(\s*[}\]])`)
+
+// sanitizeLooseJSON escapes raw control characters (\n, \r, \t) emitted inside
+// JSON string literals by local/open-weight models and strips trailing commas.
+func sanitizeLooseJSON(input string) string {
+	var out bytes.Buffer
+	out.Grow(len(input) + 64)
+	inString := false
+	escaped := false
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if inString {
+			if escaped {
+				out.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				out.WriteByte(ch)
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				out.WriteByte(ch)
+				inString = false
+				continue
+			}
+			switch ch {
+			case '\n':
+				out.WriteString(`\n`)
+			case '\r':
+				out.WriteString(`\r`)
+			case '\t':
+				out.WriteString(`\t`)
+			default:
+				if ch < 0x20 {
+					fmt.Fprintf(&out, `\u%04x`, ch)
+				} else {
+					out.WriteByte(ch)
+				}
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+		}
+		out.WriteByte(ch)
+	}
+	return trailingCommaPattern.ReplaceAllString(out.String(), "$1")
+}
+
+func tryUnmarshalEnvelope(candidate string) (parsedGenerationEnvelope, error) {
 	var envelope parsedGenerationEnvelope
+	if err := json.Unmarshal([]byte(candidate), &envelope); err == nil && envelope.Operations != nil {
+		return envelope, nil
+	}
+	sanitized := sanitizeLooseJSON(candidate)
+	var fallback parsedGenerationEnvelope
+	if err := json.Unmarshal([]byte(sanitized), &fallback); err != nil {
+		return parsedGenerationEnvelope{}, err
+	}
+	if fallback.Operations == nil {
+		return parsedGenerationEnvelope{}, fmt.Errorf("JSON object has no operations array")
+	}
+	return fallback, nil
+}
+
+var fencedGnoBlockPattern = regexp.MustCompile("(?is)`{3}(?:gno|go)\\s*(.*?)`{3}")
+
+// salvageCompletedJSONOperations extracts complete {"op":...,"path":...} objects
+// from an "operations": [ ... ] array even when a slow/token-capped model was
+// truncated before closing the final array/envelope.
+func salvageCompletedJSONOperations(raw string) []GenerationOperation {
+	sanitized := sanitizeLooseJSON(raw)
+	opsIdx := strings.Index(sanitized, `"operations"`)
+	if opsIdx < 0 {
+		return nil
+	}
+	arrStart := strings.Index(sanitized[opsIdx:], "[")
+	if arrStart < 0 {
+		return nil
+	}
+	slice := sanitized[opsIdx+arrStart+1:]
+	var rescued []GenerationOperation
+	inString := false
+	escaped := false
+	depth := 0
+	objStart := -1
+	for i := 0; i < len(slice); i++ {
+		ch := slice[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			if depth == 0 {
+				objStart = i
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && objStart >= 0 {
+					var op GenerationOperation
+					if err := json.Unmarshal([]byte(slice[objStart:i+1]), &op); err == nil && strings.TrimSpace(op.Path) != "" && strings.TrimSpace(op.Op) != "" {
+						rescued = append(rescued, op)
+					}
+					objStart = -1
+				}
+			}
+		case ']':
+			if depth == 0 {
+				return rescued
+			}
+		}
+	}
+	return rescued
+}
+
+func extractFencedGnoOperations(raw, packagePath string) []GenerationOperation {
+	finalName := packagePathBase(packagePath)
+	if finalName == "" {
+		finalName = "realm"
+	}
+	matches := fencedGnoBlockPattern.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	ops := make([]GenerationOperation, 0, len(matches))
+	contractIdx := 0
+	testIdx := 0
+	for _, m := range matches {
+		code := strings.TrimSpace(m[1])
+		if !packageClausePattern.MatchString(code) {
+			continue
+		}
+		isTest := strings.Contains(code, `"testing"`) || strings.Contains(code, "func Test")
+		var filePath, reason string
+		if isTest {
+			testIdx++
+			if testIdx == 1 {
+				filePath = "tests/" + finalName + "_test.gno"
+			} else {
+				filePath = fmt.Sprintf("tests/%s_%d_test.gno", finalName, testIdx)
+			}
+			reason = "Unit tests extracted from code block"
+		} else {
+			contractIdx++
+			if contractIdx == 1 {
+				filePath = finalName + "/" + finalName + ".gno"
+			} else {
+				filePath = fmt.Sprintf("%s/%s_%d.gno", finalName, finalName, contractIdx)
+			}
+			reason = "Smart contract extracted from code block"
+		}
+		ops = append(ops, GenerationOperation{
+			Op:      "create",
+			Path:    filePath,
+			Content: code,
+			Reason:  reason,
+		})
+	}
+	return ops
+}
+
+func parseGeneratedOperations(raw string) (parsedGenerationEnvelope, string, error) {
+	return parseGeneratedOperationsWithPackage(raw, "")
+}
+
+func parseGeneratedOperationsWithPackage(raw, packagePath string) (parsedGenerationEnvelope, string, error) {
+	withoutThink := stripThinkingBlocks(strings.TrimSpace(raw))
 	var parseErr error
 
+	if fencedMatches := fencedJSONPattern.FindAllStringSubmatch(withoutThink, -1); len(fencedMatches) > 0 {
+		for _, m := range fencedMatches {
+			if env, err := tryUnmarshalEnvelope(strings.TrimSpace(m[1])); err == nil {
+				return env, "json", nil
+			} else {
+				parseErr = err
+			}
+		}
+	}
+
+	clean := stripMarkdownFences(withoutThink)
 	objectStart := strings.Index(clean, "{")
 	objectEnd := strings.LastIndex(clean, "}")
 	if objectStart >= 0 && objectEnd > objectStart {
 		candidate := clean[objectStart : objectEnd+1]
-		if err := json.Unmarshal([]byte(candidate), &envelope); err == nil && envelope.Operations != nil {
-			return envelope, "json", nil
-		} else if err != nil {
-			parseErr = err
+		if env, err := tryUnmarshalEnvelope(candidate); err == nil {
+			return env, "json", nil
 		} else {
-			parseErr = fmt.Errorf("JSON object has no operations array")
+			parseErr = err
 		}
-	} else {
+	} else if parseErr == nil {
 		parseErr = fmt.Errorf("no JSON object found")
 	}
 
@@ -461,9 +1052,29 @@ func parseGeneratedOperations(raw string) (parsedGenerationEnvelope, string, err
 			Op: "create", Path: strings.TrimSpace(match[1]), Content: stripFencesFromContent(match[3]), Reason: strings.TrimSpace(match[2]),
 		})
 	}
+	for _, delMatch := range delimitedDeletePattern.FindAllStringSubmatch(clean, -1) {
+		reason := ""
+		if len(delMatch) > 2 {
+			reason = strings.TrimSpace(delMatch[2])
+		}
+		operations = append(operations, GenerationOperation{
+			Op: "delete", Path: strings.TrimSpace(delMatch[1]), Reason: reason,
+		})
+	}
 	if len(operations) > 0 {
 		return parsedGenerationEnvelope{Operations: operations}, "delimited", nil
 	}
+
+	// Salvage complete operation objects from truncated JSON envelopes.
+	if rescued := salvageCompletedJSONOperations(withoutThink); len(rescued) > 0 {
+		return parsedGenerationEnvelope{Operations: rescued}, "partial_json", nil
+	}
+
+	// Salvage Gno files if the model answered with ```gno code fences instead of JSON.
+	if fencedOps := extractFencedGnoOperations(withoutThink, packagePath); len(fencedOps) > 0 {
+		return parsedGenerationEnvelope{Operations: fencedOps}, "fenced_gno", nil
+	}
+
 	if parseErr == nil {
 		parseErr = fmt.Errorf("no delimited files found")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -997,5 +998,244 @@ func TestHealthPreflightAllowsNubiaClientHeader(t *testing.T) {
 	allowedHeaders := strings.ToLower(res.Header().Get("Access-Control-Allow-Headers"))
 	if !strings.Contains(allowedHeaders, "x-nubia-client") {
 		t.Fatalf("expected x-nubia-client in allowed headers, got %q", res.Header().Get("Access-Control-Allow-Headers"))
+	}
+}
+
+func TestSplitMixedContractAndTestCode(t *testing.T) {
+	mixed := `package vault
+
+import (
+	"strconv"
+	"testing"
+)
+
+var total int
+
+func Deposit(cur realm, amount int) string {
+	total += amount
+	return strconv.Itoa(total)
+}
+
+func TestDeposit(t *testing.T) {
+	got := Deposit(cross, 5)
+	if got != "5" {
+		t.Fatalf("unexpected %s", got)
+	}
+}
+`
+	ops := []GenerationOperation{
+		{Op: "create", Path: "vault/vault.gno", Content: mixed, Reason: "mixed output"},
+	}
+	normalized, warnings, _ := normalizeGeneratedPackageFiles("gno.land/r/demo/vault", ops)
+
+	var contractOp, testOp *GenerationOperation
+	for i := range normalized {
+		switch normalized[i].Path {
+		case "vault/vault.gno":
+			contractOp = &normalized[i]
+		case "tests/vault_test.gno":
+			testOp = &normalized[i]
+		}
+	}
+	if contractOp == nil {
+		t.Fatalf("missing contract op in %#v", normalized)
+	}
+	if testOp == nil {
+		t.Fatalf("expected extracted test op at tests/vault_test.gno, got %#v", normalized)
+	}
+	if strings.Contains(contractOp.Content, "TestDeposit") || strings.Contains(contractOp.Content, `"testing"`) {
+		t.Fatalf("contract still contains test code:\n%s", contractOp.Content)
+	}
+	if !strings.Contains(contractOp.Content, `"strconv"`) || !strings.Contains(contractOp.Content, "func Deposit") {
+		t.Fatalf("contract lost production code:\n%s", contractOp.Content)
+	}
+	if !strings.Contains(testOp.Content, `"testing"`) || !strings.Contains(testOp.Content, "func TestDeposit") {
+		t.Fatalf("extracted test file missing test function:\n%s", testOp.Content)
+	}
+	if len(warnings) == 0 {
+		t.Fatalf("expected warning explaining automatic test separation")
+	}
+}
+
+func TestValidateOperationsFolderDeleteAndEditCoercion(t *testing.T) {
+	ctxMap := contextFileMap([]GenerationContextFile{
+		{Path: "old_vault/old.gno", Content: "package old_vault"},
+	})
+	ops := []GenerationOperation{
+		{Op: "update", Path: "cosmic_vault/token.gno", Content: "package cosmic_vault\nfunc Balance() int { return 0 }"},
+		{Op: "delete", Path: "old_vault"},
+	}
+	valid, warnings := validateGenerateOperations(ops, "edit", ctxMap)
+	if len(valid) != 2 {
+		t.Fatalf("expected both update->create coercion and folder delete to pass, got valid=%#v warnings=%#v", valid, warnings)
+	}
+	if valid[0].Op != "create" || valid[1].Op != "delete" || valid[1].Path != "old_vault" {
+		t.Fatalf("unexpected validated operations: %#v", valid)
+	}
+}
+
+func TestParseLooseJSONAndDeployStripsTests(t *testing.T) {
+	raw := "```json\n{\"summary\":\"ok\",\"operations\":[{\"op\":\"create\",\"path\":\"vault/vault.gno\",\"content\":\"package vault\nfunc One() int { return 1 }\",\"reason\":\"contract\",}]}\n```"
+	parsed, format, err := parseGeneratedOperations(raw)
+	if err != nil || format != "json" || len(parsed.Operations) != 1 {
+		t.Fatalf("expected loose JSON with literal newline & trailing comma to parse, format=%q err=%v", format, err)
+	}
+
+	deployFiles := normalizedDeployFiles(DeployPrepareRequest{
+		Files: []DeployProjectFile{
+			{Name: "vault.gno", Body: "package vault"},
+			{Name: "vault_test.gno", Body: "package vault"},
+			{Name: "tests/vault_test.gno", Body: "package vault"},
+			{Name: "gnomod.toml", Body: "module = \"gno.land/r/demo/vault\"\ngno = \"0.9\"\n"},
+		},
+	})
+	if len(deployFiles) != 2 {
+		t.Fatalf("expected test files stripped from deployment payload, got %#v", deployFiles)
+	}
+}
+
+func TestSalvageTruncatedJSONAndFencedGnoBlocks(t *testing.T) {
+	truncated := `{"summary":"partial","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault\nfunc Hold() int { return 7 }","reason":"contract"},{"op":"create","path":"tests/vault_test.gno","content":"package vault\nfunc TestHold`
+	parsed, format, err := parseGeneratedOperationsWithPackage(truncated, "gno.land/r/demo/vault")
+	if err != nil || format != "partial_json" || len(parsed.Operations) != 1 || parsed.Operations[0].Path != "vault/vault.gno" {
+		t.Fatalf("expected completed first file salvaged from truncated JSON, got format=%q err=%v ops=%#v", format, err, parsed.Operations)
+	}
+
+	fenced := "Here is your contract:\n```gno\npackage vault\n\nfunc Hold() int { return 7 }\n```\nAnd tests:\n```gno\npackage vault\n\nimport \"testing\"\n\nfunc TestHold(t *testing.T) {}\n```"
+	fencedParsed, fencedFmt, fencedErr := parseGeneratedOperationsWithPackage(fenced, "gno.land/r/demo/vault")
+	if fencedErr != nil || fencedFmt != "fenced_gno" || len(fencedParsed.Operations) != 2 {
+		t.Fatalf("expected fenced gno extraction to produce contract + test ops, got format=%q err=%v ops=%#v", fencedFmt, fencedErr, fencedParsed.Operations)
+	}
+	if fencedParsed.Operations[0].Path != "vault/vault.gno" || fencedParsed.Operations[1].Path != "tests/vault_test.gno" {
+		t.Fatalf("unexpected fenced operation paths: %#v", fencedParsed.Operations)
+	}
+}
+
+func TestAllSupportedProvidersEndToEndMocked(t *testing.T) {
+	t.Setenv("NUBIA_AUTO_TEST", "0")
+	const validOpsJSON = `{"summary":"generated vault","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault\n\nfunc Hello() string { return \"ok\" }\n","reason":"contract"}]}`
+	const auditJSON = `{"findings":[{"severity":"low","title":"Info note","description":"All checks good","line":1,"suggested_fix":"None"}]}`
+
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(validOpsJSON)
+			fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":%s}]},\"finishReason\":\"STOP\"}]}\n\n", payload)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		payload, _ := json.Marshal(auditJSON)
+		fmt.Fprintf(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":%s}]}}]}`, payload)
+	}))
+	defer geminiSrv.Close()
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Stream {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			payload, _ := json.Marshal(validOpsJSON)
+			fmt.Fprintf(w, "{\"message\":{\"role\":\"assistant\",\"content\":%s},\"done\":true}\n", payload)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		payload, _ := json.Marshal(auditJSON)
+		fmt.Fprintf(w, `{"message":{"role":"assistant","content":%s},"done":true}`, payload)
+	}))
+	defer ollamaSrv.Close()
+
+	openAICompatMock := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Stream bool `json:"stream"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				payload, _ := json.Marshal(validOpsJSON)
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\n", payload)
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			payload, _ := json.Marshal(auditJSON)
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%s}}]}`, payload)
+		}))
+	}
+	deepseekSrv := openAICompatMock()
+	defer deepseekSrv.Close()
+	groqSrv := openAICompatMock()
+	defer groqSrv.Close()
+	openrouterSrv := openAICompatMock()
+	defer openrouterSrv.Close()
+	quavenceSrv := openAICompatMock()
+	defer quavenceSrv.Close()
+	openaiSrv := openAICompatMock()
+	defer openaiSrv.Close()
+
+	claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(validOpsJSON)
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-5-5\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", payload)
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		payload, _ := json.Marshal(auditJSON)
+		fmt.Fprintf(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","stop_reason":"end_turn","content":[{"type":"text","text":%s}],"usage":{"input_tokens":1,"output_tokens":1}}`, payload)
+	}))
+	defer claudeSrv.Close()
+
+	t.Setenv("NUBIA_GEMINI_BASE_URL", geminiSrv.URL)
+	t.Setenv("NUBIA_OLLAMA_BASE_URL", ollamaSrv.URL)
+	t.Setenv("NUBIA_DEEPSEEK_BASE_URL", deepseekSrv.URL)
+	t.Setenv("NUBIA_GROQ_BASE_URL", groqSrv.URL)
+	t.Setenv("NUBIA_OPENROUTER_BASE_URL", openrouterSrv.URL)
+	t.Setenv("NUBIA_QUAVENCE_BASE_URL", quavenceSrv.URL)
+	t.Setenv("NUBIA_OPENAI_BASE_URL", openaiSrv.URL)
+	t.Setenv("NUBIA_ANTHROPIC_BASE_URL", claudeSrv.URL)
+
+	server := New(nil)
+	for _, tc := range []struct {
+		provider string
+		apiKey   string
+	}{
+		{"gemini", "gem-key"},
+		{"ollama", ""},
+		{"deepseek", "ds-key"},
+		{"groq", "gsk-key"},
+		{"openrouter", "or-key"},
+		{"quavence", "qvnc-key"},
+		{"openai", "sk-key"},
+		{"claude", "sk-ant"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			streamPayload := fmt.Sprintf(`{"network":"onyx-1","name":"vault","package_path":"gno.land/r/demo/vault","prompt":"Create a vault realm","provider":%q,"api_key":%q}`, tc.provider, tc.apiKey)
+			streamReq := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(streamPayload))
+			streamReq.Header.Set("Accept", "text/event-stream")
+			streamRes := httptest.NewRecorder()
+			server.ServeHTTP(streamRes, streamReq)
+			if !strings.Contains(streamRes.Body.String(), `"status":"generated"`) || !strings.Contains(streamRes.Body.String(), `"vault/vault.gno"`) {
+				t.Fatalf("%s streaming generation failed (code=%d): %s", tc.provider, streamRes.Code, streamRes.Body.String())
+			}
+
+			chatPayload := fmt.Sprintf(`{"provider":%q,"api_key":%q,"prompt":"Audit the following Gno smart contract source as a security reviewer. Return ONLY valid JSON: {\"findings\":[...]}"}`, tc.provider, tc.apiKey)
+			chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(chatPayload))
+			chatReq.Header.Set("Content-Type", "application/json")
+			chatRes := httptest.NewRecorder()
+			server.ServeHTTP(chatRes, chatReq)
+			if chatRes.Code != http.StatusOK || !strings.Contains(chatRes.Body.String(), "findings") {
+				t.Fatalf("%s /api/chat failed (code=%d): %s", tc.provider, chatRes.Code, chatRes.Body.String())
+			}
+		})
 	}
 }

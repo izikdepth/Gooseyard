@@ -1,6 +1,11 @@
 package openai
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -77,5 +82,99 @@ func TestAffordableAndLocalProviders(t *testing.T) {
 	deepseek, err := DeepSeekProvider("ds-test", "", "")
 	if err != nil || deepseek.endpoint() != "https://api.deepseek.com/v1/chat/completions" {
 		t.Fatalf("unexpected DeepSeek config: %#v err=%v", deepseek, err)
+	}
+}
+
+func TestStreamChatHandlesFinishReasonStopAndEOFWithoutDoubleNewline(t *testing.T) {
+	// Case 1: Gemini-style HTTP/2 SSE stream ending after finish_reason:"stop" with no [DONE].
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"package vault\\n\"},\"finish_reason\":null}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"func Ok() {}\"},\"finish_reason\":\"stop\"}]}\n")
+	}))
+	defer geminiSrv.Close()
+
+	gemini, err := GeminiProvider("gem-test-key", "gemini-2.5-flash", geminiSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamed strings.Builder
+	full, err := gemini.StreamChat(context.Background(), "prompt", func(chunk string) error {
+		streamed.WriteString(chunk)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected Gemini finish_reason:stop stream to succeed, got err=%v", err)
+	}
+	if full != "package vault\nfunc Ok() {}" || streamed.String() != full {
+		t.Fatalf("unexpected Gemini stream output: full=%q streamed=%q", full, streamed.String())
+	}
+
+	// Case 2: Stream ending with data: [DONE] right before EOF without trailing blank line.
+	doneEOFSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]")
+	}))
+	defer doneEOFSrv.Close()
+
+	p, _ := OpenAIProvider("sk-test", "gpt-6", doneEOFSrv.URL)
+	out, err := p.StreamChat(context.Background(), "prompt", func(string) error { return nil })
+	if err != nil || out != "hello" {
+		t.Fatalf("expected EOF [DONE] flush to succeed, got out=%q err=%v", out, err)
+	}
+}
+
+func TestParseAPIErrorFormatsAnd404ModelDiscoveryFallback(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"error":{"message":"invalid model id"}}`, "invalid model id"},
+		{`{"error":"model \"x\" not found"}`, `model "x" not found`},
+		{`[{"error":{"code":404,"message":"models/gemini-old is not found"}}]`, "models/gemini-old is not found"},
+		{`{"message":"rate limit exceeded"}`, "rate limit exceeded"},
+	}
+	for _, tc := range cases {
+		if got := ParseAPIError(http.StatusNotFound, []byte(tc.raw)); got != tc.want {
+			t.Fatalf("ParseAPIError(%s) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"text-embedding-3-small"},{"id":"openrouter/free"}]}`))
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["model"] == "rotated:free" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"No endpoints found for rotated:free"}}`))
+			return
+		}
+		if req["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"complete ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	or, err := OpenRouterProvider("or-key", "rotated:free", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamOut, err := or.StreamText(context.Background(), "prompt", func(string) error { return nil })
+	if err != nil || streamOut != "recovered" {
+		t.Fatalf("expected OpenRouter 404 discovery in StreamText to recover, got out=%q err=%v", streamOut, err)
+	}
+	compOut, err := or.Complete(context.Background(), "prompt")
+	if err != nil || compOut != "complete ok" {
+		t.Fatalf("expected cached fallback Complete to succeed, got out=%q err=%v", compOut, err)
 	}
 }

@@ -1,19 +1,15 @@
 import { chat } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261203-providers2";
+import * as providers from "../providers.js?v=20261203-v6";
 import { openFixReview } from "../fix-review.js";
-import { ensureTree, syncLegacySource } from "../files/model.js";
+import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261203-v6";
 
 export function renderAudit(container, project) {
   ensureTree(project);
   syncLegacySource(project);
-  const auditedFile =
-    project.tree.files.find((file) => file.path === "realm.gno") ||
-    project.tree.files.find((file) => /\.gno$/i.test(file.path)) ||
-    project.tree.files[0] ||
-    null;
+  const auditedFile = primaryContractFile(project);
   const auditedLabel = auditedFile?.path || "realm.gno";
 
   const providerOptions = Object.entries(providers.PROVIDER_PRESETS)
@@ -107,12 +103,19 @@ export function renderAudit(container, project) {
     results.innerHTML =
       '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Checking source for security findings…</p>';
 
+    const testContext = project.tree.files
+      .filter((file) => isTestFile(file.path) && /\.gno$/i.test(file.path))
+      .map((file) => `// --- ${file.path} ---\n${file.content}`)
+      .join("\n\n");
+    const testSection = testContext
+      ? `\n\nCompanion unit tests (verify coverage and edge cases; report line numbers against Contract Source only):\n${testContext}`
+      : "";
     const prompt = `Audit the following Gno smart contract source as a security reviewer.
 Return ONLY valid JSON in this exact shape:
 {"findings":[{"severity":"critical|high|medium|low|info","title":"short title","description":"specific explanation","line":12,"suggested_fix":"recommended fix"}]}
 Use line 0 if no line is known. Do not include markdown fences or any text outside the JSON object.
 
-Source:\n${source.value}`;
+Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
 
     try {
       const response = await chat({ provider, api_key: apiKey, prompt });

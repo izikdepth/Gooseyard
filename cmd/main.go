@@ -13,7 +13,6 @@ import (
 	nubiagno "Nubia/gno"
 	"Nubia/llm"
 	"Nubia/mcp"
-	openaiprovider "Nubia/openai"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -79,6 +78,10 @@ func run(ctx context.Context, args []string) error {
 		})
 	}
 
+	type chatProvider interface {
+		Chat(context.Context, string, []llm.Tool, *mcp.Client, int) (string, error)
+	}
+
 	switch typedProvider := provider.(type) {
 	case claude.Provider:
 		anthropicClient := typedProvider.Client()
@@ -131,7 +134,7 @@ func run(ctx context.Context, args []string) error {
 			)
 		}
 		return fmt.Errorf("exceeded tool loop limit of %d turns", maxToolTurns)
-	case openaiprovider.Provider:
+	case chatProvider:
 		text, err := typedProvider.Chat(ctx, prompt, modelTools, client, maxToolTurns)
 		if err != nil {
 			return err

@@ -17,6 +17,7 @@ Design, implement, and explain applications built with Gno.land, reusing verifie
 
 - Follow existing project conventions.
 - Prefer small, understandable changes.
+- Strictly separate smart contract source files (`<package>/<package>.gno`) from unit test files (`tests/<package>_test.gno`). Never import `"testing"` or define `Test*` / `Benchmark*` functions inside contract `.gno` files; tests are only used for testing and auditing, never deployed on-chain.
 - Consider state ownership, caller identity, authorization, realm boundaries, and untrusted inputs.
 - Do not assume a stateful realm is interchangeable with a pure importable package.
 - Avoid unrelated refactoring and unnecessary dependencies.
