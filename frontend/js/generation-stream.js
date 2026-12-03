@@ -1,5 +1,5 @@
 import * as storage from "./storage.js";
-import { ensureTree, validatePath, validateProject, upsertFile, deleteFile, renamePath, getFile } from "./files/model.js";
+import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js";
 
 // Tracks only genuinely in-flight AI generation requests in this browser tab.
 // Persisted or orphaned `status === "generating"` drafts without an active entry
@@ -238,29 +238,36 @@ export async function saveDraftAtomically(project, operations, requestId = null)
   if (requestId && draft.requestId !== requestId) {
     throw new Error("Ignored stale generation result because a newer request is active.");
   }
-  if (draft.status !== "completed") throw new Error("The generation is not complete and cannot be saved.");
+  // `create.js` marks the draft "saving" right before calling this; both states are valid here.
+  if (draft.status !== "completed" && draft.status !== "saving") {
+    throw new Error(`The generation is not complete and cannot be saved (status: ${draft.status}).`);
+  }
 
-  const savedTree = draft.baselineTree ? JSON.parse(draft.baselineTree) : JSON.parse(JSON.stringify(project.tree));
-  const candidate = JSON.parse(JSON.stringify(project));
-  candidate.tree = savedTree;
+  const baselineTree = draft.baselineTree ? JSON.parse(draft.baselineTree) : null;
+  // Start from the CURRENT tree so files the user created or edited while the AI
+  // was streaming are kept; only paths the AI touches are conflict-checked.
+  const candidate = JSON.parse(JSON.stringify({ ...project, generationDraft: undefined }));
   ensureTree(candidate);
 
   for (const op of operations) {
     const pathError = validatePath(op.path);
     if (pathError) throw new Error(pathError);
+    const baselineFile = baselineTree ? getFile({ tree: baselineTree }, op.path) : null;
+    const currentFile = getFile(project, op.path);
+    if (baselineFile && currentFile && baselineFile.content !== currentFile.content) {
+      throw new Error(`A user edit changed ${op.path} while generation was running. Discard the draft or retry.`);
+    }
     if (op.op === "create" || op.op === "update") {
       if (typeof op.content !== "string") throw new Error(`AI operation ${op.path} needs text content.`);
-      const baselineFile = getFile({ tree: savedTree }, op.path);
-      const currentFile = getFile(project, op.path);
-      if (baselineFile && currentFile && baselineFile.content !== currentFile.content) {
-        throw new Error(`A user edit changed ${op.path} while generation was running. Discard the draft or retry.`);
-      }
-      upsertFile(candidate, op.path, op.content, "ai");
+      const file = upsertFile(candidate, op.path, op.content, "ai");
+      file.modified = false;
+      file.aiNewUntilViewed = true;
+      if (op.reason) file.reason = op.reason;
     } else if (op.op === "rename") {
       if (!op.newPath || validatePath(op.newPath)) throw new Error(`Invalid rename target: ${op.newPath || "empty"}`);
       renamePath(candidate, op.path, op.newPath);
     } else if (op.op === "delete") {
-      deleteFile(candidate, op.path);
+      deletePath(candidate, op.path);
     } else {
       throw new Error(`Unknown AI operation: ${op.op}`);
     }
@@ -275,7 +282,7 @@ export async function saveDraftAtomically(project, operations, requestId = null)
   candidate.auditFindings = [];
   candidate.auditSourceHash = "";
   candidate.history ||= [];
-  candidate.history.unshift({ tree: draft.baselineTree, savedAt: Date.now(), reason: "AI batch" });
+  candidate.history.unshift({ tree: draft.baselineTree || JSON.stringify(project.tree), savedAt: Date.now(), reason: "AI batch" });
   candidate.history = candidate.history.slice(0, 10);
 
   const saved = await storage.projects.save(candidate);
@@ -289,9 +296,20 @@ export async function saveDraftAtomically(project, operations, requestId = null)
   project.auditSourceHash = "";
   project.history = candidate.history;
   project.updatedAt = candidate.updatedAt;
-  project.generationDraft.status = "saved";
-  project.generationDraft.error = null;
+  // Keep only a tiny "saved" marker; the raw stream and baseline are no longer needed
+  // and would otherwise be persisted with the project forever.
+  project.generationDraft = { requestId: draft.requestId, status: "saved", raw: "", files: {}, activeFile: "", baselineTree: "", error: null };
   window.dispatchEvent?.(new CustomEvent("nubia:source-changed", { detail: { project } }));
   window.dispatchEvent?.(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
   return project;
+}
+
+// A draft left in "completed"/"saving" after a reload means the save never finished.
+// Mark it failed so it cannot block Test/Audit/Deploy forever.
+export function recoverInterruptedDrafts(project) {
+  const draft = project?.generationDraft;
+  if (!draft || (draft.status !== "completed" && draft.status !== "saving")) return false;
+  draft.status = "failed";
+  draft.error = { code: "interrupted", message: "The previous save was interrupted. Discard the draft or retry." };
+  return true;
 }

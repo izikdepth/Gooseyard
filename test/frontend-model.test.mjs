@@ -263,3 +263,90 @@ test('generation only blocks while an in-flight AI request is running and clears
   clearActiveGeneration(liveProject, 'req-live');
   assert.equal(isGenerationActive(liveProject), false);
 });
+
+import {
+  ensureTree,
+  upsertFile,
+  deletePath,
+  renamePath,
+  addFolder,
+  folderExists,
+} from '../frontend/js/files/model.js';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js';
+
+const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
+
+test('deletePath removes folders recursively with tabs, folder records and expanded state', () => {
+  const project = newProject();
+  upsertFile(project, 'vault/a.gno', 'a');
+  upsertFile(project, 'vault/sub/b.gno', 'b');
+  upsertFile(project, 'keep.gno', 'k');
+  project.tree.folders.push('vault/empty');
+  project.tree.expandedFolders.push('vault', 'vault/sub');
+  project.tree.openTabs.push({ path: 'vault/a.gno' }, { path: 'keep.gno' });
+  deletePath(project, 'vault');
+  assert.deepEqual(project.tree.files.map((f) => f.path), ['keep.gno']);
+  assert.deepEqual(project.tree.folders, []);
+  assert.deepEqual(project.tree.expandedFolders, ['']);
+  assert.deepEqual(project.tree.openTabs.map((t) => t.path), ['keep.gno']);
+});
+
+test('renamePath moves files, folders and tabs, and refuses collisions', () => {
+  const project = newProject();
+  upsertFile(project, 'vault/a.gno', 'a');
+  upsertFile(project, 'other.gno', 'o');
+  project.tree.folders.push('vault/empty');
+  project.tree.openTabs.push({ path: 'vault/a.gno' });
+  renamePath(project, 'vault', 'token');
+  assert.deepEqual(project.tree.files.map((f) => f.path).sort(), ['other.gno', 'token/a.gno']);
+  assert.deepEqual(project.tree.folders, ['token/empty']);
+  assert.deepEqual(project.tree.openTabs.map((t) => t.path), ['token/a.gno']);
+  assert.throws(() => renamePath(project, 'other.gno', 'TOKEN/A.gno'), /already exists/);
+  assert.throws(() => renamePath(project, 'missing.gno', 'x.gno'), /does not exist/);
+  assert.throws(() => renamePath(project, 'token', 'token/inner'), /into itself/);
+});
+
+test('empty folders persist and duplicates are rejected', () => {
+  const project = newProject();
+  addFolder(project, 'docs');
+  assert.equal(folderExists(project, 'docs'), true);
+  assert.throws(() => addFolder(project, 'DOCS'), /already exists/);
+  upsertFile(project, 'file.gno', '');
+  assert.throws(() => addFolder(project, 'file.gno'), /already exists/);
+});
+
+test('saveDraftAtomically saves a "saving" draft, keeps concurrent user files, and drops the raw stream', async () => {
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+  globalThis.window = { localStorage: globalThis.localStorage, addEventListener() {}, dispatchEvent() {} };
+  try {
+    const project = newProject();
+    upsertFile(project, 'old.gno', 'package old');
+    beginGeneration(project, 'req-save');
+    // User creates a file while the AI is streaming.
+    upsertFile(project, 'mine.gno', 'package mine');
+    appendDraft(project, { text: '=== FILE: cosmic_vault/token.gno | reason: t ===\npackage token\n=== END FILE ===', requestId: 'req-save' });
+    setGenerationState(project, 'completed', null, 'req-save');
+    setGenerationState(project, 'saving', null, 'req-save');
+    await saveDraftAtomically(project, [
+      { op: 'create', path: 'cosmic_vault/token.gno', content: 'package token', reason: 't' },
+      { op: 'delete', path: 'old.gno' },
+    ], 'req-save');
+    const paths = project.tree.files.map((f) => f.path).sort();
+    assert.deepEqual(paths, ['cosmic_vault/token.gno', 'mine.gno']);
+    assert.equal(project.generationDraft.status, 'saved');
+    assert.equal(project.generationDraft.raw, '');
+    assert.equal(hasDraft(project), false);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+  }
+});
+
+test('interrupted completed/saving drafts are recovered so they cannot block forever', () => {
+  const project = { id: 'p', generationDraft: { requestId: 'x', status: 'saving', raw: '', files: {}, error: null } };
+  assert.equal(recoverInterruptedDrafts(project), true);
+  assert.equal(project.generationDraft.status, 'failed');
+});

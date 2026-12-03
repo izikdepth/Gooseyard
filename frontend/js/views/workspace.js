@@ -3,7 +3,7 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261203-providers2";
+import { renderCreate } from "./create.js?v=20261203-files";
 import { renderTest } from "./test.js";
 import { renderAudit } from "./audit.js";
 import { renderDeploy } from "./deploy.js";
@@ -13,7 +13,7 @@ import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
 import { openPromptModal } from "../prompt-modal.js?v=20261203-providers2";
 import { ensureTree, packageDirectories } from "../files/model.js";
-import { renderExplorer } from "../files/explorer.js?v=20261130-generate";
+import { renderExplorer } from "../files/explorer.js?v=20261203-files";
 import { ProjectEditor } from "../files/editor.js";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
@@ -23,7 +23,7 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { cancelGeneration, discardDraft, isGenerationActive, reconcileStaleGeneration } from "../generation-stream.js";
+import { cancelGeneration, discardDraft, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -52,7 +52,7 @@ export async function renderWorkspace(app, projectId) {
       project = projects[0];
     }
   }
-  if (reconcileStaleGeneration(project)) {
+  if (recoverInterruptedDrafts(project) | reconcileStaleGeneration(project)) {
     storage.projects.save(project).catch(() => {});
   }
 

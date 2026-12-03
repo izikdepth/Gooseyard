@@ -5,9 +5,11 @@ import {
   createFile,
   validatePath,
   getFileCaseInsensitive,
-  deleteFile,
+  deletePath,
   renamePath,
   upsertFile,
+  addFolder,
+  folderExists,
 } from "./model.js";
 import { fileIcon, folderForPath } from "./tree.js";
 import { icon, shortcutLabel } from "../icons.js";
@@ -32,6 +34,33 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       window.dispatchEvent(new CustomEvent("nubia:toast", { detail: message }));
   }
 
+  // Apply a file-tree change atomically: if validation or storage fails, restore the
+  // previous tree so memory, the editor and IndexedDB never disagree.
+  async function commit(message, mutate) {
+    const treeSnapshot = JSON.stringify(project.tree);
+    const tabsSnapshot = JSON.stringify(project.openTabs || []);
+    try {
+      await mutate();
+      project.updatedAt = Date.now();
+      await storage.projects.save(project);
+    } catch (error) {
+      project.tree = JSON.parse(treeSnapshot);
+      project.openTabs = JSON.parse(tabsSnapshot);
+      editor.syncAfterTreeChange?.();
+      renderTree();
+      const text = error?.message || "Could not update files.";
+      consolePanel?.add("Problems", text, "error");
+      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: text }));
+      return false;
+    }
+    editor.syncAfterTreeChange?.();
+    renderTree();
+    if (message)
+      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: message }));
+    window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+    return true;
+  }
+
   function makeBadge(text, title) {
     const badge = document.createElement("span");
     badge.className = "tree-badge";
@@ -41,7 +70,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   function renderTree() {
-    if (!project.tree.files.length) {
+    if (!project.tree.files.length && !project.tree.folders.length) {
       tree.innerHTML = `<div class="explorer-empty"><strong>No files yet</strong><button id="explorer-empty-new" class="button button-secondary" type="button">New file</button></div>`;
       tree.querySelector("#explorer-empty-new")?.addEventListener("click",()=>createEntry("",false));
       return;
@@ -50,27 +79,28 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     const folders = new Map([
       ["", { path: "", name: "", files: [], children: new Map() }],
     ]);
+    function folderNode(path) {
+      let current = "";
+      let parent = folders.get("");
+      for (const part of path.split("/")) {
+        current = current ? `${current}/${part}` : part;
+        if (!folders.has(current)) {
+          const node = { path: current, name: part, files: [], children: new Map() };
+          folders.set(current, node);
+          parent.children.set(current, node);
+        }
+        parent = folders.get(current);
+      }
+      return parent;
+    }
+    // Explicitly created (possibly empty) folders.
+    for (const folderPath of project.tree.folders) folderNode(folderPath);
     for (const file of [...project.tree.files].sort((a, b) =>
       a.path.localeCompare(b.path),
     )) {
       const parts = file.path.split("/");
       const name = parts.pop();
-      let parentPath = "";
-      let parent = folders.get("");
-      for (const part of parts) {
-        parentPath = parentPath ? `${parentPath}/${part}` : part;
-        if (!folders.has(parentPath)) {
-          const node = {
-            path: parentPath,
-            name: part,
-            files: [],
-            children: new Map(),
-          };
-          folders.set(parentPath, node);
-          parent.children.set(parentPath, node);
-        }
-        parent = folders.get(parentPath);
-      }
+      const parent = parts.length ? folderNode(parts.join("/")) : folders.get("");
       parent.files.push({ ...file, name });
     }
 
@@ -182,7 +212,11 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   async function openFile(path) {
     selectedPath = path;
     const file = getFileCaseInsensitive(project, path);
-    if (file) file.aiNewUntilViewed = false;
+    if (!file) {
+      renderTree();
+      return;
+    }
+    file.aiNewUntilViewed = false;
     await persist();
     editor.openFile(project, file);
   }
@@ -263,23 +297,32 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       return;
     }
     if (folder) {
-      project.tree.expandedFolders = [
-        ...new Set([...project.tree.expandedFolders, parent, path]),
-      ];
-      await persist("Folder created");
+      if (folderExists(project, path)) {
+        consolePanel?.add("Problems", "A folder with that name already exists.", "error");
+        return;
+      }
+      await commit("Folder created", () => {
+        addFolder(project, path);
+        project.tree.expandedFolders = [
+          ...new Set([...project.tree.expandedFolders, parent, path]),
+        ];
+      });
       return;
     }
-    if (getFileCaseInsensitive(project, path)) {
+    if (getFileCaseInsensitive(project, path) || folderExists(project, path)) {
       consolePanel?.add(
         "Problems",
-        "A file with that name already exists.",
+        "A file or folder with that name already exists.",
         "error",
       );
       return;
     }
-    const file = upsertFile(project, path, "", "user");
-    await persist("File created");
-    editor.openFile(project, file);
+    let file = null;
+    const created = await commit("File created", () => {
+      file = upsertFile(project, path, "", "user");
+      if (parent) project.tree.expandedFolders = [...new Set([...project.tree.expandedFolders, parent])];
+    });
+    if (created && file) editor.openFile(project, file);
   }
 
   async function inlineRename(path, folder) {
@@ -287,7 +330,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       folder ? "Rename folder" : "Rename file",
       path.split("/").pop(),
     );
-    if (!name) return;
+    if (!name || name === path.split("/").pop()) return;
     const parent = folderForPath(path);
     const newPath = parent ? `${parent}/${name}` : name;
     const error = validatePath(newPath);
@@ -295,27 +338,31 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       consolePanel?.add("Problems", error, "error");
       return;
     }
-    renamePath(project, path, newPath);
-    await persist("Renamed");
+    const ok = await commit("Renamed", () => renamePath(project, path, newPath));
+    if (ok && selectedPath && (selectedPath === path || selectedPath.startsWith(`${path}/`))) {
+      selectedPath = newPath + selectedPath.slice(path.length);
+      renderTree();
+    }
   }
 
   async function deleteTarget(path, folder) {
     if (!window.confirm(`Delete ${path}?`)) return;
     const snapshot = JSON.stringify(project.tree);
-    if (folder)
-      project.tree.files = project.tree.files.filter(
-        (file) => file.path !== path && !file.path.startsWith(`${path}/`),
-      );
-    else deleteFile(project, path);
-    await persist("Deleted");
+    const tabsSnapshot = JSON.stringify(project.openTabs || []);
+    const ok = await commit("Deleted", () => deletePath(project, path));
+    if (!ok) return;
+    if (selectedPath === path || selectedPath.startsWith(`${path}/`)) selectedPath = "";
     const toast = document.createElement("div");
     toast.className = "toast project-delete-toast";
     toast.append(document.createTextNode(`${path} deleted`));
     const undo = document.createElement("button");
     undo.textContent = "Undo";
     undo.addEventListener("click", () => {
-      project.tree = JSON.parse(snapshot);
-      persist("Delete undone");
+      toast.remove();
+      commit("Delete undone", () => {
+        project.tree = JSON.parse(snapshot);
+        project.openTabs = JSON.parse(tabsSnapshot);
+      });
     });
     toast.append(undo);
     document.querySelector("#toast-region")?.append(toast);
@@ -339,8 +386,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       );
       return;
     }
-    upsertFile(project, candidate, file.content, "user");
-    await persist("File duplicated");
+    await commit("File duplicated", () => upsertFile(project, candidate, file.content, "user"));
   }
 
   async function downloadFiles(paths) {
@@ -400,20 +446,32 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       project.tree.expandedFolders = [];
       persist("Folders collapsed");
     });
-  input.addEventListener("change", async () => {
-    for (const file of input.files) {
+  async function importFiles(fileList, useRelativePath, message) {
+    const items = [];
+    for (const file of fileList) {
       if (file.size > PROJECT_LIMITS.maxFileBytes) {
         consolePanel?.add("Problems", `${file.name} exceeds 256 KB`, "error");
         continue;
       }
-      upsertFile(
-        project,
-        file.webkitRelativePath || file.name,
-        new TextDecoder().decode(await file.arrayBuffer()),
-        "user",
-      );
+      const path = (useRelativePath && file.webkitRelativePath) || file.name;
+      const error = validatePath(path);
+      if (error) {
+        consolePanel?.add("Problems", `${file.name}: ${error}`, "error");
+        continue;
+      }
+      items.push({ path, content: new TextDecoder().decode(await file.arrayBuffer()) });
     }
-    await persist("Upload complete");
+    if (!items.length) return;
+    await commit(message, () => {
+      for (const item of items) {
+        const existing = getFileCaseInsensitive(project, item.path);
+        upsertFile(project, existing ? existing.path : item.path, item.content, "user");
+      }
+    });
+  }
+  input.addEventListener("change", async () => {
+    await importFiles([...input.files], true, "Upload complete");
+    input.value = "";
   });
   container.addEventListener("dragover", (event) => {
     event.preventDefault();
@@ -425,19 +483,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   container.addEventListener("drop", async (event) => {
     event.preventDefault();
     container.classList.remove("drop-active");
-    for (const file of event.dataTransfer.files) {
-      if (file.size > PROJECT_LIMITS.maxFileBytes) {
-        consolePanel?.add("Problems", `${file.name} exceeds 256 KB`, "error");
-        continue;
-      }
-      upsertFile(
-        project,
-        file.name,
-        new TextDecoder().decode(await file.arrayBuffer()),
-        "user",
-      );
-    }
-    await persist("Files uploaded");
+    await importFiles([...event.dataTransfer.files], false, "Files uploaded");
   });
 
   renderTree();

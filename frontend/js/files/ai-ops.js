@@ -47,7 +47,9 @@ export async function applyOperations(project, operations, review) {
   const error = validateOperations(project, operations);
   if (error) throw new Error(error);
   const before = JSON.stringify(project.tree);
+  const beforeTabs = JSON.stringify(project.openTabs || []);
   const reviewQueue = [];
+  try {
   for (const op of operations) {
     if (op.action === "create") {
       upsertFile(project, op.path, op.content, "ai");
@@ -87,9 +89,11 @@ export async function applyOperations(project, operations, review) {
     }
   }
   const limitError = validateProject(project);
-  if (limitError) {
+  if (limitError) throw new Error(limitError);
+  } catch (error) {
     project.tree = JSON.parse(before);
-    throw new Error(limitError);
+    project.openTabs = JSON.parse(beforeTabs);
+    throw error;
   }
   project.history ||= [];
   project.history.unshift({

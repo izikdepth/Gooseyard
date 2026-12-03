@@ -66,7 +66,7 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js"),
-    import("../files/explorer.js?v=20261130-generate"),
+    import("../files/explorer.js?v=20261203-files"),
     import("../files/editor.js"),
     import("../files/console.js"),
     import("../files/tabs.js"),
@@ -97,6 +97,23 @@ export async function renderCreate(container, project) {
     consolePanel,
   );
   tabsModule.bindEditorKeys(project, editor);
+
+  // Persist typed edits (the editor only dispatches nubia:file-edited; nothing saved them before).
+  let editSaveTimer = null;
+  const flushEdits = () => {
+    if (editSaveTimer === null) return;
+    window.clearTimeout(editSaveTimer);
+    editSaveTimer = null;
+    if (project.generationDraft?.status === "generating") return;
+    storage.projects.save(project).then(() => {
+      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+    }).catch(() => {});
+  };
+  window.addEventListener("nubia:file-edited", () => {
+    window.clearTimeout(editSaveTimer);
+    editSaveTimer = window.setTimeout(flushEdits, 600);
+  }, { signal: listenerSignal });
+  listenerSignal.addEventListener("abort", flushEdits, { once: true });
 
   if (!project.tree.files.length) {
     const host = container.querySelector(".monaco-host");
@@ -326,8 +343,8 @@ export async function renderCreate(container, project) {
       // passed backend validation. The draft remains separate until this succeeds.
       try {
         setGenerationState(project, "saving", null, requestId);
-        await saveDraftAtomically(project, result.operations.map((op) => ({
-          op: op.op || op.action,
+        await saveDraftAtomically(project, operations.map((op) => ({
+          op: op.action,
           path: op.path,
           newPath: op.newPath,
           content: op.content,
@@ -361,6 +378,7 @@ export async function renderCreate(container, project) {
           expanded.add(op.path.split("/").slice(0, -1).join("/"));
       }
       project.tree.expandedFolders = [...expanded];
+      editor.syncAfterTreeChange?.();
       explorer.render();
 
       // Show the planning-phase analysis in the console.
@@ -463,8 +481,9 @@ export async function renderCreate(container, project) {
     async () => {
       const reverted = await aiModule.undoLastAI(project);
       if (reverted) {
+        editor.syncAfterTreeChange?.();
         explorer.render();
-        const firstFile = project.tree.files[0];
+        const firstFile = editor.activeFile || project.tree.files[0];
         if (firstFile) editor.showFile(firstFile);
         consolePanel.add("Console", "Reverted the last AI change batch", "info");
         window.dispatchEvent(

@@ -33,6 +33,32 @@ export class ProjectEditor {
     );
     this.renderTabs();
   }
+  // Re-resolve the active file after files were deleted/renamed/replaced so the
+  // editor never keeps editing a stale object that is no longer in the project.
+  syncAfterTreeChange() {
+    const tabs = this.project.tree.openTabs || [];
+    const files = this.project.tree.files;
+    this.project.tree.openTabs = tabs.filter((tab) => files.some((file) => file.path === tab.path));
+    const current = this.activeFile && files.find((file) => file.path === this.activeFile.path);
+    if (current) {
+      if (current !== this.activeFile) this.activeFile = current;
+      this.renderTabs();
+      return;
+    }
+    const nextTab = this.project.tree.openTabs.find((tab) => tab.active) || this.project.tree.openTabs[0];
+    const next = nextTab && files.find((file) => file.path === nextTab.path);
+    if (next) {
+      this.showFile(next);
+      return;
+    }
+    this.activeFile = null;
+    this.isPreviewing = false;
+    if (this.editor) {
+      this.editor.setModel(this.monaco.editor.createModel("", "plaintext"));
+      this.editor.updateOptions({ readOnly: true });
+    }
+    this.renderTabs();
+  }
   renderTabs() {
     let bar = this.container.querySelector(".editor-tabs");
     if (!bar) return;

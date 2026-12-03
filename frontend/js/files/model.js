@@ -44,9 +44,34 @@ export function ensureTree(project) {
   project.tree.files ||= [];
   project.tree.folders ||= [];
   project.tree.expandedFolders ||= [];
+  project.tree.openTabs ||= [];
   project.openTabs ||= [];
   project.history ||= [];
   return project;
+}
+
+// Open tabs live in tree.openTabs (the editor's source of truth); project.openTabs is legacy.
+function mapTabs(project, mapper) {
+  project.tree.openTabs = (project.tree.openTabs || []).map(mapper).filter(Boolean);
+  project.openTabs = (project.openTabs || []).map(mapper).filter(Boolean);
+}
+
+function underPath(path, base) {
+  return path === base || path.startsWith(`${base}/`);
+}
+
+export function folderExists(project, path) {
+  ensureTree(project);
+  return project.tree.folders.includes(path) || project.tree.files.some((file) => file.path.startsWith(`${path}/`));
+}
+
+// Persist an (possibly empty) folder so it survives a reload.
+export function addFolder(project, path) {
+  ensureTree(project);
+  const lower = path.toLowerCase();
+  if (project.tree.files.some((file) => file.path.toLowerCase() === lower)) throw new Error("A file with that name already exists.");
+  if (project.tree.folders.some((folder) => folder.toLowerCase() === lower) || project.tree.files.some((file) => file.path.toLowerCase().startsWith(`${lower}/`))) throw new Error("A folder with that name already exists.");
+  project.tree.folders.push(path);
 }
 
 export function getFile(project, path) { ensureTree(project); return project.tree.files.find((file) => file.path === path) || null; }
@@ -87,22 +112,54 @@ export function upsertFile(project, path, content, origin = "user") {
   return file;
 }
 
-export function deleteFile(project, path) {
+// Delete a file, or a folder with everything inside it, plus its tabs and folder records.
+export function deletePath(project, path) {
   ensureTree(project);
-  project.tree.files = project.tree.files.filter((file) => file.path !== path);
-  project.openTabs = project.openTabs.filter((tab) => tab.path !== path);
+  project.tree.files = project.tree.files.filter((file) => !underPath(file.path, path));
+  project.tree.folders = project.tree.folders.filter((folder) => !underPath(folder, path));
+  project.tree.expandedFolders = project.tree.expandedFolders.filter((folder) => !underPath(folder, path));
+  mapTabs(project, (tab) => (underPath(tab.path, path) ? null : tab));
+}
+
+export function deleteFile(project, path) {
+  deletePath(project, path);
 }
 
 export function renamePath(project, oldPath, newPath) {
   ensureTree(project);
-  const oldPrefix = `${oldPath}/`;
-  for (const file of project.tree.files) {
-    if (file.path === oldPath) file.path = newPath;
-    else if (file.path.startsWith(oldPrefix)) file.path = `${newPath}/${file.path.slice(oldPrefix.length)}`;
+  const move = (value) => (value === oldPath ? newPath : value.startsWith(`${oldPath}/`) ? `${newPath}/${value.slice(oldPath.length + 1)}` : value);
+  const isFile = project.tree.files.some((file) => file.path === oldPath);
+  const isFolder = project.tree.folders.includes(oldPath) || project.tree.files.some((file) => file.path.startsWith(`${oldPath}/`));
+  if (!isFile && !isFolder) throw new Error(`Cannot rename ${oldPath}: it does not exist.`);
+  if (newPath === oldPath) return;
+  if (newPath.toLowerCase().startsWith(`${oldPath.toLowerCase()}/`)) throw new Error("A folder cannot be moved into itself.");
+
+  const movedFiles = project.tree.files.filter((file) => underPath(file.path, oldPath));
+  const others = project.tree.files.filter((file) => !underPath(file.path, oldPath));
+  const otherFolders = project.tree.folders.filter((folder) => !underPath(folder, oldPath));
+  for (const file of movedFiles) {
+    const target = move(file.path).toLowerCase();
+    for (const other of others) {
+      const existing = other.path.toLowerCase();
+      if (existing === target || existing.startsWith(`${target}/`) || target.startsWith(`${existing}/`)) {
+        throw new Error(`Cannot rename: ${other.path} already exists.`);
+      }
+    }
+    if (otherFolders.some((folder) => folder.toLowerCase() === target)) throw new Error(`Cannot rename: folder ${move(file.path)} already exists.`);
   }
-  project.openTabs = project.openTabs.map((tab) => tab.path === oldPath || tab.path.startsWith(oldPrefix)
-    ? { ...tab, path: tab.path === oldPath ? newPath : `${newPath}/${tab.path.slice(oldPrefix.length)}` }
-    : tab);
+  const newLower = newPath.toLowerCase();
+  if (isFolder && !isFile && (others.some((file) => file.path.toLowerCase() === newLower) || otherFolders.some((folder) => folder.toLowerCase() === newLower))) {
+    throw new Error(`Cannot rename: ${newPath} already exists.`);
+  }
+
+  for (const file of movedFiles) {
+    file.path = move(file.path);
+    file.language = languageForPath(file.path);
+    file.updatedAt = Date.now();
+  }
+  project.tree.folders = project.tree.folders.map(move);
+  project.tree.expandedFolders = project.tree.expandedFolders.map(move);
+  mapTabs(project, (tab) => (underPath(tab.path, oldPath) ? { ...tab, path: move(tab.path) } : tab));
 }
 
 export function packageDirectories(project) {
