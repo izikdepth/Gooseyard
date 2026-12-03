@@ -1,9 +1,9 @@
-import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
+import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261203-v7";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v7";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName } from "../files/model.js?v=20261203-v6";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName } from "../files/model.js?v=20261203-v7";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -15,6 +15,18 @@ export function renderDeploy(container, project) {
   const primaryGno = primaryContractFile(project);
   if (primaryGno) project.source = primaryGno.content;
 
+  const dirs = packageDirectories(project);
+  const activeDir =
+    project.selectedPackage && dirs.includes(project.selectedPackage)
+      ? project.selectedPackage
+      : dirs[0] || "";
+  const modFile = contractFiles(project, activeDir).find((f) =>
+    /(^|\/)gnomod\.toml$/i.test(f.path),
+  );
+  const modMatch = modFile?.content?.match(/^\s*module\s*=\s*"([^"]+)"/m);
+  const defaultPackagePath =
+    modMatch?.[1] || `gno.land/r/nubia/${slugName(project.name)}`;
+
   container.innerHTML = `
     <div class="deploy-layout">
       <section class="deploy-main">
@@ -24,7 +36,7 @@ export function renderDeploy(container, project) {
           <div class="deploy-field"><label for="deploy-network">Network</label><div class="network-options"><button class="network-option active" type="button" data-network="testnet"><span class="network-light"></span><div><strong>Onyx testnet</strong><small>onyx-1 · recommended</small></div><span class="network-selected">Selected</span></button><button class="network-option" type="button" data-network="mainnet"><span class="network-light mainnet"></span><div><strong>Gno mainnet</strong><small>Real funds · explicit confirmation</small></div><span class="network-selected">Mainnet</span></button></div></div>
 
           <div class="deploy-grid">
-            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="gno.land/r/nubia/${slugName(project.name)}" /></div>
+            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="${defaultPackagePath}" /></div>
             <div class="deploy-field"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" placeholder="Connect Adena or enter g1…" /><button id="deploy-connect-wallet" class="wallet-inline-button" type="button">Connect Adena</button></div>
           </div>
 
@@ -113,6 +125,9 @@ export function renderDeploy(container, project) {
   renderDeployHistory();
 
   function updateDeployWalletGate(state) {
+    if (state.connected && state.address && senderInput && !senderInput.value.trim()) {
+      senderInput.value = state.address;
+    }
     const preflightWallet = container.querySelector("#preflight-wallet");
     if (preflightWallet) {
       preflightWallet.textContent = state.connected
@@ -208,10 +223,14 @@ export function renderDeploy(container, project) {
 
   async function refreshPreparedDeploy() {
     const packagePath = container.querySelector("#package-path")?.value.trim();
-    const sender = senderInput.value.trim();
+    const sender = senderInput.value.trim() || wallet.getState().address || "";
     if (!project.source.trim() || !packagePath || !sender) return;
     const network = selectedNetwork === "mainnet" ? "gnoland-1" : "onyx-1";
-    const directory = project.selectedPackage || packageDirectories(project)[0] || "";
+    const pkgDirs = packageDirectories(project);
+    const directory =
+      project.selectedPackage && pkgDirs.includes(project.selectedPackage)
+        ? project.selectedPackage
+        : pkgDirs[0] || "";
     const deployableFiles = contractFiles(project, directory).filter((file) => /\.(gno|toml)$/i.test(file.path));
     const files = deployableFiles.map((file) => ({
       name: directory ? file.path.slice(directory.length + 1) : file.path,
@@ -265,6 +284,7 @@ export function renderDeploy(container, project) {
   container
     .querySelector("#deploy-memo")
     ?.addEventListener("change", refreshPreparedDeploy);
+  senderInput?.addEventListener("change", refreshPreparedDeploy);
 
   async function refreshBalance() {
     const state = wallet.getState();
@@ -290,6 +310,7 @@ export function renderDeploy(container, project) {
   wallet.subscribe((state) => {
     updateDeployWalletGate(state);
     refreshBalance();
+    refreshPreparedDeploy();
   });
 
   async function queueDeployment() {
@@ -309,7 +330,11 @@ export function renderDeploy(container, project) {
     }
 
     const packagePath = container.querySelector("#package-path").value.trim();
-    const sender = senderInput.value.trim();
+    const sender = senderInput.value.trim() || walletState.address || "";
+    if (!sender) {
+      showDeployError("Sender address is required. Connect Adena or enter your g1 address.");
+      return;
+    }
     if (!project.source.trim()) {
       showDeployError(
         "Contract source is missing. Generate or paste source in Create first.",
@@ -349,7 +374,11 @@ export function renderDeploy(container, project) {
 
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
     const memo = container.querySelector("#deploy-memo").value.trim();
-    const directory = project.selectedPackage || packageDirectories(project)[0] || "";
+    const pkgDirs = packageDirectories(project);
+    const directory =
+      project.selectedPackage && pkgDirs.includes(project.selectedPackage)
+        ? project.selectedPackage
+        : pkgDirs[0] || "";
     const deployableFiles = contractFiles(project, directory).filter((file) => /\.(gno|toml)$/i.test(file.path));
     const files = deployableFiles.map((file) => ({
       name: directory ? file.path.slice(directory.length + 1) : file.path,

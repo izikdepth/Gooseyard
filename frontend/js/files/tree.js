@@ -1,4 +1,4 @@
-import { languageForPath } from "./model.js?v=20261203-v6";
+import { languageForPath } from "./model.js?v=20261203-v7";
 
 export function buildTree(project) {
   const folders = new Map();

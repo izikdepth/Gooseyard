@@ -1,8 +1,8 @@
-import { testContract, buildContract } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
+import { testContract, buildContract } from "../api.js?v=20261203-v7";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v7";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261203-v6";
+import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261203-v7";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -27,6 +27,7 @@ export function renderTest(container, project) {
   `;
 
   const runButton = container.querySelector("#run-tests");
+  const buildButton = container.querySelector("#build-only");
   const statusText = container.querySelector("#test-status");
   const durationText = container.querySelector("#test-duration");
   const results = container.querySelector("#test-results");
@@ -34,25 +35,79 @@ export function renderTest(container, project) {
   const packageName = container.querySelector("#test-package");
   const copyButton = container.querySelector("#copy-test-log");
 
+  const selectedPackageDir = () => {
+    const dirs = packageDirectories(project);
+    return project.selectedPackage && dirs.includes(project.selectedPackage)
+      ? project.selectedPackage
+      : dirs[0] || "";
+  };
+
+  function renderResultPanel(result, { mode = "test" } = {}) {
+    const passed = result.status === "passed";
+    const isBuild = mode === "build";
+    const label = isBuild
+      ? passed ? "Build passed" : "Build failed"
+      : passed ? "Passed" : result.status || "Failed";
+    statusText.textContent = label;
+    statusText.className = `status-text ${passed ? "passed" : "failed"}`;
+
+    const outputParts = [
+      result.command ? `$ ${result.command}` : "",
+      result.output || "",
+      result.error || "",
+    ].filter(Boolean);
+    log.textContent = outputParts.join("\n\n") || "No output was returned.";
+
+    results.className = `test-results ${passed ? "passed-state" : "failed-state"}`;
+    results.replaceChildren();
+
+    const resultRow = document.createElement("div");
+    resultRow.className = "test-result-row";
+    const icon = document.createElement("span");
+    icon.className = `test-result-icon ${passed ? "passed" : "failed"}`;
+    icon.textContent = passed ? "✓" : "!";
+    const headline = isBuild
+      ? passed ? "Gno build passed" : "Gno build failed"
+      : passed ? "Gno test suite passed" : "Gno test suite failed";
+    const summaryText = passed
+      ? isBuild
+        ? "The contract compiled without build errors."
+        : "The test command completed without a reported failure."
+      : result.output || result.error || "The backend reported an unsuccessful run.";
+    const copy = document.createElement("div");
+    copy.append(
+      makeTextElement("strong", "", headline),
+      makeTextElement("p", "", summaryText),
+    );
+    resultRow.append(icon, copy);
+    results.appendChild(resultRow);
+
+    const details = document.createElement("dl");
+    details.className = "test-details";
+    for (const [key, value] of [
+      ["Status", result.status || "unknown"],
+      ["Command", result.command || "Not returned"],
+      ["Output", result.output || "None"],
+      ["Errors", result.error || "None"],
+    ]) {
+      const wrapper = document.createElement("div");
+      wrapper.append(
+        makeTextElement("dt", "", key),
+        makeTextElement("dd", "", value),
+      );
+      details.appendChild(wrapper);
+    }
+    results.appendChild(details);
+  }
+
   packageName.textContent = project.name || "Untitled contract";
   if (project.testResults) {
-    statusText.textContent =
-      project.testResults.status === "passed" ? "Passed" : "Failed";
-    statusText.className = `status-text ${project.testResults.status === "passed" ? "passed" : "failed"}`;
-    log.textContent =
-      [
-        project.testResults.command ? `$ ${project.testResults.command}` : "",
-        project.testResults.output || "",
-        project.testResults.error || "",
-      ]
-        .filter(Boolean)
-        .join("\n\n") || "No output.";
+    renderResultPanel(project.testResults, { mode: "test" });
   }
 
   async function runTests() {
     try { assertSavedCode(project, "Testing"); } catch (error) { statusText.textContent = error.message; statusText.className = "status-text failed"; return; }
-    const directories = packageDirectories(project);
-    const directory = directories[0] || "";
+    const directory = selectedPackageDir();
     const suiteFiles = testSuiteFiles(project, directory);
     if (!suiteFiles.length) {
       statusText.textContent = "No source";
@@ -81,6 +136,22 @@ export function renderTest(container, project) {
       '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Starting Gno test command…</p>';
     log.textContent = "Waiting for backend output…";
 
+    const persistTestResult = async (res) => {
+      project.testResults = {
+        status: res.status || "failed",
+        command: res.command || "",
+        output: res.output || "",
+        error: res.error || "",
+        ranAt: Date.now(),
+      };
+      const { sourceHash } = await import("../source-state.js");
+      project.testSourceHash = sourceHash(project.source);
+      project.testRanAt = Date.now();
+      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      project.updatedAt = Date.now();
+      await storage.projects.save(project);
+    };
+
     try {
       const result = await testContract({
         name:
@@ -91,92 +162,30 @@ export function renderTest(container, project) {
         files: suiteFiles.map(({ name, body }) => ({ name, body })),
       });
 
-      const elapsed = ((performance.now() - started) / 1000).toFixed(1) + "s";
-      durationText.textContent = elapsed;
-
-      const passed = result.status === "passed";
-      statusText.textContent = passed ? "Passed" : result.status || "Failed";
-      statusText.className = `status-text ${passed ? "passed" : "failed"}`;
-
-      const outputParts = [
-        result.command ? `$ ${result.command}` : "",
-        result.output || "",
-        result.error || "",
-      ].filter(Boolean);
-      log.textContent = outputParts.join("\n\n") || "No output was returned.";
-
-      results.className = `test-results ${passed ? "passed-state" : "failed-state"}`;
-      results.replaceChildren();
-
-      const resultRow = document.createElement("div");
-      resultRow.className = "test-result-row";
-      const icon = document.createElement("span");
-      icon.className = `test-result-icon ${passed ? "passed" : "failed"}`;
-      icon.textContent = passed ? "✓" : "!";
-      const copy = document.createElement("div");
-      copy.append(
-        makeTextElement(
-          "strong",
-          "",
-          passed ? "Gno test suite passed" : "Gno test suite failed",
-        ),
-        makeTextElement(
-          "p",
-          "",
-          passed
-            ? "The test command completed without a reported failure."
-            : result.error || "The backend reported an unsuccessful test run.",
-        ),
-      );
-      resultRow.append(icon, copy);
-      results.appendChild(resultRow);
-
-      const details = document.createElement("dl");
-      details.className = "test-details";
-      for (const [label, value] of [
-        ["Status", result.status || "unknown"],
-        ["Command", result.command || "Not returned"],
-        ["Gas", "Not returned by this backend"],
-        ["Errors", result.error || "None"],
-      ]) {
-        const wrapper = document.createElement("div");
-        wrapper.append(
-          makeTextElement("dt", "", label),
-          makeTextElement("dd", "", value),
-        );
-        details.appendChild(wrapper);
-      }
-      results.appendChild(details);
-
-      project.testResults = {
-        status: result.status || (passed ? "passed" : "failed"),
-        command: result.command || "",
-        output: result.output || "",
-        error: result.error || "",
-        ranAt: Date.now(),
-      };
-      const { sourceHash } = await import("../source-state.js");
-      project.testSourceHash = sourceHash(project.source);
-      project.testRanAt = Date.now();
-      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
-      project.updatedAt = Date.now();
-      await storage.projects.save(project);
+      durationText.textContent = ((performance.now() - started) / 1000).toFixed(1) + "s";
+      renderResultPanel(result, { mode: "test" });
+      await persistTestResult(result);
     } catch (error) {
-      if (isBackendFailure(error)) showBackendFailure(container, error);
       durationText.textContent =
         ((performance.now() - started) / 1000).toFixed(1) + "s";
-      statusText.textContent = "Failed";
-      statusText.className = "status-text failed";
-      log.textContent = isBackendFailure(error)
-        ? "Can't reach the backend. Please try again in a moment."
-        : error.message;
-      results.className = "test-results error-state";
-      results.replaceChildren(
-        makeTextElement("h3", "", "Unable to run tests"),
-        makeTextElement("p", "", isBackendFailure(error)
+      if (!isBackendFailure(error) && error?.data && typeof error.data === "object" && error.data.status) {
+        renderResultPanel(error.data, { mode: "test" });
+        await persistTestResult(error.data);
+      } else {
+        if (isBackendFailure(error)) showBackendFailure(container, error);
+        statusText.textContent = "Failed";
+        statusText.className = "status-text failed";
+        log.textContent = isBackendFailure(error)
           ? "Can't reach the backend. Please try again in a moment."
-          : error.message),
-      );
+          : error.message;
+        results.className = "test-results error-state";
+        results.replaceChildren(
+          makeTextElement("h3", "", "Unable to run tests"),
+          makeTextElement("p", "", isBackendFailure(error)
+            ? "Can't reach the backend. Please try again in a moment."
+            : error.message),
+        );
+      }
     } finally {
       runButton.disabled = false;
       runButton.innerHTML = 'Run tests <span aria-hidden="true">▶</span>';
@@ -185,10 +194,8 @@ export function renderTest(container, project) {
 
   runButton.addEventListener("click", runTests);
 
-  const buildButton = container.querySelector("#build-only");
   buildButton.addEventListener("click", async () => {
-    const directories = packageDirectories(project);
-    const directory = directories[0] || "";
+    const directory = selectedPackageDir();
     const contractFileSet = contractFiles(project, directory);
     if (!contractFileSet.length) {
       statusText.textContent = "No source";
@@ -196,10 +203,15 @@ export function renderTest(container, project) {
       log.textContent = "Source is missing.";
       return;
     }
+    const started = performance.now();
     buildButton.disabled = true;
     buildButton.textContent = "Building…";
     statusText.textContent = "Building";
     statusText.className = "status-text running";
+    durationText.textContent = "…";
+    results.className = "test-results loading-state";
+    results.innerHTML =
+      '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Building contract package…</p>';
     log.textContent = "Waiting for backend build output…";
     try {
       const result = await buildContract({
@@ -213,25 +225,28 @@ export function renderTest(container, project) {
           body: file.content,
         })),
       });
-      const passed = result.status === "passed";
-      statusText.textContent = passed ? "Build passed" : `Build ${result.status || "failed"}`;
-      statusText.className = `status-text ${passed ? "passed" : "failed"}`;
-      log.textContent =
-        [
-          result.command ? `$ ${result.command}` : "",
-          result.output || "",
-          result.error || "",
-        ]
-          .filter(Boolean)
-          .join("\n\n") || "No output was returned.";
+      durationText.textContent = ((performance.now() - started) / 1000).toFixed(1) + "s";
+      renderResultPanel(result, { mode: "build" });
     } catch (error) {
-      if (isBackendFailure(error)) showBackendFailure(container, error);
-      const unavailable = error.status === 503;
-      statusText.textContent = unavailable ? "Build unavailable" : "Build failed";
-      statusText.className = `status-text ${unavailable ? "neutral" : "failed"}`;
-      log.textContent = isBackendFailure(error)
-        ? "Can't reach the backend. Please try again in a moment."
-        : error.message;
+      durationText.textContent = ((performance.now() - started) / 1000).toFixed(1) + "s";
+      if (!isBackendFailure(error) && error?.data && typeof error.data === "object" && error.data.status) {
+        renderResultPanel(error.data, { mode: "build" });
+      } else {
+        if (isBackendFailure(error)) showBackendFailure(container, error);
+        const unavailable = error.status === 503;
+        statusText.textContent = unavailable ? "Build unavailable" : "Build failed";
+        statusText.className = `status-text ${unavailable ? "neutral" : "failed"}`;
+        log.textContent = isBackendFailure(error)
+          ? "Can't reach the backend. Please try again in a moment."
+          : error.message;
+        results.className = "test-results error-state";
+        results.replaceChildren(
+          makeTextElement("h3", "", unavailable ? "Build unavailable" : "Build failed"),
+          makeTextElement("p", "", isBackendFailure(error)
+            ? "Can't reach the backend. Please try again in a moment."
+            : error.message),
+        );
+      }
     } finally {
       buildButton.disabled = false;
       buildButton.textContent = "Build only";

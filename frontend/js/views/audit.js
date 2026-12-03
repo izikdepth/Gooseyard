@@ -1,10 +1,10 @@
 import { chat } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js?v=20261203-v6";
+import { assertSavedCode } from "../generation-stream.js?v=20261203-v7";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261203-v6";
+import * as providers from "../providers.js?v=20261203-v7";
 import { openFixReview } from "../fix-review.js";
-import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261203-v6";
+import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261203-v7";
 
 export function renderAudit(container, project) {
   ensureTree(project);

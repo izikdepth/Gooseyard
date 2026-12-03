@@ -1956,11 +1956,11 @@ func (s *Server) decodeGnoExecution(w http.ResponseWriter, r *http.Request) (Gno
 
 func writeGnoResult(w http.ResponseWriter, result gno.Result) {
 	w.Header().Set("Content-Type", "application/json")
-	if result.Status == "failed" {
-		w.WriteHeader(http.StatusBadRequest)
-	} else if result.Status == "unavailable" {
+	if result.Status == "unavailable" {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	} else {
+		// Return 200 OK for both passed and failed execution results so clients
+		// always receive the structured command, output, and error log.
 		w.WriteHeader(http.StatusOK)
 	}
 	_ = json.NewEncoder(w).Encode(result)

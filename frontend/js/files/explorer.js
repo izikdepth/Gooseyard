@@ -10,8 +10,8 @@ import {
   upsertFile,
   addFolder,
   folderExists,
-} from "./model.js?v=20261203-v6";
-import { fileIcon, folderForPath } from "./tree.js?v=20261203-v6";
+} from "./model.js?v=20261203-v7";
+import { fileIcon, folderForPath } from "./tree.js?v=20261203-v7";
 import { icon, shortcutLabel } from "../icons.js";
 
 export async function renderExplorer(container, project, editor, consolePanel) {

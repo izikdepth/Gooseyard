@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"Nubia/gno"
 	"Nubia/llm"
 )
 
@@ -1237,5 +1238,27 @@ func TestAllSupportedProvidersEndToEndMocked(t *testing.T) {
 				t.Fatalf("%s /api/chat failed (code=%d): %s", tc.provider, chatRes.Code, chatRes.Body.String())
 			}
 		})
+	}
+}
+
+func TestWriteGnoResultPreservesFailedOutputWithOKStatus(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeGnoResult(rec, gno.Result{
+		Status:  "failed",
+		Command: "gno test -v .",
+		Output:  "token_test.gno:12:5: undefined: UnknownFn\nFAIL\n",
+		Error:   "exit status 1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected structured failed gno result to return 200 so UI receives output, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "undefined: UnknownFn") || !strings.Contains(rec.Body.String(), `"status":"failed"`) {
+		t.Fatalf("expected structured failure output preserved, got %s", rec.Body.String())
+	}
+
+	unavail := httptest.NewRecorder()
+	writeGnoResult(unavail, gno.Result{Status: "unavailable", Error: "gno missing"})
+	if unavail.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for unavailable gno toolchain, got %d", unavail.Code)
 	}
 }

@@ -303,7 +303,14 @@ func (s *Server) handleDeployPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	buildResult := gno.BuildFiles(r.Context(), projectName, buildFiles)
 	if buildResult.Status == "failed" {
-		validationErrors = append(validationErrors, buildResult.Error)
+		if out := strings.TrimSpace(buildResult.Output); out != "" {
+			if len(out) > 600 {
+				out = out[:600] + "…"
+			}
+			validationErrors = append(validationErrors, out)
+		} else if buildResult.Error != "" {
+			validationErrors = append(validationErrors, buildResult.Error)
+		}
 		s.writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "BUILD_FAILED", "message": "The project must build before it can be prepared.", "details": validationErrors}})
 		return
 	}

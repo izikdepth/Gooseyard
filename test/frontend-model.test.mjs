@@ -7,7 +7,7 @@ import {
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js?v=20261203-v6';
+} from '../frontend/js/files/model.js?v=20261203-v7';
 import {
   beginGeneration,
   appendDraft,
@@ -18,7 +18,7 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js?v=20261203-v6';
+} from '../frontend/js/generation-stream.js?v=20261203-v7';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -29,7 +29,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261203-v6';
+} from '../frontend/js/providers.js?v=20261203-v7';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -275,9 +275,9 @@ import {
   contractFiles,
   testSuiteFiles,
   primaryContractFile,
-} from '../frontend/js/files/model.js?v=20261203-v6';
-import { buildTree } from '../frontend/js/files/tree.js?v=20261203-v6';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261203-v6';
+} from '../frontend/js/files/model.js?v=20261203-v7';
+import { buildTree } from '../frontend/js/files/tree.js?v=20261203-v7';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261203-v7';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 

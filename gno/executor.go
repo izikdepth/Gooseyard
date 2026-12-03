@@ -105,7 +105,7 @@ func Test(ctx context.Context, name, source string) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
 }
 
 func Preview(ctx context.Context, name, source string) Result {
@@ -188,7 +188,7 @@ func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
 	if resolveErr != nil || gnoBinary == "" {
 		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
 	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", ".")
+	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
 }
 
 // BuildFiles validates and builds an exact set of project files.

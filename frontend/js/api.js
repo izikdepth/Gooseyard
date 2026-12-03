@@ -57,6 +57,7 @@ async function request(path, options = {}) {
     const error = new Error(message);
     error.status = response.status;
     if (code) error.code = code;
+    if (data && typeof data === "object") error.data = data;
     throw error;
   }
 
@@ -224,7 +225,7 @@ export function chat(payload) {
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js?v=20261203-v6"),
+    import("./providers.js?v=20261203-v7"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
