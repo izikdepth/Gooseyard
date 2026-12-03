@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"Nubia/llm"
 )
 
 func TestDeployContractEndpointAcceptsOnyxRequest(t *testing.T) {
@@ -941,5 +943,40 @@ func TestMultiTabFloodRateAndConcurrencyGuards(t *testing.T) {
 	server.ServeHTTP(floodRes, floodReq)
 	if floodRes.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on 4th tab burst request, got %d", floodRes.Code)
+	}
+}
+
+func TestResolveProviderPresetsAndOllamaKeylessGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"ollama", ""},
+		{"gemini", "gem-key"},
+		{"groq", "groq-key"},
+		{"openrouter", "or-key"},
+		{"deepseek", "ds-key"},
+		{"quavence", "qvnc-key"},
+		{"openai", "sk-key"},
+		{"claude", "sk-ant"},
+	} {
+		p, err := ResolveProvider(llm.ProviderConfig{Name: tc.name, APIKey: tc.key})
+		if err != nil || p == nil {
+			t.Fatalf("ResolveProvider(%q) failed: %v", tc.name, err)
+		}
+	}
+
+	t.Setenv("NUBIA_AUTO_TEST", "0")
+	server := New(nil)
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		return Response{Message: `{"summary":"ollama ok","operations":[{"op":"create","path":"counter/counter.gno","content":"package counter","reason":"local"}]}`}, nil
+	}
+	payload := `{"network":"onyx-1","name":"counter","package_path":"gno.land/r/demo/counter","prompt":"build counter","provider":"ollama","api_key":""}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	req.Header.Set("Accept", "text/event-stream")
+	res := httptest.NewRecorder()
+	server.handleGenerateContract(res, req)
+	if !strings.Contains(res.Body.String(), `"status":"generated"`) {
+		t.Fatalf("expected keyless ollama generation to succeed, got: %s", res.Body.String())
 	}
 }

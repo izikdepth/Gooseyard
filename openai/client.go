@@ -75,9 +75,11 @@ func isTransientProviderFailure(statusCode int, body []byte) bool {
 }
 
 type Provider struct {
-	APIKey  string
-	Model   string
-	BaseURL string
+	APIKey         string
+	Model          string
+	BaseURL        string
+	OptionalAPIKey bool
+	CompactPrompt  bool
 }
 
 func (p Provider) Name() string {
@@ -164,7 +166,7 @@ func ConvertTools(tools []llm.Tool) []chatTool {
 }
 
 func (p Provider) Validate() error {
-	if strings.TrimSpace(p.APIKey) == "" {
+	if !p.OptionalAPIKey && strings.TrimSpace(p.APIKey) == "" {
 		return fmt.Errorf("API key is required")
 	}
 	if strings.TrimSpace(p.BaseURL) == "" {
@@ -239,7 +241,9 @@ func (p Provider) postChat(ctx context.Context, body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	if p.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
@@ -364,7 +368,9 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	if p.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	// Use ResponseHeaderTimeout instead of a fixed whole-request Client.Timeout so
@@ -463,53 +469,73 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 func errorsNoChoices() error { return fmt.Errorf("OpenAI-compatible API returned no choices") }
 
 // Provider presets: operators can override endpoints for staging/tests via
-// env, but users never enter base URLs or models — only API keys.
-const QuavenceBaseURL = "https://quavence.com/v1"
-const QuavenceDefaultModel = "qwen/qwen3-vl-8b"
+// env, while OpenAI-compatible affordable and local runtimes reuse one client.
+const (
+	QuavenceBaseURL        = "https://quavence.com/v1"
+	QuavenceDefaultModel   = "qwen/qwen3-vl-8b"
+	OllamaBaseURL          = "http://localhost:11434/v1"
+	OllamaDefaultModel     = "qwen2.5-coder:7b"
+	GeminiBaseURL          = "https://generativelanguage.googleapis.com/v1beta/openai"
+	GeminiDefaultModel     = "gemini-2.5-flash"
+	GroqBaseURL            = "https://api.groq.com/openai/v1"
+	GroqDefaultModel       = "llama-3.3-70b-versatile"
+	OpenRouterBaseURL      = "https://openrouter.ai/api/v1"
+	OpenRouterDefaultModel = "qwen/qwen3-coder:free"
+	DeepSeekBaseURL        = "https://api.deepseek.com/v1"
+	DeepSeekDefaultModel   = "deepseek-chat"
+)
 
-func quavenceBaseURL() string {
-	if value := strings.TrimSpace(os.Getenv("NUBIA_QUAVENCE_BASE_URL")); value != "" {
+func presetBaseURL(override, envKey, fallback string) string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(override), "/"); trimmed != "" {
+		return trimmed
+	}
+	if value := strings.TrimRight(strings.TrimSpace(os.Getenv(envKey)), "/"); value != "" {
 		return value
 	}
-	return QuavenceBaseURL
+	return fallback
 }
 
-func openAIBaseURL() string {
-	if value := strings.TrimSpace(os.Getenv("NUBIA_OPENAI_BASE_URL")); value != "" {
-		return value
+func initOpenAICompatibleProvider(label, apiKey, model, overrideBase, envKey, defaultBase, defaultModel string, optionalKey, compact bool) (Provider, error) {
+	provider := Provider{
+		APIKey:         strings.TrimSpace(apiKey),
+		Model:          strings.TrimSpace(model),
+		BaseURL:        presetBaseURL(overrideBase, envKey, defaultBase),
+		OptionalAPIKey: optionalKey,
+		CompactPrompt:  compact,
 	}
-	return DefaultBaseURL
+	if provider.Model == "" {
+		provider.Model = defaultModel
+	}
+	if err := provider.Validate(); err != nil {
+		return Provider{}, fmt.Errorf("%s credentials: %w", label, err)
+	}
+	return provider, nil
 }
 
 func QuavenceProvider(apiKey, model string) (Provider, error) {
-	provider := Provider{
-		APIKey:  strings.TrimSpace(apiKey),
-		Model:   strings.TrimSpace(model),
-		BaseURL: quavenceBaseURL(),
-	}
-	if strings.TrimSpace(provider.Model) == "" {
-		provider.Model = QuavenceDefaultModel
-	}
-	if err := provider.Validate(); err != nil {
-		return Provider{}, fmt.Errorf("quavence credentials: %w", err)
-	}
-	return provider, nil
+	return initOpenAICompatibleProvider("quavence", apiKey, model, "", "NUBIA_QUAVENCE_BASE_URL", QuavenceBaseURL, QuavenceDefaultModel, false, true)
 }
 
 func OpenAIProvider(apiKey, model, baseURL string) (Provider, error) {
-	provider := Provider{
-		APIKey:  strings.TrimSpace(apiKey),
-		Model:   strings.TrimSpace(model),
-		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-	}
-	if strings.TrimSpace(provider.Model) == "" {
-		provider.Model = DefaultModel
-	}
-	if strings.TrimSpace(provider.BaseURL) == "" {
-		provider.BaseURL = openAIBaseURL()
-	}
-	if err := provider.Validate(); err != nil {
-		return Provider{}, fmt.Errorf("openai credentials: %w", err)
-	}
-	return provider, nil
+	return initOpenAICompatibleProvider("openai", apiKey, model, baseURL, "NUBIA_OPENAI_BASE_URL", DefaultBaseURL, DefaultModel, false, false)
+}
+
+func OllamaProvider(apiKey, model, baseURL string) (Provider, error) {
+	return initOpenAICompatibleProvider("ollama", apiKey, model, baseURL, "NUBIA_OLLAMA_BASE_URL", OllamaBaseURL, OllamaDefaultModel, true, true)
+}
+
+func GeminiProvider(apiKey, model, baseURL string) (Provider, error) {
+	return initOpenAICompatibleProvider("gemini", apiKey, model, baseURL, "NUBIA_GEMINI_BASE_URL", GeminiBaseURL, GeminiDefaultModel, false, false)
+}
+
+func GroqProvider(apiKey, model, baseURL string) (Provider, error) {
+	return initOpenAICompatibleProvider("groq", apiKey, model, baseURL, "NUBIA_GROQ_BASE_URL", GroqBaseURL, GroqDefaultModel, false, false)
+}
+
+func OpenRouterProvider(apiKey, model, baseURL string) (Provider, error) {
+	return initOpenAICompatibleProvider("openrouter", apiKey, model, baseURL, "NUBIA_OPENROUTER_BASE_URL", OpenRouterBaseURL, OpenRouterDefaultModel, false, false)
+}
+
+func DeepSeekProvider(apiKey, model, baseURL string) (Provider, error) {
+	return initOpenAICompatibleProvider("deepseek", apiKey, model, baseURL, "NUBIA_DEEPSEEK_BASE_URL", DeepSeekBaseURL, DeepSeekDefaultModel, false, false)
 }

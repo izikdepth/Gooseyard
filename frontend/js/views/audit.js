@@ -2,7 +2,7 @@ import { chat } from "../api.js";
 import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js";
+import * as providers from "../providers.js?v=20261203-providers2";
 import { openFixReview } from "../fix-review.js";
 import { ensureTree, syncLegacySource } from "../files/model.js";
 
@@ -16,6 +16,9 @@ export function renderAudit(container, project) {
     null;
   const auditedLabel = auditedFile?.path || "realm.gno";
 
+  const providerOptions = Object.entries(providers.PROVIDER_PRESETS)
+    .map(([kind, meta]) => `<option value="${kind}">${meta.label}</option>`)
+    .join("");
   container.innerHTML = `
     <div class="audit-layout">
       <section class="audit-editor-pane">
@@ -26,7 +29,7 @@ export function renderAudit(container, project) {
       <aside class="audit-findings-pane" aria-label="Audit findings">
         <div class="findings-heading"><span>Findings</span><span id="finding-count" class="finding-count">0</span></div>
         <div class="finding-filters"><label>Severity <select id="finding-severity-filter"><option value="all">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label><label>Status <select id="finding-status-filter"><option value="all">All</option><option value="open">Open</option><option value="dismissed">Dismissed</option><option value="fixed">Fixed</option></select></label></div>
-        <div class="audit-provider"><label for="audit-provider">Provider</label><select id="audit-provider"><option value="claude">Claude</option><option value="openai">ChatGPT</option><option value="quavence">Quavence</option></select><label for="audit-api-key">API key <span>session only</span></label><input id="audit-api-key" type="password" autocomplete="off" placeholder="Enter API key" /></div>
+        <div class="audit-provider"><label for="audit-provider">Provider</label><select id="audit-provider">${providerOptions}</select><label for="audit-api-key">API key <span>session only</span></label><input id="audit-api-key" type="password" autocomplete="off" placeholder="Enter API key" /></div>
         <div id="audit-results" class="audit-results empty-state"><div class="empty-icon">◇</div><h3>No audit yet</h3><p>Run a review to identify security concerns.</p></div>
       </aside>
     </div>
@@ -88,7 +91,7 @@ export function renderAudit(container, project) {
 
     const provider = container.querySelector("#audit-provider").value;
     const apiKey = container.querySelector("#audit-api-key").value;
-    if (!apiKey) {
+    if (!apiKey && !providers.isKeyOptionalProvider(provider)) {
       container.querySelector("#audit-api-key").focus();
       renderAuditError(
         results,

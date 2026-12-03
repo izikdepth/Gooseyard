@@ -144,16 +144,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func initProvider(cfg llm.ProviderConfig) (llm.Provider, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Name)) {
-	case "claude", "anthropic":
-		return claude.Provider{APIKey: cfg.APIKey, Model: cfg.Model}, nil
-	case "openai", "gpt", "gpt-6":
-		return openaiprovider.OpenAIProvider(cfg.APIKey, cfg.Model, "")
-	case "quavence", "qvnc":
-		return openaiprovider.QuavenceProvider(cfg.APIKey, cfg.Model)
-	default:
-		return nil, fmt.Errorf("unsupported provider: %s", cfg.Name)
-	}
+	return api.ResolveProvider(cfg)
 }
 
 func shouldServe(args []string) bool {
@@ -233,7 +224,7 @@ func parseProviderConfig(args []string) (llm.ProviderConfig, error) {
 	if cfg.Name == "" {
 		cfg.Name = os.Getenv("MODEL_PROVIDER")
 	}
-	if cfg.APIKey == "" {
+	if cfg.APIKey == "" && !llm.AllowsEmptyAPIKey(cfg.Name) {
 		// API keys must be supplied by the caller; system environment credentials are intentionally ignored.
 		return cfg, fmt.Errorf("%s API key is required", cfg.Name)
 	}

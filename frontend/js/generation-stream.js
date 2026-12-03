@@ -1,8 +1,71 @@
 import * as storage from "./storage.js";
 import { ensureTree, validatePath, validateProject, upsertFile, deleteFile, renamePath, getFile } from "./files/model.js";
 
+// Tracks only genuinely in-flight AI generation requests in this browser tab.
+// Persisted or orphaned `status === "generating"` drafts without an active entry
+// mean no AI call is actually running (e.g. backend disconnect or page reload).
+const activeGenerations = new Map();
+
+function projectKey(project) {
+  return project?.id || "__default__";
+}
+
+function hasPartialOutput(draft) {
+  if (!draft) return false;
+  return Object.keys(draft.files || {}).length > 0 || String(draft.raw || "").trim().length > 0;
+}
+
+export function registerActiveGeneration(project, requestId, controller = null) {
+  if (!requestId) return;
+  activeGenerations.set(projectKey(project), { requestId, controller, startedAt: Date.now() });
+}
+
+export function updateActiveGenerationController(project, requestId, controller) {
+  const entry = activeGenerations.get(projectKey(project));
+  if (entry && entry.requestId === requestId) {
+    entry.controller = controller;
+  }
+}
+
+export function clearActiveGeneration(project, requestId = null) {
+  const key = projectKey(project);
+  const entry = activeGenerations.get(key);
+  if (!entry) return;
+  if (!requestId || entry.requestId === requestId) {
+    activeGenerations.delete(key);
+  }
+}
+
+export function isGenerationActive(project) {
+  if (!project || project.generationDraft?.status !== "generating") return false;
+  const entry = activeGenerations.get(projectKey(project));
+  return Boolean(entry && entry.requestId === project.generationDraft.requestId);
+}
+
+export function reconcileStaleGeneration(project) {
+  const draft = project?.generationDraft;
+  if (!draft || draft.status !== "generating") return false;
+  if (isGenerationActive(project)) return false;
+
+  if (hasPartialOutput(draft)) {
+    draft.status = "failed";
+    draft.error = {
+      code: "disconnected",
+      message: "The previous generation was interrupted before completing.",
+    };
+  } else {
+    project.generationDraft = null;
+  }
+  project.updatedAt = Date.now();
+  globalThis.window?.dispatchEvent?.(
+    new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }),
+  );
+  return true;
+}
+
 export function beginGeneration(project, requestId) {
   ensureTree(project);
+  registerActiveGeneration(project, requestId);
   project.generationDraft = {
     requestId,
     status: "generating",
@@ -43,21 +106,31 @@ export function appendDraft(project, chunk) {
 export function setGenerationState(project, status, error = null, requestId = null) {
   if (!project.generationDraft) return;
   if (requestId && project.generationDraft.requestId !== requestId) return;
+  if (status !== "generating") {
+    clearActiveGeneration(project, requestId || project.generationDraft.requestId);
+  }
   project.generationDraft.status = status;
   project.generationDraft.error = error ? { code: error.code || "provider_error", message: error.message || String(error) } : null;
   project.updatedAt = Date.now();
 }
 
 export function cancelGeneration(project, requestId = null) {
+  const entry = activeGenerations.get(projectKey(project));
+  if (entry && (!requestId || entry.requestId === requestId)) {
+    try { entry.controller?.abort(); } catch {}
+    activeGenerations.delete(projectKey(project));
+  }
   setGenerationState(project, "cancelled", null, requestId);
 }
 
 export function discardDraft(project) {
+  clearActiveGeneration(project);
   project.generationDraft = null;
   project.updatedAt = Date.now();
 }
 
 export function hasDraft(project) {
+  reconcileStaleGeneration(project);
   const status = project?.generationDraft?.status;
   return Boolean(status && status !== "saved");
 }

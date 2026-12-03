@@ -380,20 +380,20 @@ type StreamHandler func(context.Context, Request, func(StreamChunk) error) (Resp
 
 // Server exposes the API over HTTP.
 type Server struct {
-	Addr           string
-	Handler        Handler
-	StreamHandler  StreamHandler
-	AllowedOrigins []string
-	RPCHTTPClient  *http.Client
-	Metrics        *MetricsStore
-	metricsOnce    sync.Once
-	defaultMetrics *MetricsStore
-	generateMu     sync.Mutex
-	generateHits   map[string][]time.Time
-	apiLimitMu     sync.Mutex
-	apiHits        map[string][]time.Time
-	activeHeavyMu  sync.Mutex
-	activeHeavyByIP map[string]int
+	Addr              string
+	Handler           Handler
+	StreamHandler     StreamHandler
+	AllowedOrigins    []string
+	RPCHTTPClient     *http.Client
+	Metrics           *MetricsStore
+	metricsOnce       sync.Once
+	defaultMetrics    *MetricsStore
+	generateMu        sync.Mutex
+	generateHits      map[string][]time.Time
+	apiLimitMu        sync.Mutex
+	apiHits           map[string][]time.Time
+	activeHeavyMu     sync.Mutex
+	activeHeavyByIP   map[string]int
 	activeHeavyGlobal int
 }
 
@@ -403,8 +403,33 @@ func DefaultHandler() Handler {
 	}
 }
 
+// ResolveProvider instantiates the configured LLM client from preset name and credentials.
+func ResolveProvider(cfg llm.ProviderConfig) (llm.Provider, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.Name)) {
+	case "claude", "anthropic":
+		return claude.Provider{APIKey: cfg.APIKey, Model: cfg.Model}, nil
+	case "openai", "gpt", "gpt-6":
+		return openaiprovider.OpenAIProvider(cfg.APIKey, cfg.Model, "")
+	case "quavence", "qvnc":
+		return openaiprovider.QuavenceProvider(cfg.APIKey, cfg.Model)
+	case "ollama":
+		return openaiprovider.OllamaProvider(cfg.APIKey, cfg.Model, "")
+	case "gemini", "google":
+		return openaiprovider.GeminiProvider(cfg.APIKey, cfg.Model, "")
+	case "groq":
+		return openaiprovider.GroqProvider(cfg.APIKey, cfg.Model, "")
+	case "openrouter":
+		return openaiprovider.OpenRouterProvider(cfg.APIKey, cfg.Model, "")
+	case "deepseek":
+		return openaiprovider.DeepSeekProvider(cfg.APIKey, cfg.Model, "")
+	default:
+		return nil, fmt.Errorf("unsupported provider: %s", cfg.Name)
+	}
+}
+
 // DefaultStreamHandler streams supported providers directly. Claude and
-// OpenAI-compatible endpoints (OpenAI and Quavence) are streaming-capable.
+// OpenAI-compatible endpoints (OpenAI, Quavence, Ollama, Gemini, Groq, OpenRouter, DeepSeek)
+// are streaming-capable.
 func DefaultStreamHandler() StreamHandler {
 	return func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
 		cfg := llm.ProviderConfig{Name: req.Provider, APIKey: req.APIKey, Model: req.Model}
@@ -415,6 +440,10 @@ func DefaultStreamHandler() StreamHandler {
 		if prompt == "" {
 			return Response{}, errors.New("prompt is required")
 		}
+		provider, providerErr := ResolveProvider(cfg)
+		if providerErr != nil {
+			return Response{}, providerErr
+		}
 		var full string
 		var err error
 		seq := 0
@@ -423,22 +452,15 @@ func DefaultStreamHandler() StreamHandler {
 			chunk := StreamChunk{Text: text, Index: seq}
 			return onChunk(chunk)
 		}
-		switch strings.ToLower(strings.TrimSpace(cfg.Name)) {
-		case "claude", "anthropic":
-			provider := claude.Provider{APIKey: cfg.APIKey, Model: cfg.Model}
-			full, err = provider.StreamText(ctx, prompt, next)
-		case "openai", "gpt", "gpt-6":
-			provider, providerErr := openaiprovider.OpenAIProvider(cfg.APIKey, cfg.Model, "")
-			if providerErr != nil {
-				return Response{}, providerErr
+		switch typed := provider.(type) {
+		case claude.Provider:
+			full, err = typed.StreamText(ctx, prompt, next)
+		case openaiprovider.Provider:
+			streamPrompt := prompt
+			if typed.CompactPrompt || strings.EqualFold(strings.TrimSpace(cfg.Name), "openai") {
+				streamPrompt = compactStreamPromptForRequest(req, prompt)
 			}
-			full, err = provider.StreamChat(ctx, compactStreamPromptForRequest(req, prompt), next)
-		case "quavence", "qvnc":
-			provider, providerErr := openaiprovider.QuavenceProvider(cfg.APIKey, cfg.Model)
-			if providerErr != nil {
-				return Response{}, providerErr
-			}
-			full, err = provider.StreamChat(ctx, compactStreamPromptForRequest(req, prompt), next)
+			full, err = typed.StreamChat(ctx, streamPrompt, next)
 		default:
 			return Response{}, fmt.Errorf("unsupported provider: %s", cfg.Name)
 		}
@@ -925,7 +947,7 @@ func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Reque
 		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "package_path must be a valid Gno package path"})
 		return
 	}
-	if strings.TrimSpace(req.APIKey) == "" {
+	if strings.TrimSpace(req.APIKey) == "" && !llm.AllowsEmptyAPIKey(req.Provider) {
 		writeSSE(w, "error", map[string]any{"code": "missing_api_key", "message": "An API key is required for this provider."})
 		return
 	}
@@ -1109,7 +1131,7 @@ func (s *Server) handleFixContract(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Provider) == "" {
 		req.Provider = "claude"
 	}
-	if strings.TrimSpace(req.APIKey) == "" {
+	if strings.TrimSpace(req.APIKey) == "" && !llm.AllowsEmptyAPIKey(req.Provider) {
 		s.writeStructuredError(w, http.StatusBadRequest, "missing_api_key", "An API key is required for this provider.")
 		return
 	}
@@ -1204,7 +1226,7 @@ func (s *Server) processGeneration(w http.ResponseWriter, r *http.Request, req C
 		UserPrompt:  prompt,
 		PackagePath: packagePath,
 	}
-	if request.APIKey == "" {
+	if request.APIKey == "" && !llm.AllowsEmptyAPIKey(request.Provider) {
 		s.writeStructuredError(w, http.StatusBadRequest, "missing_api_key", "An API key is required for this provider.")
 		return
 	}
@@ -1429,24 +1451,9 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	var provider llm.Provider
-	switch strings.ToLower(strings.TrimSpace(cfg.Name)) {
-	case "claude", "anthropic":
-		provider = claude.Provider{APIKey: cfg.APIKey, Model: cfg.Model}
-	case "openai", "gpt", "gpt-6":
-		openAIProvider, err := openaiprovider.OpenAIProvider(cfg.APIKey, cfg.Model, "")
-		if err != nil {
-			return Response{}, err
-		}
-		provider = openAIProvider
-	case "quavence", "qvnc":
-		quavenceProvider, err := openaiprovider.QuavenceProvider(cfg.APIKey, cfg.Model)
-		if err != nil {
-			return Response{}, err
-		}
-		provider = quavenceProvider
-	default:
-		return Response{}, fmt.Errorf("unsupported provider: %s", cfg.Name)
+	provider, err := ResolveProvider(cfg)
+	if err != nil {
+		return Response{}, err
 	}
 
 	userPrompt := req.normalizePrompt()
@@ -1478,10 +1485,6 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 		response.Analysis = analysis
 		return response, nil
 	case openaiprovider.Provider:
-		// Tool-less completion: small OpenAI-compatible models are far more
-		// reliable without function calling, and DePIN workers only accept a
-		// few KB of prompt — so this path uses compact prompts and embeds the
-		// network-specific Cosmic Bull catalog context directly.
 		planText := ""
 		if req.Discover {
 			planCtx, planCancel := context.WithTimeout(ctx, 150*time.Second)
@@ -1494,8 +1497,21 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 				analysis = truncateForResponse(planText, 2000)
 			}
 		}
-		compactCatalog := FormatCosmicBullDiscoveryContext(network, rawUserPrompt, 2400, false)
-		finalPrompt := compactAuthoringPrompt(rawUserPrompt, planText, req.PackagePath, network, compactCatalog)
+		var finalPrompt string
+		if typedProvider.CompactPrompt {
+			compactCatalog := FormatCosmicBullDiscoveryContext(network, rawUserPrompt, 2400, false)
+			finalPrompt = compactAuthoringPrompt(rawUserPrompt, planText, req.PackagePath, network, compactCatalog)
+		} else {
+			discoveryContext := buildDiscoveryContext(ctx, network, rawUserPrompt, client)
+			if isAuthoring {
+				finalPrompt = buildContractAuthoringPromptForNetwork(userPrompt, network, discoveryContext)
+			} else {
+				finalPrompt = prompt
+			}
+			if planText != "" {
+				finalPrompt += "\n\nAPPROVED BUILD PLAN:\n" + wrapUntrustedData("build_plan", planText)
+			}
+		}
 		text, err := typedProvider.Complete(ctx, finalPrompt)
 		if err != nil {
 			return Response{}, err

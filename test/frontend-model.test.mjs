@@ -8,8 +8,28 @@ import {
   slugName,
   validatePath,
 } from '../frontend/js/files/model.js';
-import { beginGeneration, appendDraft, setGenerationState, parseDraftFiles, hasDraft, assertSavedCode } from '../frontend/js/generation-stream.js';
+import {
+  beginGeneration,
+  appendDraft,
+  setGenerationState,
+  parseDraftFiles,
+  hasDraft,
+  assertSavedCode,
+  isGenerationActive,
+  reconcileStaleGeneration,
+  clearActiveGeneration,
+} from '../frontend/js/generation-stream.js';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
+import {
+  PROVIDER_PRESETS,
+  isKeyOptionalProvider,
+  list as listProviders,
+  saveProvider,
+  getActive as getActiveProvider,
+  setKey as setProviderKey,
+  getKey as getProviderKey,
+  deleteProvider,
+} from '../frontend/js/providers.js?v=20261203-providers2';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -127,4 +147,119 @@ test('brand logo helper emits responsive WebP/PNG picture and tab guard constant
   assert.match(html, /fetchpriority="high"/);
   assert.match(html, /width="24" height="24"/);
   assert.ok(MAX_ACTIVE_WORKSPACE_TABS >= 2 && MAX_ACTIVE_WORKSPACE_TABS <= 12);
+});
+
+test('provider presets include Ollama, Gemini, Groq, OpenRouter, DeepSeek with optional local key', () => {
+  for (const kind of ['ollama', 'gemini', 'groq', 'openrouter', 'deepseek', 'quavence', 'openai', 'claude']) {
+    assert.ok(PROVIDER_PRESETS[kind], `missing preset ${kind}`);
+  }
+  assert.equal(isKeyOptionalProvider('ollama'), true);
+  assert.equal(isKeyOptionalProvider('gemini'), false);
+  assert.equal(isKeyOptionalProvider('claude'), false);
+});
+
+test('providers can be added, persisted, keyed, and recovered even if stored value is malformed', async () => {
+  const memLocal = new Map();
+  const memSession = new Map();
+  const makeStore = (map) => ({
+    get length() { return map.size; },
+    key(i) { return [...map.keys()][i] ?? null; },
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); },
+  });
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  globalThis.localStorage = makeStore(memLocal);
+  globalThis.sessionStorage = makeStore(memSession);
+  globalThis.window = {
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    addEventListener() {},
+    dispatchEvent() {},
+  };
+  try {
+    // Simulate corrupted non-array providers.list value in localStorage.
+    globalThis.localStorage.setItem('nubia:v1:providers.list', JSON.stringify({ broken: true }));
+    assert.deepEqual(await listProviders(), []);
+
+    const ollama = await saveProvider({ kind: 'ollama' });
+    assert.equal(ollama.label, PROVIDER_PRESETS.ollama.label);
+    assert.equal(ollama.baseUrl, PROVIDER_PRESETS.ollama.baseUrl);
+    assert.equal(ollama.modelId, PROVIDER_PRESETS.ollama.model);
+
+    const gemini = await saveProvider({ label: 'My Gemini', kind: 'gemini' });
+    await setProviderKey(gemini.id, 'AIzaTestKey1234', 'session');
+    assert.equal(await getProviderKey(gemini.id), 'AIzaTestKey1234');
+    assert.equal((await listProviders()).length, 2);
+    assert.equal((await getActiveProvider())?.id, ollama.id);
+
+    await deleteProvider(ollama.id);
+    assert.equal((await getActiveProvider())?.id, gemini.id);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});
+
+test('settings provider editor uses native dialog, prefilled labels, and accessible validation', () => {
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  assert.match(settingsSource, /document\.createElement\('dialog'\)/);
+  assert.match(settingsSource, /id="provider-editor-form"/);
+  assert.match(settingsSource, /id="provider-label-error"/);
+  assert.match(settingsSource, /addProviderBtn\?\.addEventListener\('click'/);
+  assert.ok(
+    settingsSource.indexOf("addProviderBtn?.addEventListener('click'") <
+      settingsSource.indexOf('await renderProviderList()'),
+    '#add-provider click handler should attach before awaiting renderProviderList()',
+  );
+});
+
+test('generation only blocks while an in-flight AI request is running and clears stale generating drafts', () => {
+  const staleEmpty = {
+    id: 'stale-empty',
+    name: 'StaleEmpty',
+    tree: { files: [], folders: [], expandedFolders: [''] },
+    openTabs: [],
+    history: [],
+    generationDraft: { requestId: 'dead-1', status: 'generating', raw: '', files: {}, error: null },
+  };
+  assert.equal(isGenerationActive(staleEmpty), false);
+  assert.equal(reconcileStaleGeneration(staleEmpty), true);
+  assert.equal(staleEmpty.generationDraft, null);
+  assert.equal(hasDraft(staleEmpty), false);
+  assert.doesNotThrow(() => assertSavedCode(staleEmpty, 'Testing'));
+
+  const stalePartial = {
+    id: 'stale-partial',
+    name: 'StalePartial',
+    tree: { files: [], folders: [], expandedFolders: [''] },
+    openTabs: [],
+    history: [],
+    generationDraft: {
+      requestId: 'dead-2',
+      status: 'generating',
+      raw: 'package demo',
+      files: { 'realm.gno': 'package demo' },
+      error: null,
+    },
+  };
+  assert.equal(isGenerationActive(stalePartial), false);
+  assert.equal(reconcileStaleGeneration(stalePartial), true);
+  assert.equal(stalePartial.generationDraft.status, 'failed');
+
+  const liveProject = {
+    id: 'live-proj',
+    name: 'Live',
+    tree: { files: [], folders: [], expandedFolders: [''] },
+    openTabs: [],
+    history: [],
+  };
+  beginGeneration(liveProject, 'req-live');
+  assert.equal(isGenerationActive(liveProject), true);
+  assert.equal(reconcileStaleGeneration(liveProject), false);
+  clearActiveGeneration(liveProject, 'req-live');
+  assert.equal(isGenerationActive(liveProject), false);
 });

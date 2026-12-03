@@ -224,13 +224,14 @@ export function chat(payload) {
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js"),
+    import("./providers.js?v=20261203-providers2"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
   const active = await providers.getActive();
+  const providerKind = payload.provider || active?.kind || "claude";
   const apiKey = payload.apiKey || (active ? await providers.getKey(active.id) : "");
-  if (!apiKey)
+  if (!apiKey && !providers.isKeyOptionalProvider(providerKind))
     throw new Error(
       "Enter an API key in AI provider settings for this request.",
     );

@@ -1,7 +1,17 @@
 import { generateContract, generateContractStream } from "../api.js";
-import { beginGeneration, appendDraft, setGenerationState, saveDraftAtomically } from "../generation-stream.js";
+import {
+  beginGeneration,
+  appendDraft,
+  setGenerationState,
+  discardDraft,
+  saveDraftAtomically,
+  isGenerationActive,
+  reconcileStaleGeneration,
+  updateActiveGenerationController,
+  clearActiveGeneration,
+} from "../generation-stream.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js";
+import * as providers from "../providers.js?v=20261203-providers2";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
@@ -134,12 +144,11 @@ export async function renderCreate(container, project) {
         .classList.toggle("explorer-collapsed"),
     );
 
-  let activeGeneration = null;
-
   window.addEventListener(
     "nubia:generate-from-prompt",
     async (event) => {
-      if (activeGeneration || project.generationDraft?.status === "generating") {
+      reconcileStaleGeneration(project);
+      if (isGenerationActive(project)) {
         consolePanel.add("AI", "Generation is already running — wait for completion or cancel before starting another prompt.", "warning");
         window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Generation already running; cancel it before starting a new prompt." }));
         return;
@@ -148,13 +157,14 @@ export async function renderCreate(container, project) {
       try {
         const [{ generateContract }, providers] = await Promise.all([
           import("../api.js"),
-          import("../providers.js"),
+          import("../providers.js?v=20261203-providers2"),
         ]);
       const active = await providers.getActive();
+      const selectedKind = event.detail?.provider || active?.kind || "claude";
       const apiKey =
         event.detail?.apiKey ||
         (active ? await providers.getKey(active.id) : "");
-      if (!apiKey)
+      if (!apiKey && !providers.isKeyOptionalProvider(selectedKind))
         throw new Error(
           "Enter an API key in AI provider settings for this request.",
         );
@@ -209,15 +219,15 @@ export async function renderCreate(container, project) {
       }
 
       requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-      activeGeneration = { requestId };
       beginGeneration(project, requestId);
+      window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
       let finalResult = null;
       let streamError = null;
       let lastLoggedFile = "";
       let previewTimer = null;
       const flushLivePreview = () => {
         previewTimer = null;
-        if (project.generationDraft?.requestId !== requestId || project.generationDraft?.status !== "generating") return;
+        if (listenerSignal.aborted || project.generationDraft?.requestId !== requestId || project.generationDraft?.status !== "generating") return;
         const draft = project.generationDraft;
         const paths = Object.keys(draft.files || {});
         const targetPath = (draft.activeFile && draft.files[draft.activeFile] !== undefined)
@@ -240,9 +250,9 @@ export async function renderCreate(container, project) {
         ...(context ? { context } : {}),
       }, {
         onController: (controller) => {
-          activeGeneration.controller = controller;
+          updateActiveGenerationController(project, requestId, controller);
           window.__nubiaCancelGeneration = () => {
-            if (activeGeneration?.requestId !== requestId) return;
+            if (!isGenerationActive(project) || project.generationDraft?.requestId !== requestId) return;
             controller.abort();
             setGenerationState(project, "cancelled", { code: "cancelled", message: "Generation cancelled. Partial draft kept; saved code unchanged." }, requestId);
           };
@@ -403,11 +413,25 @@ export async function renderCreate(container, project) {
         }),
       );
     } catch (error) {
-      consolePanel.add("AI", error.message, "error");
+      if (requestId && project.generationDraft?.requestId === requestId) {
+        const draft = project.generationDraft;
+        const hasPartial = Object.keys(draft.files || {}).length > 0 || String(draft.raw || "").trim().length > 0;
+        if (draft.status === "generating" || draft.status === "completed") {
+          if (hasPartial) {
+            setGenerationState(project, error?.name === "AbortError" ? "cancelled" : "failed", { code: error?.code || "request_failed", message: error?.message || "Generation failed." }, requestId);
+          } else {
+            discardDraft(project);
+          }
+          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+        }
+      }
+      consolePanel.add("AI", error.message || "Generation failed.", "error");
     } finally {
-      if (activeGeneration?.requestId === requestId) {
-        activeGeneration = null;
-        window.__nubiaCancelGeneration = null;
+      if (requestId) {
+        clearActiveGeneration(project, requestId);
+        if (!isGenerationActive(project)) {
+          window.__nubiaCancelGeneration = null;
+        }
       }
     }
   },

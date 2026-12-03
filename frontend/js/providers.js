@@ -7,8 +7,25 @@ const MODE_KEY = "providers.keyMode";
 const memoryKeys = new Map();
 const sessionKeys = new Map();
 
+export const PROVIDER_PRESETS = Object.freeze({
+  ollama: { baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder:7b", label: "Ollama (Local · Free)", keyOptional: true },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", label: "Gemini (Google AI)", keyOptional: false },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", label: "Groq", keyOptional: false },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "qwen/qwen3-coder:free", label: "OpenRouter", keyOptional: false },
+  deepseek: { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", label: "DeepSeek", keyOptional: false },
+  quavence: { baseUrl: "https://quavence.com/v1", model: "qwen/qwen3-vl-8b", label: "Quavence", keyOptional: false },
+  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-6.2-sol", label: "ChatGPT (OpenAI)", keyOptional: false },
+  claude: { baseUrl: "https://api.anthropic.com", model: "claude-sonnet-5-5", label: "Claude (Anthropic)", keyOptional: false },
+});
+
+export function isKeyOptionalProvider(kind) {
+  const normalized = String(kind || "").trim().toLowerCase();
+  return Boolean(PROVIDER_PRESETS[normalized]?.keyOptional);
+}
+
 export async function list() {
-  return await storage.get(PROVIDERS_KEY, []);
+  const raw = await storage.get(PROVIDERS_KEY, []);
+  return Array.isArray(raw) ? raw : [];
 }
 
 export async function getActive() {
@@ -22,13 +39,16 @@ export async function getActive() {
 }
 
 export async function saveProvider(provider) {
-  const providers = await list();
+  const providers = [...(await list())];
+  const rawKind = String(provider.kind || "ollama").trim().toLowerCase();
+  const kind = PROVIDER_PRESETS[rawKind] ? rawKind : String(provider.kind || "openai").trim();
+  const preset = PROVIDER_PRESETS[kind];
   const saved = {
     id: provider.id || `provider-${Date.now()}`,
-    label: String(provider.label || "Provider").trim(),
-    kind: String(provider.kind || "openai").trim(),
-    baseUrl: String(provider.baseUrl || "").trim(),
-    modelId: String(provider.modelId || "").trim(),
+    label: String(provider.label || preset?.label || "Provider").trim(),
+    kind: kind || "openai",
+    baseUrl: String(provider.baseUrl || preset?.baseUrl || "").trim(),
+    modelId: String(provider.modelId || preset?.model || "").trim(),
   };
   const index = providers.findIndex((item) => item.id === saved.id);
   if (index >= 0) providers[index] = saved;

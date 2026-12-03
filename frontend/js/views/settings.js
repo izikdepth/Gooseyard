@@ -3,14 +3,18 @@ import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js';
+import * as providers from '../providers.js?v=20261203-providers2';
 import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 
 export async function renderSettings(app) {
+  let storedWallet = '';
+  try {
+    storedWallet = await storage.get('wallet.wasConnectedAddress', '');
+  } catch (_error) {}
   const settings = {
     network: wallet.getState().selectedNetwork,
-    wallet: await storage.get('wallet.wasConnectedAddress', '')
+    wallet: storedWallet
   };
 
   app.innerHTML = `
@@ -130,7 +134,9 @@ export async function renderSettings(app) {
     });
   });
 
-  updateWalletState(wallet.getState().address || settings.wallet);
+  try {
+    updateWalletState(wallet.getState().address || settings.wallet);
+  } catch (_error) {}
   document.querySelector('#connect-wallet')?.addEventListener('click', connectWalletFromSettings);
 
   wallet.subscribe((state) => {
@@ -138,8 +144,23 @@ export async function renderSettings(app) {
     updateWalletState(state.address);
   });
 
-  await renderProviderList();
-  document.querySelector('#add-provider').addEventListener('click', () => openProviderEditor(undefined, () => renderProviderList()));
+  const handleOpenAddProvider = () => {
+    try {
+      openProviderEditor(undefined, () => renderProviderList());
+    } catch (error) {
+      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: error?.message || 'Could not open provider editor.' }));
+    }
+  };
+  const addProviderBtn = document.querySelector('#add-provider');
+  addProviderBtn?.addEventListener('click', handleOpenAddProvider);
+  app.querySelector('.settings-page')?.addEventListener('click', (event) => {
+    if (event.target.closest?.('#add-provider') && event.currentTarget.querySelector('#add-provider') !== addProviderBtn) {
+      handleOpenAddProvider();
+    }
+  });
+  await renderProviderList().catch((error) => {
+    markSaveError(error?.message || 'Could not load saved providers.');
+  });
 
   const includeKeys = document.querySelector('#include-api-keys');
   const exportButton = document.querySelector('#export-data');
@@ -333,13 +354,17 @@ async function renderProviderList() {
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'provider-empty';
-    empty.innerHTML = '<p>No providers saved.</p><div class="provider-presets" aria-label="Provider presets"><button type="button" class="button button-secondary preset-chip" data-preset="quavence">Quavence</button><button type="button" class="button button-secondary preset-chip" data-preset="openai">ChatGPT (OpenAI)</button><button type="button" class="button button-secondary preset-chip" data-preset="anthropic">Claude (Anthropic)</button></div>';
+    const chips = Object.entries(PROVIDER_PRESETS)
+      .map(([kind, meta]) => `<button type="button" class="button button-secondary preset-chip" data-preset="${kind}">${meta.label}</button>`)
+      .join('');
+    empty.innerHTML = `<p>No providers saved.</p><div class="provider-presets" aria-label="Provider presets">${chips}</div>`;
     list.appendChild(empty);
     empty.querySelectorAll('[data-preset]').forEach((chip) => chip.addEventListener('click', () => {
-      const preset = chip.dataset.preset;
+      const presetKey = chip.dataset.preset;
+      const preset = PROVIDER_PRESETS[presetKey];
       openProviderEditor({
-        kind: preset === 'anthropic' ? 'claude' : preset,
-        label: preset === 'quavence' ? 'Quavence' : preset === 'openai' ? 'ChatGPT' : 'Claude'
+        kind: presetKey,
+        label: preset?.label || presetKey
       }, renderProviderList);
     }));
   }
@@ -372,7 +397,11 @@ async function renderProviderList() {
     const keyRow = document.createElement('div');
     keyRow.className = 'provider-key-row';
     const keyText = document.createElement('code');
-    keyText.textContent = key ? providers.maskKey(key) : 'No key saved';
+    keyText.textContent = key
+      ? providers.maskKey(key)
+      : providers.isKeyOptionalProvider(providerItem.kind)
+        ? 'Local runtime (no key required)'
+        : 'No key saved';
     const eye = document.createElement('button');
     eye.type = 'button';
     eye.className = 'provider-key-eye icon-button';
@@ -450,62 +479,192 @@ document.addEventListener('keydown', (event) => { if (event.key === 'Escape') cl
 
 // Provider presets: fixed endpoints plus a default model (prefilled in the
 // Advanced section, where the model can be overridden per provider).
-const PROVIDER_PRESETS = Object.freeze({
-  claude: { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-5', label: 'Anthropic' },
-  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', label: 'OpenAI' },
-  quavence: { baseUrl: 'https://quavence.com/v1', model: 'qwen/qwen3-vl-8b', label: 'Quavence' }
+const FALLBACK_PRESETS = Object.freeze({
+  ollama: { baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5-coder:7b', label: 'Ollama (Local · Free)', keyOptional: true },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', label: 'Gemini (Google AI)', keyOptional: false },
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', label: 'Groq', keyOptional: false },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'qwen/qwen3-coder:free', label: 'OpenRouter', keyOptional: false },
+  deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', label: 'DeepSeek', keyOptional: false },
+  quavence: { baseUrl: 'https://quavence.com/v1', model: 'qwen/qwen3-vl-8b', label: 'Quavence', keyOptional: false },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', label: 'ChatGPT (OpenAI)', keyOptional: false },
+  claude: { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-5', label: 'Claude (Anthropic)', keyOptional: false },
 });
+const PROVIDER_PRESETS = providers.PROVIDER_PRESETS || FALLBACK_PRESETS;
 
 function openProviderEditor(existing, onSave) {
-  const modal = document.createElement('div');
-  modal.className = 'settings-confirm-backdrop';
+  document.querySelectorAll('dialog.settings-dialog').forEach((stale) => stale.remove());
+  const optionsHtml = Object.entries(PROVIDER_PRESETS)
+    .map(([kind, meta]) => `<option value="${kind}">${meta.label}</option>`)
+    .join('');
+  const isEditing = Boolean(existing?.id);
+  const modal = document.createElement('dialog');
+  modal.className = 'settings-dialog settings-confirm-dialog';
+  modal.setAttribute('aria-labelledby', 'provider-editor-title');
+  modal.setAttribute('closedby', 'any');
   modal.innerHTML = `
-    <div class="settings-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="provider-editor-title">
-      <h2 id="provider-editor-title">${existing ? 'Edit provider' : 'Add provider'}</h2>
-      <div class="provider-form">
-        <label>Label<input id="provider-label" type="text" /></label>
-        <label>Provider<select id="provider-kind"><option value="claude">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option><option value="quavence">Quavence</option></select></label>
-        <details class="provider-advanced">
-          <summary>Advanced</summary>
-          <label>Endpoint<input id="provider-endpoint" type="url" readonly /></label>
-          <label>Model<input id="provider-model" type="text" placeholder="Provider default" /></label>
-        </details>
-        <label>API key<input id="provider-key" type="password" autocomplete="off" /></label>
-        <small id="provider-key-note" class="provider-key-note"></small>
-        <label class="provider-session-choice"><input id="provider-session-key" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
-        <label class="provider-session-choice"><input id="provider-passphrase-key" type="checkbox" /><span>Protect this key with a passphrase</span></label>
-        <label id="provider-passphrase-field" hidden>Passphrase<input id="provider-passphrase" type="password" autocomplete="off" /></label>
+    <h1 id="provider-editor-title">${isEditing ? 'Edit provider' : 'Add provider'}</h1>
+    <form id="provider-editor-form" class="provider-form" method="dialog" novalidate>
+      <div class="provider-field">
+        <label for="provider-label">Label <span aria-hidden="true">*</span></label>
+        <input id="provider-label" name="label" type="text" required autocomplete="off" aria-invalid="false" data-error="provider-label-error" />
+        <span id="provider-label-error" class="provider-field-error" hidden>Please enter a label for this provider.</span>
       </div>
-      <div class="wallet-confirm-actions"><button id="provider-cancel" class="button button-secondary" type="button">Cancel</button><button id="provider-save" class="button button-primary" type="button">Save provider</button></div>
-    </div>`;
+      <div class="provider-field">
+        <label for="provider-kind">Provider</label>
+        <select id="provider-kind" name="kind">${optionsHtml}</select>
+      </div>
+      <details class="provider-advanced">
+        <summary>Advanced</summary>
+        <div class="provider-field">
+          <label for="provider-endpoint">Endpoint</label>
+          <input id="provider-endpoint" name="endpoint" type="url" readonly />
+        </div>
+        <div class="provider-field">
+          <label for="provider-model">Model</label>
+          <input id="provider-model" name="model" type="text" placeholder="Provider default" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+        </div>
+      </details>
+      <div class="provider-field">
+        <label for="provider-key">API key</label>
+        <input id="provider-key" name="apiKey" type="password" autocomplete="off" />
+        <small id="provider-key-note" class="provider-key-note"></small>
+      </div>
+      <label class="provider-session-choice" for="provider-session-key"><input id="provider-session-key" name="sessionOnly" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
+      <label class="provider-session-choice" for="provider-passphrase-key"><input id="provider-passphrase-key" name="usePassphrase" type="checkbox" /><span>Protect this key with a passphrase</span></label>
+      <div id="provider-passphrase-field" class="provider-field" hidden>
+        <label for="provider-passphrase">Passphrase <span aria-hidden="true">*</span></label>
+        <input id="provider-passphrase" name="passphrase" type="password" autocomplete="new-password" aria-invalid="false" data-error="provider-passphrase-error" />
+        <span id="provider-passphrase-error" class="provider-field-error" hidden>Enter a passphrase to protect this key.</span>
+      </div>
+      <div id="provider-editor-error" class="provider-form-error" role="alert" hidden></div>
+      <div class="wallet-confirm-actions">
+        <button id="provider-cancel" class="button button-secondary" type="button">Cancel</button>
+        <button id="provider-save" class="button button-primary" type="submit">Save provider</button>
+      </div>
+    </form>`;
   document.body.appendChild(modal);
 
+  const form = modal.querySelector('#provider-editor-form');
+  const labelInput = modal.querySelector('#provider-label');
   const kindSelect = modal.querySelector('#provider-kind');
   const endpointInput = modal.querySelector('#provider-endpoint');
   const modelInput = modal.querySelector('#provider-model');
+  const keyInput = modal.querySelector('#provider-key');
   const keyNote = modal.querySelector('#provider-key-note');
+  const sessionCheckbox = modal.querySelector('#provider-session-key');
+  const passphraseCheckbox = modal.querySelector('#provider-passphrase-key');
+  const passphraseField = modal.querySelector('#provider-passphrase-field');
+  const passphraseInput = modal.querySelector('#provider-passphrase');
+  const formError = modal.querySelector('#provider-editor-error');
+  const saveButton = modal.querySelector('#provider-save');
+  let labelDirty = isEditing && Boolean(existing?.label?.trim());
+
+  const showFieldError = (input, customText) => {
+    const errId = input.dataset.error;
+    const errEl = errId ? modal.querySelector(`#${errId}`) : null;
+    if (errEl) {
+      if (customText) errEl.textContent = customText;
+      errEl.hidden = false;
+    }
+    input.setAttribute('aria-invalid', 'true');
+    if (errId) input.setAttribute('aria-describedby', errId);
+  };
+
+  const clearFieldError = (input) => {
+    const errId = input.dataset.error;
+    const errEl = errId ? modal.querySelector(`#${errId}`) : null;
+    if (errEl) errEl.hidden = true;
+    input.setAttribute('aria-invalid', 'false');
+    input.removeAttribute('aria-describedby');
+  };
+
   function renderProviderDetails() {
     const preset = PROVIDER_PRESETS[kindSelect.value];
     endpointInput.value = preset?.baseUrl || '';
     endpointInput.readOnly = Boolean(preset);
+    labelInput.placeholder = preset?.label || 'e.g. Ollama (Local)';
+    if (!labelDirty) {
+      labelInput.value = preset?.label || '';
+      clearFieldError(labelInput);
+    }
     const savedModel = existing?.kind === kindSelect.value ? existing?.modelId : '';
     modelInput.value = savedModel || preset?.model || '';
-    keyNote.textContent = preset
-      ? `Your key is sent through the Nubia backend to ${preset.label} for each request and isn't stored on the server.`
-      : '';
+    if (preset?.keyOptional) {
+      keyInput.placeholder = 'Optional (local runtime)';
+      keyNote.textContent = `Runs locally against ${preset.label} (${preset.baseUrl}). No API key is required.`;
+    } else {
+      keyInput.placeholder = isEditing ? 'Leave blank to keep existing key' : 'Paste API key (optional until generating)';
+      keyNote.textContent = preset
+        ? `Your key is sent through the Nubia backend to ${preset.label} for each request and isn't stored on the server.`
+        : '';
+    }
   }
-  kindSelect.addEventListener('change', renderProviderDetails);
 
-  modal.querySelector('#provider-label').value = existing?.label || '';
-  kindSelect.value = existing?.kind || 'openai';
+  labelInput.addEventListener('input', () => {
+    labelDirty = labelInput.value.trim().length > 0;
+    if (labelInput.value.trim()) clearFieldError(labelInput);
+    formError.hidden = true;
+  });
+  passphraseInput.addEventListener('input', () => {
+    if (passphraseInput.value) clearFieldError(passphraseInput);
+    formError.hidden = true;
+  });
+  kindSelect.addEventListener('change', () => {
+    formError.hidden = true;
+    renderProviderDetails();
+  });
+
+  const initialKind = existing?.kind && PROVIDER_PRESETS[existing.kind] ? existing.kind : 'ollama';
+  kindSelect.value = initialKind;
+  if (existing?.label) labelInput.value = existing.label;
   renderProviderDetails();
 
-  modal.querySelector('#provider-cancel').addEventListener('click', () => modal.remove());
-  modal.querySelector('#provider-save').addEventListener('click', async () => {
-    const labelInput = modal.querySelector('#provider-label');
-    const label = labelInput.value.trim();
-    if (!label) { labelInput.focus(); return; }
+  modal.querySelector('#provider-cancel').addEventListener('click', () => {
+    if (typeof modal.close === 'function' && modal.open) modal.close('cancel');
+    else { modal.removeAttribute('open'); modal.remove(); }
+  });
+  const onRouteChange = () => {
+    if (typeof modal.close === 'function' && modal.open) modal.close('cancel');
+    else modal.remove();
+  };
+  window.addEventListener('hashchange', onRouteChange);
+  modal.addEventListener('close', () => {
+    modal.returnValue = '';
+    window.removeEventListener('hashchange', onRouteChange);
+    modal.remove();
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    formError.hidden = true;
+    clearFieldError(labelInput);
+    clearFieldError(passphraseInput);
+
     const preset = PROVIDER_PRESETS[kindSelect.value];
+    const label = labelInput.value.trim();
+    if (!label) {
+      showFieldError(labelInput, 'Please enter a label for this provider.');
+      labelInput.focus();
+      return;
+    }
+
+    const apiKey = keyInput.value.trim();
+    const usePassphrase = Boolean(apiKey && passphraseCheckbox.checked);
+    const passphrase = passphraseInput.value;
+    if (usePassphrase) {
+      if (!passphrase) {
+        showFieldError(passphraseInput, 'Enter a passphrase to protect this key.');
+        passphraseInput.focus();
+        return;
+      }
+      if (!globalThis.crypto?.subtle) {
+        showFieldError(passphraseInput, 'Passphrase encryption requires HTTPS or localhost.');
+        passphraseInput.focus();
+        return;
+      }
+    }
+
+    saveButton.disabled = true;
     try {
       const saved = await providers.saveProvider({
         id: existing?.id,
@@ -514,32 +673,47 @@ function openProviderEditor(existing, onSave) {
         baseUrl: preset?.baseUrl || '',
         modelId: modelInput.value.trim() || preset?.model || ''
       });
-      const apiKey = modal.querySelector('#provider-key').value;
-      if (apiKey && modal.querySelector('#provider-passphrase-key').checked) {
-        const passphrase = modal.querySelector('#provider-passphrase').value;
-        if (!passphrase) { modal.querySelector('#provider-passphrase').focus(); return; }
+      if (usePassphrase) {
         await keyVault.enable(passphrase);
         await keyVault.saveEncryptedKey(saved.id, apiKey);
       } else if (apiKey) {
-        await providers.setKey(saved.id, apiKey, modal.querySelector('#provider-session-key').checked ? 'session' : 'stored');
+        await providers.setKey(saved.id, apiKey, sessionCheckbox.checked ? 'session' : 'stored');
       }
-      modal.remove();
-      await renderProviderList();
+      modal.close('saved');
+      if (onSave) await onSave();
+      else await renderProviderList();
       await renderStorageStatus();
-      await onSave?.();
       window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Provider saved' }));
     } catch (error) {
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: error.message || 'Could not save provider' }));
+      formError.textContent = error.message || 'Could not save provider';
+      formError.hidden = false;
+      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: formError.textContent }));
+    } finally {
+      saveButton.disabled = false;
     }
   });
 
-  const passphraseCheckbox = modal.querySelector('#provider-passphrase-key');
   passphraseCheckbox.addEventListener('change', () => {
-    modal.querySelector('#provider-passphrase-field').hidden = !passphraseCheckbox.checked;
-    modal.querySelector('#provider-session-key').checked = !passphraseCheckbox.checked;
+    passphraseField.hidden = !passphraseCheckbox.checked;
+    sessionCheckbox.checked = !passphraseCheckbox.checked;
+    if (!passphraseCheckbox.checked) clearFieldError(passphraseInput);
   });
-  modal.addEventListener('keydown', (event) => { if (event.key === 'Escape') modal.remove(); });
-  modal.querySelector('#provider-label').focus();
+  sessionCheckbox.addEventListener('change', () => {
+    if (sessionCheckbox.checked) {
+      passphraseCheckbox.checked = false;
+      passphraseField.hidden = true;
+      clearFieldError(passphraseInput);
+    }
+  });
+
+  try {
+    if (typeof modal.showModal === 'function') modal.showModal();
+    else modal.setAttribute('open', '');
+  } catch (_error) {
+    modal.setAttribute('open', '');
+  }
+  if (isEditing) labelInput.focus();
+  else kindSelect.focus();
 }
 
 function openConfirmation(options) {

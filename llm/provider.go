@@ -37,12 +37,17 @@ func (c ProviderConfig) normalizedName() string {
 	return c.NormalizedName()
 }
 
+// AllowsEmptyAPIKey reports whether the provider operates locally without a key.
+func AllowsEmptyAPIKey(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == "ollama"
+}
+
 func (c ProviderConfig) Validate() error {
 	name := strings.TrimSpace(c.Name)
 	if name == "" {
 		return fmt.Errorf("provider is required")
 	}
-	if strings.TrimSpace(c.APIKey) == "" {
+	if strings.TrimSpace(c.APIKey) == "" && !AllowsEmptyAPIKey(name) {
 		return fmt.Errorf("%s API key is required", name)
 	}
 	return nil

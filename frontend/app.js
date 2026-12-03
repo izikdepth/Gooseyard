@@ -50,10 +50,10 @@ async function renderRoute() {
     }
     const openWorkspace = () => {
       if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app));
+        import('./js/views/workspace.js?v=20261203-providers2').then(({ renderWorkspace }) => renderWorkspace(app));
       } else {
         const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+        import('./js/views/workspace.js?v=20261203-providers2').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
       }
     };
     if (!activeWorkspaceGuard.allowed) {
@@ -68,7 +68,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Nubia';
-    await import('./js/views/settings.js?v=20261130-nobackend').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261203-providers2').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }

@@ -1,7 +1,8 @@
 // Accessible AI prompt dialog. Provider data comes only from Settings storage.
 import * as storage from "./storage.js";
-import * as providers from "./providers.js";
+import * as providers from "./providers.js?v=20261203-providers2";
 import { icon, shortcutLabel } from "./icons.js";
+import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
@@ -104,6 +105,10 @@ export async function openPromptModal(project, onSubmit) {
       keyWrap.hidden = true;
       keyStatus.textContent = "Key saved";
       submit.disabled = false;
+    } else if (providers.isKeyOptionalProvider(selected.kind)) {
+      keyWrap.hidden = true;
+      keyStatus.textContent = "Local runtime (no API key needed)";
+      submit.disabled = false;
     } else {
       keyWrap.hidden = false;
       keyStatus.textContent = "";
@@ -165,7 +170,8 @@ export async function openPromptModal(project, onSubmit) {
   });;
 
   submit.addEventListener("click", async () => {
-    if (project.generationDraft?.status === "generating") {
+    reconcileStaleGeneration(project);
+    if (isGenerationActive(project)) {
       const box = backdrop.querySelector("#prompt-error");
       box.hidden = false;
       backdrop.querySelector("#prompt-error-message").textContent = "A generation is already in progress. Cancel it before submitting a new prompt.";
@@ -180,7 +186,7 @@ export async function openPromptModal(project, onSubmit) {
     if (!selected) return;
     let apiKey = await providers.getKey(selected.id);
     if (!apiKey) apiKey = keyInput.value.trim();
-    if (!apiKey) {
+    if (!apiKey && !providers.isKeyOptionalProvider(selected.kind)) {
       const box = backdrop.querySelector("#prompt-error");
       box.hidden = false;
       const msg = backdrop.querySelector("#prompt-error-message");

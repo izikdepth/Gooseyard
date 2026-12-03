@@ -3,7 +3,7 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261130-generate";
+import { renderCreate } from "./create.js?v=20261203-providers2";
 import { renderTest } from "./test.js";
 import { renderAudit } from "./audit.js";
 import { renderDeploy } from "./deploy.js";
@@ -11,7 +11,7 @@ import { mountWalletHeader } from "../ui/wallet-header.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261130-modal-close";
+import { openPromptModal } from "../prompt-modal.js?v=20261203-providers2";
 import { ensureTree, packageDirectories } from "../files/model.js";
 import { renderExplorer } from "../files/explorer.js?v=20261130-generate";
 import { ProjectEditor } from "../files/editor.js";
@@ -23,7 +23,7 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { cancelGeneration, discardDraft } from "../generation-stream.js";
+import { cancelGeneration, discardDraft, isGenerationActive, reconcileStaleGeneration } from "../generation-stream.js";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -51,6 +51,9 @@ export async function renderWorkspace(app, projectId) {
     } else {
       project = projects[0];
     }
+  }
+  if (reconcileStaleGeneration(project)) {
+    storage.projects.save(project).catch(() => {});
   }
 
   app.innerHTML = `
@@ -259,6 +262,7 @@ export async function renderWorkspace(app, projectId) {
         project.deployHistory[0].network || "deployed";
   }
   function refreshDraftStatus() {
+    reconcileStaleGeneration(project);
     const stageContent = document.querySelector("#stage-content");
     if (!stageContent) return;
     let bar = stageContent.querySelector(".generation-status-bar");
@@ -397,12 +401,14 @@ export async function renderWorkspace(app, projectId) {
   // Every Generate affordance (header action, Ctrl+K, explorer empty state)
   // opens the same dialog and runs generation on submit.
   async function openGenerateModal() {
-    if (project.generationDraft?.status === "generating") {
+    reconcileStaleGeneration(project);
+    if (isGenerationActive(project)) {
       window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Generation is already running — wait or cancel it before injecting a new prompt." }));
       return;
     }
     openPromptModal(project, async (options) => {
-      if (project.generationDraft?.status === "generating") {
+      reconcileStaleGeneration(project);
+      if (isGenerationActive(project)) {
         throw new Error("Generation is already running — wait or cancel it before starting a new prompt.");
       }
       project.prompt = options.prompt;
