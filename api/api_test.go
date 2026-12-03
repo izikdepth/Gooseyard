@@ -578,7 +578,7 @@ func TestFixEndpointRejectsMissingSource(t *testing.T) {
 }
 
 func TestGenerateProviderTimeoutMapping(t *testing.T) {
-	server := New(func(ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
+	server := New(func (ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
 	previous := os.Getenv("NUBIA_GENERATE_TIMEOUT_SECONDS")
 	_ = os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", "1")
 	defer os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", previous)
@@ -792,7 +792,7 @@ func TestInferStreamFileTracksMultipleFilesAndSkipsUnsafe(t *testing.T) {
 	if got := inferStreamFile(second); got != "vault/vault_test.gno" {
 		t.Fatalf("expected second file vault/vault_test.gno, got %q", got)
 	}
-	unsafe := second + `"},{"op":"create","path":"../escape.gno","content":"evil"`
+	unsafe := second + `},{"op":"create","path":"../escape.gno","content":"evil"`
 	if got := inferStreamFile(unsafe); got != "vault/vault_test.gno" {
 		t.Fatalf("expected unsafe path to be ignored, got %q", got)
 	}
@@ -978,5 +978,24 @@ func TestResolveProviderPresetsAndOllamaKeylessGeneration(t *testing.T) {
 	server.handleGenerateContract(res, req)
 	if !strings.Contains(res.Body.String(), `"status":"generated"`) {
 		t.Fatalf("expected keyless ollama generation to succeed, got: %s", res.Body.String())
+	}
+}
+
+func TestHealthPreflightAllowsNubiaClientHeader(t *testing.T) {
+	server := New(nil)
+	req := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
+	req.Header.Set("Origin", "http://localhost:4173")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	req.Header.Set("Access-Control-Request-Headers", "x-nubia-client")
+	res := httptest.NewRecorder()
+
+	server.ServeHTTP(res, req)
+
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("expected status %d, got %d. body=%s", http.StatusNoContent, res.Code, res.Body.String())
+	}
+	allowedHeaders := strings.ToLower(res.Header().Get("Access-Control-Allow-Headers"))
+	if !strings.Contains(allowedHeaders, "x-nubia-client") {
+		t.Fatalf("expected x-nubia-client in allowed headers, got %q", res.Header().Get("Access-Control-Allow-Headers"))
 	}
 }

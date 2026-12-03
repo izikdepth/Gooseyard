@@ -37,7 +37,7 @@
 
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; font-src 'self' https://cdn.jsdelivr.net; connect-src 'self' http://localhost:8080 http://localhost:11434 http://127.0.0.1:11434 https://rpc.onyx.testnets.gno.land https://rpc.gno.land https://quavence.com https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.groq.com https://openrouter.ai https://api.deepseek.com; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+      content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; font-src 'self' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net http://localhost:8080 http://localhost:11434 http://127.0.0.1:11434 https://rpc.onyx.testnets.gno.land https://rpc.gno.land https://quavence.com https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.groq.com https://openrouter.ai https://api.deepseek.com; worker-src 'self' blob:; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-src 'none'"
     />
   </head>
   <body>
