@@ -1,10 +1,25 @@
 import { getRoute, routePattern } from './js/router.js';
 import { renderLanding } from './js/views/landing.js?v=20261125-landing-final';
+import { recordVisit } from './js/api.js';
+import { acquireTabGuard, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
 
 await persistence.initialize();
+if (document.visibilityState !== 'hidden') {
+  recordVisit().catch(() => {});
+}
+
+let activeWorkspaceGuard = null;
+
+function renderTabLimitGuard(target, guard, onContinue) {
+  target.innerHTML = `<main class="empty-page tab-guard-page"><h1>Too many active Nubia tabs</h1><p>This browser already has ${MAX_ACTIVE_WORKSPACE_TABS} active Nubia workspace tabs open. To keep the app and sandbox responsive, extra tabs pause automatically.</p><div class="tab-guard-actions"><button type="button" id="tab-guard-takeover" class="button button-primary">Open workspace in this tab</button><a class="button button-secondary" href="#/">Return home</a></div></main>`;
+  target.querySelector('#tab-guard-takeover')?.addEventListener('click', () => {
+    guard.forceTakeOver();
+    onContinue();
+  });
+}
 
 window.addEventListener('nubia:storage-warning', (event) => {
   const toastRegion = document.querySelector('#toast-region');
@@ -25,14 +40,33 @@ async function renderRoute() {
   const pattern = routePattern(route);
 
   if (pattern === 'landing') {
+    activeWorkspaceGuard?.release();
+    activeWorkspaceGuard = null;
     document.title = 'Nubia — Build Gno smart contracts with AI';
     renderLanding(app);
-  } else if (pattern === 'app') {
-    import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app));
-  } else if (pattern === 'project') {
-    const projectId = decodeURIComponent(route.split('/').pop());
-    import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+  } else if (pattern === 'app' || pattern === 'project') {
+    if (!activeWorkspaceGuard) {
+      activeWorkspaceGuard = acquireTabGuard();
+    }
+    const openWorkspace = () => {
+      if (pattern === 'app') {
+        import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app));
+      } else {
+        const projectId = decodeURIComponent(route.split('/').pop());
+        import('./js/views/workspace.js?v=20261130-generate').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+      }
+    };
+    if (!activeWorkspaceGuard.allowed) {
+      renderTabLimitGuard(app, activeWorkspaceGuard, () => {
+        activeWorkspaceGuard.allowed = true;
+        openWorkspace();
+      });
+    } else {
+      openWorkspace();
+    }
   } else if (pattern === 'settings') {
+    activeWorkspaceGuard?.release();
+    activeWorkspaceGuard = null;
     document.title = 'Settings — Nubia';
     await import('./js/views/settings.js?v=20261130-nobackend').then(({ renderSettings }) => renderSettings(app));
   } else {

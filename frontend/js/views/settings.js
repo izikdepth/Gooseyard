@@ -1,5 +1,6 @@
 import { openMainnetConfirmation } from '../ui/wallet-header.js';
 import { getNetwork } from '../config/networks.js';
+import { renderBrandLogo } from '../tab-guard.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
 import * as providers from '../providers.js';
@@ -15,7 +16,7 @@ export async function renderSettings(app) {
   app.innerHTML = `
     <main class="settings-page">
       <header class="settings-header">
-        <a class="brand" href="#/app" aria-label="Back to Nubia workspace"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a>
+        <a class="brand" href="#/app" aria-label="Back to Nubia workspace"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Nubia</span></a>
         <a class="settings-back-link" href="#/app" aria-label="Back to workspace">← Back to workspace</a>
       </header>
       <div class="settings-content">

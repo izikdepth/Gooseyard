@@ -1,5 +1,11 @@
 // All backend communication lives here.
 import { getBackendBaseUrl } from "./config/backend.js";
+import { getClientId } from "./tab-guard.js";
+
+function clientHeaders() {
+  const cid = getClientId();
+  return cid ? { "X-Nubia-Client": cid } : {};
+}
 
 async function request(path, options = {}) {
   const baseUrl = getBackendBaseUrl();
@@ -10,6 +16,7 @@ async function request(path, options = {}) {
       ...options,
       headers: {
         "Content-Type": "application/json",
+        ...clientHeaders(),
         ...(options.headers || {}),
       },
     });
@@ -60,6 +67,28 @@ export function checkBackend() {
   return request("/api/health");
 }
 
+export function getMetrics() {
+  return request("/api/metrics");
+}
+
+export function recordVisit() {
+  const clientId = getClientId();
+  return request("/api/metrics/visit", {
+    method: "POST",
+    body: JSON.stringify({ client_id: clientId }),
+  });
+}
+
+export function recordDeployMetric(payload) {
+  return request("/api/metrics/deploy", {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      client_id: getClientId(),
+    }),
+  });
+}
+
 export function generateContract(payload) {
   return request("/api/contracts/generate", {
     method: "POST",
@@ -79,7 +108,7 @@ export async function generateContractStream(payload, handlers = {}) {
   try {
     response = await fetch(baseUrl + "/api/contracts/generate?stream=1", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...clientHeaders() },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });

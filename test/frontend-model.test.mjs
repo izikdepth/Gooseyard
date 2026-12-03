@@ -9,6 +9,7 @@ import {
   validatePath,
 } from '../frontend/js/files/model.js';
 import { beginGeneration, appendDraft, setGenerationState, parseDraftFiles, hasDraft, assertSavedCode } from '../frontend/js/generation-stream.js';
+import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -117,4 +118,13 @@ test('stale or injected requestIds cannot stop an active generation draft', () =
   assert.equal(project.generationDraft.status, 'generating');
   setGenerationState(project, 'cancelled', { code: 'cancelled', message: 'Injected stop' }, 'injected-2');
   assert.equal(project.generationDraft.status, 'generating');
+});
+
+test('brand logo helper emits responsive WebP/PNG picture and tab guard constant is bounded', () => {
+  const html = renderBrandLogo({ priority: true });
+  assert.match(html, /nubia-logo-128\.webp/);
+  assert.match(html, /nubia-logo-128\.png/);
+  assert.match(html, /fetchpriority="high"/);
+  assert.match(html, /width="24" height="24"/);
+  assert.ok(MAX_ACTIVE_WORKSPACE_TABS >= 2 && MAX_ACTIVE_WORKSPACE_TABS <= 12);
 });

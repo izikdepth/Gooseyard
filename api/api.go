@@ -385,8 +385,16 @@ type Server struct {
 	StreamHandler  StreamHandler
 	AllowedOrigins []string
 	RPCHTTPClient  *http.Client
+	Metrics        *MetricsStore
+	metricsOnce    sync.Once
+	defaultMetrics *MetricsStore
 	generateMu     sync.Mutex
 	generateHits   map[string][]time.Time
+	apiLimitMu     sync.Mutex
+	apiHits        map[string][]time.Time
+	activeHeavyMu  sync.Mutex
+	activeHeavyByIP map[string]int
+	activeHeavyGlobal int
 }
 
 func DefaultHandler() Handler {
@@ -464,9 +472,11 @@ func Run(ctx context.Context, addr string, handler Handler) error {
 	// Generation allows a 120s provider deadline and gno tests run up to 5
 	// minutes, so the write timeout must comfortably exceed handler time.
 	writeTimeout := time.Duration(envInt("NUBIA_HTTP_WRITE_TIMEOUT_SECONDS", 600)) * time.Second
+	srv := New(handler)
+	srv.Metrics = NewMetricsStore(DefaultMetricsPath())
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           New(handler),
+		Handler:           srv,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -510,10 +520,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request is required", http.StatusBadRequest)
 		return
 	}
+	if !s.allowAPIRequest(r) {
+		w.Header().Set("Retry-After", "5")
+		s.writeStructuredError(w, http.StatusTooManyRequests, "rate_limited", "Too many API requests from this client. Close extra tabs and retry shortly.")
+		return
+	}
 
 	switch r.URL.Path {
 	case "/", "/health", "/api/health":
 		s.handleHealth(w, r)
+		return
+	case "/api/metrics", "/metrics":
+		s.handleMetrics(w, r)
+		return
+	case "/api/metrics/visit":
+		s.handleMetricsVisit(w, r)
+		return
+	case "/api/metrics/deploy":
+		s.handleMetricsDeploy(w, r)
 		return
 	case "/api/chat", "/chat":
 		s.handleChat(w, r)
@@ -719,6 +743,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		SubmittedAt: time.Now().UTC(),
 	}
 
+	s.recordActiveUserFromRequest(r, req.Sender)
+	s.metricsStore().RecordDeploy(network, "")
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(resp)
@@ -746,9 +773,18 @@ func (s *Server) handleGenerateContract(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if !s.allowGenerationRequest(r) {
+		w.Header().Set("Retry-After", "5")
 		s.writeStructuredError(w, http.StatusTooManyRequests, "rate_limited", "Too many generation requests. Please retry later.")
 		return
 	}
+	releaseSlot, ok := s.acquireHeavyRequestSlot(r)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		s.writeStructuredError(w, http.StatusTooManyRequests, "too_many_concurrent_requests", "Too many active generations open at once. Wait for an active tab or close extra tabs.")
+		return
+	}
+	defer releaseSlot()
+	s.recordActiveUserFromRequest(r, "")
 
 	var req ContractGenerationRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -997,6 +1033,7 @@ func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Reque
 	if autoTest {
 		testResult = runAutoTestOperations(r.Context(), packagePath, operations)
 	}
+	s.metricsStore().RecordGeneration()
 	writeSSE(w, "done", map[string]any{
 		"status":       "generated",
 		"package_path": packagePath,
@@ -1035,9 +1072,18 @@ func (s *Server) handleFixContract(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.allowGenerationRequest(r) {
+		w.Header().Set("Retry-After", "5")
 		s.writeStructuredError(w, http.StatusTooManyRequests, "rate_limited", "Too many generation requests. Please retry later.")
 		return
 	}
+	releaseSlot, ok := s.acquireHeavyRequestSlot(r)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		s.writeStructuredError(w, http.StatusTooManyRequests, "too_many_concurrent_requests", "Too many active generations open at once. Wait for an active tab or close extra tabs.")
+		return
+	}
+	defer releaseSlot()
+	s.recordActiveUserFromRequest(r, "")
 
 	var req ContractFixRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -1256,6 +1302,7 @@ func (s *Server) processGeneration(w http.ResponseWriter, r *http.Request, req C
 	if autoTest && len(operations) > 0 {
 		contractResponse.Test = runAutoTestOperations(r.Context(), packagePath, operations)
 	}
+	s.metricsStore().RecordGeneration()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -1307,6 +1354,14 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if s.Handler == nil {
 		s.Handler = DefaultHandler()
 	}
+	releaseSlot, ok := s.acquireHeavyRequestSlot(r)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		s.writeStructuredError(w, http.StatusTooManyRequests, "too_many_concurrent_requests", "Too many concurrent AI requests open from this client.")
+		return
+	}
+	defer releaseSlot()
+	s.recordActiveUserFromRequest(r, "")
 	resp, err := s.Handler(r.Context(), req)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -1812,6 +1867,7 @@ func (s *Server) decodeGnoExecution(w http.ResponseWriter, r *http.Request) (Gno
 		http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
 		return GnoExecutionRequest{}, false
 	}
+	s.recordActiveUserFromRequest(r, "")
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = "nubia-contract"
 	}
@@ -1834,31 +1890,41 @@ func writeGnoResult(w http.ResponseWriter, result gno.Result) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (s *Server) handleGnoBuild(w http.ResponseWriter, r *http.Request) {
+func (s *Server) runSandboxedEndpoint(w http.ResponseWriter, r *http.Request, run func(GnoExecutionRequest) gno.Result) {
 	req, ok := s.decodeGnoExecution(w, r)
-	if ok {
-		if len(req.Files) > 0 {
-			writeGnoResult(w, gno.BuildFiles(r.Context(), req.Name, req.Files))
-		} else {
-			writeGnoResult(w, gno.Build(r.Context(), req.Name, req.Source))
-		}
+	if !ok {
+		return
 	}
+	releaseSlot, allowed := s.acquireHeavyRequestSlot(r)
+	if !allowed {
+		w.Header().Set("Retry-After", "5")
+		s.writeStructuredError(w, http.StatusTooManyRequests, "too_many_concurrent_requests", "Too many sandbox tests running at once from this client.")
+		return
+	}
+	defer releaseSlot()
+	writeGnoResult(w, run(req))
+}
+
+func (s *Server) handleGnoBuild(w http.ResponseWriter, r *http.Request) {
+	s.runSandboxedEndpoint(w, r, func(req GnoExecutionRequest) gno.Result {
+		if len(req.Files) > 0 {
+			return gno.BuildFiles(r.Context(), req.Name, req.Files)
+		}
+		return gno.Build(r.Context(), req.Name, req.Source)
+	})
 }
 
 func (s *Server) handleGnoTest(w http.ResponseWriter, r *http.Request) {
-	req, ok := s.decodeGnoExecution(w, r)
-	if ok {
+	s.runSandboxedEndpoint(w, r, func(req GnoExecutionRequest) gno.Result {
 		if len(req.Files) > 0 {
-			writeGnoResult(w, gno.TestFiles(r.Context(), req.Name, req.Files))
-		} else {
-			writeGnoResult(w, gno.Test(r.Context(), req.Name, req.Source))
+			return gno.TestFiles(r.Context(), req.Name, req.Files)
 		}
-	}
+		return gno.Test(r.Context(), req.Name, req.Source)
+	})
 }
 
 func (s *Server) handleGnoPreview(w http.ResponseWriter, r *http.Request) {
-	req, ok := s.decodeGnoExecution(w, r)
-	if ok {
-		writeGnoResult(w, gno.Preview(r.Context(), req.Name, req.Source))
-	}
+	s.runSandboxedEndpoint(w, r, func(req GnoExecutionRequest) gno.Result {
+		return gno.Preview(r.Context(), req.Name, req.Source)
+	})
 }

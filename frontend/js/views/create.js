@@ -78,6 +78,7 @@ export async function renderCreate(container, project) {
     container.querySelector(".code-center"),
     project,
   );
+  listenerSignal.addEventListener("abort", () => editor.dispose(), { once: true });
   await editor.mount();
   const explorer = await explorerModule.renderExplorer(
     container.querySelector("#explorer-host"),

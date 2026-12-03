@@ -254,6 +254,13 @@ export class ProjectEditor {
     });
     });
   }
+  dispose() {
+    this.editor?.dispose();
+    this.editor = null;
+    this.diffEditor?.dispose();
+    this.diffEditor = null;
+    this.activeFile = null;
+  }
 }
 function projectTreeActive(project, path) {
   return (

@@ -1,4 +1,5 @@
-import { checkBackend } from "../api.js";
+import { checkBackend, getMetrics } from "../api.js";
+import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
@@ -55,7 +56,7 @@ export async function renderWorkspace(app, projectId) {
   app.innerHTML = `
     <div class="workspace-shell" id="workspace-shell">
       <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
-        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
+        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Nubia</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
         <div class="sidebar-section-title"><span>Projects <span id="project-count">${projects.length}</span></span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"></button></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
         <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><a class="sidebar-link" href="#/settings" aria-label="Settings"><span aria-hidden="true">⚙</span><span>Settings</span></a><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
@@ -64,7 +65,7 @@ export async function renderWorkspace(app, projectId) {
         <header class="workspace-header"><button id="open-sidebar" class="icon-button mobile-only" type="button" aria-label="Open sidebar">☰</button><div class="project-heading"><div><span class="project-breadcrumb">Projects /</span><h1 id="project-title"></h1></div></div><div class="workspace-actions"><div id="mode-primary-action"></div><div id="wallet-header-controls" class="wallet-header-controls"></div><button id="project-menu" class="icon-button" type="button" aria-label="Project menu" title="Project actions">•••</button></div></header>
         <nav class="stage-tabs" aria-label="Contract modes"><button class="stage-tab active" data-stage="create" type="button" title="Code (Ctrl/Cmd+1)">Code</button><button class="stage-tab" data-stage="test" type="button" title="Test (Ctrl/Cmd+2)">Test <span id="test-badge" class="mode-badge" hidden></span><span id="test-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="audit" type="button" title="Audit (Ctrl/Cmd+3)">Audit <span id="audit-badge" class="mode-badge" hidden></span><span id="audit-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="deploy" type="button" title="Deploy (Ctrl/Cmd+4)">Deploy <span id="deploy-badge" class="deploy-muted">not deployed</span></button></nav>
         <section id="stage-content" class="stage-content" aria-live="polite"></section>
-        <footer id="workspace-statusbar" class="workspace-statusbar" aria-label="Workspace status"><span id="status-network">Testnet</span><span id="status-wallet">Wallet not connected</span><span id="save-status">Saved locally</span><span id="status-backend">Backend checking…</span></footer>
+        <footer id="workspace-statusbar" class="workspace-statusbar" aria-label="Workspace status"><span id="status-network">Testnet</span><span id="status-wallet">Wallet not connected</span><span id="save-status">Saved locally</span><span id="status-metrics" class="status-metrics" hidden></span><span id="status-backend">Backend checking…</span></footer>
       </main>
     </div>
     <aside id="results-dock" class="results-dock right" hidden aria-label="Results panel"><div id="results-dock-resize" class="results-dock-resize" title="Drag to resize; double-click to reset"></div><div id="results-dock-content" class="results-dock-content"></div></aside>
@@ -170,6 +171,12 @@ export async function renderWorkspace(app, projectId) {
       status.textContent = "Backend connected";
       status.title = "Backend is reachable";
       status.className = "";
+      return getMetrics().then((m) => {
+        const el = document.querySelector("#status-metrics");
+        if (!el) return;
+        el.hidden = false;
+        el.textContent = `${m.contracts_deployed ?? 0} deployed · ${m.daily_active_users ?? 0} DAU · ${m.weekly_active_users ?? 0} WAU · ${m.total_users ?? 0} users`;
+      }).catch(() => {});
     })
     .catch(() => {
       const status = document.querySelector("#status-backend");

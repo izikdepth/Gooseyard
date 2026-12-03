@@ -97,6 +97,14 @@ body:has(.workspace-shell) {
 .workspace-statusbar .status-danger {
   color: var(--color-danger);
 }
+.workspace-statusbar .status-metrics {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-statusbar .status-metrics[hidden] {
+  display: none;
+}
 .results-dock {
   position: fixed;
   z-index: 70;

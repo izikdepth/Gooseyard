@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeployContractEndpointAcceptsOnyxRequest(t *testing.T) {
@@ -839,5 +841,105 @@ func TestUntrustedDataBoundaryNeutralizesInjectedAbortDirectives(t *testing.T) {
 	}
 	if !strings.Contains(built, `nonce="`) {
 		t.Fatalf("expected nonce-bounded untrusted_data block in prompt: %s", built)
+	}
+}
+
+func TestMetricsTrackingPersistenceAndEndpoints(t *testing.T) {
+	metricsFile := filepath.Join(t.TempDir(), "metrics.json")
+	currentTime := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	store := NewMetricsStore(metricsFile)
+	store.nowFn = func() time.Time { return currentTime }
+
+	// Day -3: alice and bob active.
+	currentTime = currentTime.AddDate(0, 0, -3)
+	store.RecordUser("alice")
+	store.RecordUser("bob")
+
+	// Day 0 (today): alice returns and carol joins -> DAU=2, WAU=3 (distinct), Total=3.
+	currentTime = currentTime.AddDate(0, 0, 3)
+	store.RecordUser("alice")
+	store.RecordUser("carol")
+	store.RecordDeploy("gnoland-1", "tx-1")
+	store.RecordDeploy("gnoland-1", "tx-1") // Duplicate tx_hash must not double-count.
+	store.RecordDeploy("onyx-1", "tx-2")
+
+	// Reload from disk and verify counts survive restart.
+	reloaded := NewMetricsStore(metricsFile)
+	reloaded.nowFn = func() time.Time { return currentTime }
+
+	server := New(nil)
+	server.Metrics = reloaded
+
+	visitReq := httptest.NewRequest(http.MethodPost, "/api/metrics/visit", strings.NewReader(`{"client_id":"dave"}`))
+	visitRes := httptest.NewRecorder()
+	server.ServeHTTP(visitRes, visitReq)
+	if visitRes.Code != http.StatusOK {
+		t.Fatalf("visit returned %d: %s", visitRes.Code, visitRes.Body.String())
+	}
+
+	deployReq := httptest.NewRequest(http.MethodPost, "/api/metrics/deploy", strings.NewReader(`{"network":"onyx-1","package_path":"gno.land/r/demo/vault","tx_hash":"tx-3","creator":"g1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq","client_id":"dave"}`))
+	deployRes := httptest.NewRecorder()
+	server.ServeHTTP(deployRes, deployReq)
+	if deployRes.Code != http.StatusOK {
+		t.Fatalf("metrics deploy returned %d: %s", deployRes.Code, deployRes.Body.String())
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
+	getRes := httptest.NewRecorder()
+	server.ServeHTTP(getRes, getReq)
+	if getRes.Code != http.StatusOK {
+		t.Fatalf("GET /api/metrics returned %d: %s", getRes.Code, getRes.Body.String())
+	}
+	var summary MetricsSummary
+	if err := json.Unmarshal(getRes.Body.Bytes(), &summary); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+	if summary.ContractsDeployed != 3 {
+		t.Fatalf("expected 3 contracts deployed, got %d", summary.ContractsDeployed)
+	}
+	if summary.ContractsDeployedByNetwork["onyx-1"] != 2 || summary.ContractsDeployedByNetwork["gnoland-1"] != 1 {
+		t.Fatalf("unexpected network deploy breakdown: %#v", summary.ContractsDeployedByNetwork)
+	}
+	if summary.DailyActiveUsers != 3 || summary.WeeklyActiveUsers != 4 || summary.TotalUsers != 4 {
+		t.Fatalf("unexpected user counts (want DAU=3 WAU=4 Total=4): %#v", summary)
+	}
+}
+
+func TestMultiTabFloodRateAndConcurrencyGuards(t *testing.T) {
+	t.Setenv("NUBIA_MAX_CONCURRENT_STREAMS_PER_IP", "1")
+	t.Setenv("NUBIA_API_RATE_LIMIT", "3")
+	t.Setenv("NUBIA_API_RATE_WINDOW_SECONDS", "60")
+
+	server := New(nil)
+	reqA := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
+	reqA.RemoteAddr = "198.51.100.10:12345"
+	release, ok := server.acquireHeavyRequestSlot(reqA)
+	if !ok {
+		t.Fatal("first concurrent slot should succeed")
+	}
+	defer release()
+
+	blocked := httptest.NewRecorder()
+	server.handleGenerateContract(blocked, reqA)
+	if blocked.Code != http.StatusTooManyRequests || !strings.Contains(blocked.Body.String(), "too_many_concurrent_requests") {
+		t.Fatalf("expected 429 too_many_concurrent_requests, got %d: %s", blocked.Code, blocked.Body.String())
+	}
+
+	for i := 0; i < 3; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		r.RemoteAddr = "198.51.100.20:5555"
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected request %d to pass, got %d", i+1, w.Code)
+		}
+	}
+	floodReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	floodReq.RemoteAddr = "198.51.100.20:5556"
+	floodRes := httptest.NewRecorder()
+	server.ServeHTTP(floodRes, floodReq)
+	if floodRes.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 4th tab burst request, got %d", floodRes.Code)
 	}
 }

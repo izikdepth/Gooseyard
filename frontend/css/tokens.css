@@ -1,5 +1,8 @@
 /* Shared color tokens: every interface color starts here. */
 :root {
+  color-scheme: dark;
+  scrollbar-color: #363942 #0d0e10;
+
   --color-bg: #08090a;
   --color-surface: #0d0e10;
   --color-surface-raised: #111315;
@@ -41,4 +44,18 @@
   --line: var(--color-border);
   --line-strong: var(--color-border-strong);
   --surface-hover: var(--color-surface-hover);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0d0e10;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #363942;
+    border-radius: 999px;
+  }
 }

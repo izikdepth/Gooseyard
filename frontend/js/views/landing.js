@@ -1,9 +1,17 @@
+import { getMetrics } from '../api.js';
+import { renderBrandLogo } from '../tab-guard.js';
+
+function formatStat(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return value.toLocaleString();
+}
+
 export function renderLanding(app) {
   app.innerHTML = `
     <div class="landing-page">
       <header class="site-header" id="site-header">
         <a class="brand" href="#/" aria-label="Nubia home">
-          <span class="brand-mark" aria-hidden="true">N</span><span>Nubia</span>
+          <span class="brand-mark" aria-hidden="true">${renderBrandLogo({ priority: true })}</span><span>Nubia</span>
         </a>
         <button class="mobile-menu-button" type="button" aria-label="Open navigation menu" aria-controls="mobile-menu" aria-expanded="false">
           <span></span><span></span>
@@ -34,7 +42,7 @@ export function renderLanding(app) {
 
           <figure class="app-preview" aria-hidden="true">
             <div class="preview-sidebar">
-              <div class="preview-brand"><span class="brand-mark mini">N</span><strong>Nubia</strong></div>
+              <div class="preview-brand"><span class="brand-mark mini" aria-hidden="true">${renderBrandLogo({ mini: true })}</span><strong>Nubia</strong></div>
               <span class="preview-label">Projects</span>
               <div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span></div>
               <div class="preview-project"><span class="project-dot"></span><span>Gno Faucet</span></div>
@@ -48,7 +56,7 @@ export function renderLanding(app) {
               <div class="preview-content">
                 <div class="code-panel">
                   <div class="code-toolbar"><span>realm.gno</span><span class="saved-dot">Saved</span></div>
-                  <pre><code><span><b>package</b> vault</span>
+                  <pre role="region" aria-label="Sample Gno contract preview" tabindex="0"><code><span><b>package</b> vault</span>
 <span><b>import</b> (</span>
 <span>  <b>"chain/runtime"</b></span>
 <span>  <b>"chain/runtime/unsafe"</b></span>
@@ -77,6 +85,35 @@ export function renderLanding(app) {
             </div>
             <figcaption class="mockup-caption">Vault contract preview · 2 Audit findings</figcaption>
           </figure>
+        </section>
+
+        <section class="metrics-section" id="metrics" aria-labelledby="metrics-title">
+          <div class="metrics-header">
+            <div><div class="eyebrow"><span></span> Live ecosystem activity</div><h2 id="metrics-title">Built and shipped on Nubia</h2></div>
+            <p class="metrics-status" id="metrics-updated">Connecting to telemetry…</p>
+          </div>
+          <div class="metrics-grid" role="list">
+            <article class="metric-card" role="listitem">
+              <span class="metric-label">Contracts deployed</span>
+              <strong class="metric-value" id="metric-deployed">—</strong>
+              <span class="metric-sub" id="metric-deployed-split">onyx-1 · gnoland-1</span>
+            </article>
+            <article class="metric-card" role="listitem">
+              <span class="metric-label">Daily active users</span>
+              <strong class="metric-value" id="metric-dau">—</strong>
+              <span class="metric-sub">Active today (UTC)</span>
+            </article>
+            <article class="metric-card" role="listitem">
+              <span class="metric-label">Weekly active users</span>
+              <strong class="metric-value" id="metric-wau">—</strong>
+              <span class="metric-sub">Trailing 7 days</span>
+            </article>
+            <article class="metric-card" role="listitem">
+              <span class="metric-label">Total builders</span>
+              <strong class="metric-value" id="metric-total-users">—</strong>
+              <span class="metric-sub" id="metric-generated-sub">All-time unique users</span>
+            </article>
+          </div>
         </section>
 
         <section class="workflow-section" id="how-it-works" aria-labelledby="workflow-title">
@@ -208,4 +245,25 @@ export function renderLanding(app) {
       target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     });
   });
+
+  async function refreshLandingMetrics() {
+    if (document.visibilityState === 'hidden') return;
+    try {
+      const data = await getMetrics();
+      if (!app.querySelector('#metric-deployed')) return;
+      app.querySelector('#metric-deployed').textContent = formatStat(data.contracts_deployed);
+      app.querySelector('#metric-dau').textContent = formatStat(data.daily_active_users);
+      app.querySelector('#metric-wau').textContent = formatStat(data.weekly_active_users);
+      app.querySelector('#metric-total-users').textContent = formatStat(data.total_users);
+      const onyx = data.contracts_deployed_by_network?.['onyx-1'] ?? 0;
+      const mainnet = data.contracts_deployed_by_network?.['gnoland-1'] ?? 0;
+      app.querySelector('#metric-deployed-split').textContent = `${formatStat(onyx)} onyx-1 · ${formatStat(mainnet)} gnoland-1`;
+      app.querySelector('#metric-generated-sub').textContent = `${formatStat(data.contracts_generated ?? 0)} contracts generated`;
+      app.querySelector('#metrics-updated').textContent = 'Live API telemetry';
+    } catch {
+      const statusEl = app.querySelector('#metrics-updated');
+      if (statusEl) statusEl.textContent = 'Offline — start backend for live metrics';
+    }
+  }
+  refreshLandingMetrics();
 }
