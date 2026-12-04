@@ -10,8 +10,8 @@ export function renderLanding(app) {
   app.innerHTML = `
     <div class="landing-page">
       <header class="site-header" id="site-header">
-        <a class="brand" href="#/" aria-label="Nubia home">
-          <span class="brand-mark" aria-hidden="true">${renderBrandLogo({ priority: true })}</span><span>Nubia</span>
+        <a class="brand" href="#/" aria-label="Gooseyard home">
+          <span class="brand-mark" aria-hidden="true">${renderBrandLogo({ priority: true })}</span><span>Gooseyard</span>
         </a>
         <button class="mobile-menu-button" type="button" aria-label="Open navigation menu" aria-controls="mobile-menu" aria-expanded="false">
           <span></span><span></span>
@@ -42,7 +42,7 @@ export function renderLanding(app) {
 
           <figure class="app-preview" aria-hidden="true">
             <div class="preview-sidebar">
-              <div class="preview-brand"><span class="brand-mark mini" aria-hidden="true">${renderBrandLogo({ mini: true })}</span><strong>Nubia</strong></div>
+              <div class="preview-brand"><span class="brand-mark mini" aria-hidden="true">${renderBrandLogo({ mini: true })}</span><strong>Gooseyard</strong></div>
               <span class="preview-label">Projects</span>
               <div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span></div>
               <div class="preview-project"><span class="project-dot"></span><span>Gno Faucet</span></div>
@@ -89,7 +89,7 @@ export function renderLanding(app) {
 
         <section class="metrics-section" id="metrics" aria-labelledby="metrics-title">
           <div class="metrics-header">
-            <div><div class="eyebrow"><span></span> Live ecosystem activity</div><h2 id="metrics-title">Built and shipped on Nubia</h2></div>
+            <div><div class="eyebrow"><span></span> Live ecosystem activity</div><h2 id="metrics-title">Built and shipped on Gooseyard</h2></div>
             <p class="metrics-status" id="metrics-updated">Connecting to telemetry…</p>
           </div>
           <div class="metrics-grid" role="list">

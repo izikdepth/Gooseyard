@@ -8,11 +8,11 @@ import (
 	"os"
 	"strings"
 
-	"Nubia/api"
-	"Nubia/claude"
-	nubiagno "Nubia/gno"
-	"Nubia/llm"
-	"Nubia/mcp"
+	"Gooseyard/api"
+	"Gooseyard/claude"
+	gooseyardgno "Gooseyard/gno"
+	"Gooseyard/llm"
+	"Gooseyard/mcp"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -27,7 +27,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	health := nubiagno.HealthCheck(ctx)
+	health := gooseyardgno.HealthCheck(ctx)
 	if health.Status != "passed" {
 		return fmt.Errorf("Gno sandbox startup health check failed: %s", health.Error)
 	}
@@ -255,7 +255,7 @@ func buildPrompt(args []string) (string, error) {
 			}
 		}
 		if len(filtered) > 0 {
-			return api.BuildNubiaWorkflowPrompt(strings.Join(filtered, " ")), nil
+			return api.BuildGooseyardWorkflowPrompt(strings.Join(filtered, " ")), nil
 		}
 	}
 
@@ -263,5 +263,5 @@ func buildPrompt(args []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read prompt from stdin: %w", err)
 	}
-	return api.BuildNubiaWorkflowPrompt(strings.TrimSpace(string(data))), nil
+	return api.BuildGooseyardWorkflowPrompt(strings.TrimSpace(string(data))), nil
 }

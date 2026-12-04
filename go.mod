@@ -1,4 +1,4 @@
-module Nubia
+module Gooseyard
 
 go 1.25.11
 

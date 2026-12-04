@@ -1,9 +1,9 @@
-import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261204-v8";
-import { assertSavedCode } from "../generation-stream.js?v=20261204-v8";
+import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261205-v9";
+import { assertSavedCode } from "../generation-stream.js?v=20261205-v9";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261204-v8";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v9";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -49,7 +49,7 @@ export function renderDeploy(container, project) {
             <div class="deploy-field"><label for="gas-fee">Gas fee</label><input id="gas-fee" type="text" value="1000000ugnot" /></div>
           </div>
 
-          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Nubia deployment" /></div>
+          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Gooseyard deployment" /></div>
 
           <div class="deploy-warning"><span>i</span><p>The backend prepares an unsigned transaction and estimates the fee. Adena signs and broadcasts it; your keys never leave the wallet.</p></div>
 
@@ -200,7 +200,7 @@ export function renderDeploy(container, project) {
         if (!response.ok) throw new Error(response.error);
         senderInput.value = response.address;
         window.dispatchEvent(
-          new CustomEvent("nubia:toast", { detail: "Adena wallet connected" }),
+          new CustomEvent("gooseyard:toast", { detail: "Adena wallet connected" }),
         );
       } catch (error) {
       if (isBackendFailure(error)) showBackendFailure(container, error);
@@ -363,7 +363,7 @@ export function renderDeploy(container, project) {
     const pkgMatch = packagePath.match(/^gno\.land\/(r|p)\/([a-z0-9][a-z0-9_-]*)\/(.+)$/);
     if (pkgMatch) {
       const [, kind, ns, rest] = pkgMatch;
-      const isPlaceholderNs = ns === "demo" || ns === "nubia";
+      const isPlaceholderNs = ns === "demo" || ns === "gooseyard";
       const isDifferentAddr = /^g1[a-z0-9]+$/.test(ns) && ns !== sender;
       if (isPlaceholderNs || isDifferentAddr) {
         const suggestedPath = `gno.land/${kind}/${sender}/${rest}`;

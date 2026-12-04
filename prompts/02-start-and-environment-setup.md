@@ -1,4 +1,4 @@
-# Nubia — Startup and Environment Setup
+# Gooseyard — Startup and Environment Setup
 
 ## Objective
 

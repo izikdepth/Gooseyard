@@ -1,10 +1,10 @@
 {
-  "name": "nubia",
+  "name": "gooseyard",
   "private": true,
   "type": "module",
   "scripts": {
-    "build:mcp": "npm run build --prefix cosmicbull-mcp",
-    "test:mcp": "npm run build --prefix cosmicbull-mcp && node --test test/read-only-guard.test.mjs",
+    "build:mcp": "npm run build --prefix gooseyard-mcp",
+    "test:mcp": "npm run build --prefix gooseyard-mcp && node --test test/read-only-guard.test.mjs",
     "test:frontend": "node --test test/frontend-model.test.mjs",
     "test": "npm run test:mcp && npm run test:frontend"
   },

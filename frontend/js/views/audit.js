@@ -1,10 +1,10 @@
 import { chat } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js?v=20261204-v8";
+import { assertSavedCode } from "../generation-stream.js?v=20261205-v9";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261204-v8";
+import * as providers from "../providers.js?v=20261205-v9";
 import { openFixReview } from "../fix-review.js";
-import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261204-v8";
+import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261205-v9";
 
 export function renderAudit(container, project) {
   ensureTree(project);
@@ -55,7 +55,7 @@ export function renderAudit(container, project) {
     auditSaveTimer = window.setTimeout(() => {
       storage.projects.save(project).catch(() => {});
     }, 600);
-    window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+    window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
   });
 
   providers.getActive().then(async (activeProvider) => {
@@ -133,7 +133,7 @@ Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
       const { sourceHash } = await import("../source-state.js");
       project.auditSourceHash = sourceHash(source.value);
       project.auditRanAt = Date.now();
-      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
       await storage.projects.save(project);
       container.querySelector("#audit-api-key").value = "";
     } catch (error) {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"Nubia/mcp"
+	"Gooseyard/mcp"
 )
 
 // Tool describes a callable tool in a provider-agnostic format.

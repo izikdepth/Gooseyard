@@ -38,7 +38,7 @@ func writeSource(name, source string) (string, error) {
 	}
 	base := os.Getenv("GNO_WORKDIR")
 	if base == "" {
-		base = filepath.Join(os.TempDir(), "nubia-gno")
+		base = filepath.Join(os.TempDir(), "gooseyard-gno")
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return "", err
@@ -49,7 +49,7 @@ func writeSource(name, source string) (string, error) {
 	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
 		return "", err
 	}
-	moduleFile := "module = \"gno.land/r/nubia/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
+	moduleFile := "module = \"gno.land/r/gooseyard/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
 	if err := os.WriteFile(filepath.Join(pkgDir, "gnomod.toml"), []byte(moduleFile), 0o600); err != nil {
 		return "", err
 	}
@@ -127,7 +127,7 @@ func writeFiles(name string, files []ProjectFile) (string, error) {
 	}
 	base := os.Getenv("GNO_WORKDIR")
 	if base == "" {
-		base = filepath.Join(os.TempDir(), "nubia-gno")
+		base = filepath.Join(os.TempDir(), "gooseyard-gno")
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return "", err
@@ -147,7 +147,7 @@ func writeFiles(name string, files []ProjectFile) (string, error) {
 		}
 	}
 	if !hasModuleFile {
-		moduleFile := "module = \"gno.land/r/nubia/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
+		moduleFile := "module = \"gno.land/r/gooseyard/" + name + "\"\ngno = \"" + DefaultGnoVersion + "\"\n"
 		if err := os.WriteFile(filepath.Join(pkgDir, "gnomod.toml"), []byte(moduleFile), 0o600); err != nil {
 			return "", err
 		}

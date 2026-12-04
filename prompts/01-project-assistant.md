@@ -1,4 +1,4 @@
-# Nubia — Shared Assistant Behavior
+# Gooseyard — Shared Assistant Behavior
 
 ## Mission
 

@@ -1,4 +1,4 @@
-# Nubia — Gno MCP Integration
+# Gooseyard — Gno MCP Integration
 
 ## Objective
 

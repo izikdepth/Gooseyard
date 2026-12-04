@@ -125,7 +125,7 @@ interface CatalogFile {
 let cachedCatalog: CatalogFile | null = null;
 
 export function resolveCatalogPath(): string | null {
-  const configured = process.env.NUBIA_CATALOG_PATH?.trim();
+  const configured = process.env.GOOSEYARD_CATALOG_PATH?.trim();
   if (configured && fs.existsSync(configured)) {
     return configured;
   }

@@ -1,14 +1,14 @@
 [Unit]
-Description=Nubia Gno server
+Description=Gooseyard Gno server
 After=network.target
 
 [Service]
 Type=simple
-User=nubia
-Group=nubia
-WorkingDirectory=/opt/nubia
-ExecStart=/opt/nubia/nubia --serve --port=:8080
-Environment=NUBIA_CGROUP_ROOT=.
+User=gooseyard
+Group=gooseyard
+WorkingDirectory=/opt/gooseyard
+ExecStart=/opt/gooseyard/gooseyard --serve --port=:8080
+Environment=GOOSEYARD_CGROUP_ROOT=.
 # Make the dedicated unit cgroup delegated and give the server memory/pids control.
 Delegate=yes
 # Keep Delegate=yes broader than these optional systemd controller hints:

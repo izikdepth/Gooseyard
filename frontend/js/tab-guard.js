@@ -1,5 +1,5 @@
-const CLIENT_ID_KEY = "nubia:v1:client_id";
-const ACTIVE_TABS_KEY = "nubia:v1:active_tabs";
+const CLIENT_ID_KEY = "gooseyard:v1:client_id";
+const ACTIVE_TABS_KEY = "gooseyard:v1:active_tabs";
 const TAB_TTL_MS = 20_000;
 export const MAX_ACTIVE_WORKSPACE_TABS = 6;
 
@@ -28,7 +28,7 @@ export function renderBrandLogo({ mini = false, priority = false } = {}) {
   const size = mini ? 18 : 24;
   const loading = priority ? "" : ' loading="eager"';
   const fetchPriority = priority ? ' fetchpriority="high"' : "";
-  return `<picture class="brand-picture"><source srcset="assets/nubia-logo-128.webp" type="image/webp" /><img src="assets/nubia-logo-128.png" alt="" class="brand-logo-img" width="${size}" height="${size}" decoding="async"${loading}${fetchPriority} /></picture>`;
+  return `<picture class="brand-picture"><source srcset="assets/gooseyard-logo-128.webp" type="image/webp" /><img src="assets/gooseyard-logo-128.png" alt="" class="brand-logo-img" width="${size}" height="${size}" decoding="async"${loading}${fetchPriority} /></picture>`;
 }
 
 export function acquireTabGuard(tabId = null) {
@@ -66,7 +66,7 @@ export function acquireTabGuard(tabId = null) {
 
   let channel = null;
   if (typeof BroadcastChannel !== "undefined") {
-    try { channel = new BroadcastChannel("nubia:tabs"); } catch {}
+    try { channel = new BroadcastChannel("gooseyard:tabs"); } catch {}
   }
 
   const heartbeat = window.setInterval(() => {

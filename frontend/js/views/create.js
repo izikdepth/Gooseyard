@@ -9,13 +9,13 @@ import {
   reconcileStaleGeneration,
   updateActiveGenerationController,
   clearActiveGeneration,
-} from "../generation-stream.js?v=20261204-v8";
+} from "../generation-stream.js?v=20261205-v9";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261204-v8";
+import * as providers from "../providers.js?v=20261205-v9";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
-import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261204-v8";
+import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v9";
 import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
@@ -66,12 +66,12 @@ export async function renderCreate(container, project) {
     aiModule,
     storageModule,
   ] = await Promise.all([
-    import("../files/model.js?v=20261204-v8"),
-    import("../files/explorer.js?v=20261204-v8"),
-    import("../files/editor.js?v=20261204-v8"),
+    import("../files/model.js?v=20261205-v9"),
+    import("../files/explorer.js?v=20261205-v9"),
+    import("../files/editor.js?v=20261205-v9"),
     import("../files/console.js"),
     import("../files/tabs.js"),
-    import("../files/ai-ops.js?v=20261204-v8"),
+    import("../files/ai-ops.js?v=20261205-v9"),
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
@@ -99,7 +99,7 @@ export async function renderCreate(container, project) {
   );
   tabsModule.bindEditorKeys(project, editor);
 
-  // Persist typed edits (the editor only dispatches nubia:file-edited; nothing saved them before).
+  // Persist typed edits (the editor only dispatches gooseyard:file-edited; nothing saved them before).
   let editSaveTimer = null;
   const flushEdits = () => {
     if (editSaveTimer === null) return;
@@ -107,10 +107,10 @@ export async function renderCreate(container, project) {
     editSaveTimer = null;
     if (project.generationDraft?.status === "generating") return;
     storage.projects.save(project).then(() => {
-      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
     }).catch(() => {});
   };
-  window.addEventListener("nubia:file-edited", () => {
+  window.addEventListener("gooseyard:file-edited", () => {
     window.clearTimeout(editSaveTimer);
     editSaveTimer = window.setTimeout(flushEdits, 600);
   }, { signal: listenerSignal });
@@ -163,19 +163,19 @@ export async function renderCreate(container, project) {
     );
 
   window.addEventListener(
-    "nubia:generate-from-prompt",
+    "gooseyard:generate-from-prompt",
     async (event) => {
       reconcileStaleGeneration(project);
       if (isGenerationActive(project)) {
         consolePanel.add("AI", "Generation is already running — wait for completion or cancel before starting another prompt.", "warning");
-        window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Generation already running; cancel it before starting a new prompt." }));
+        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Generation already running; cancel it before starting a new prompt." }));
         return;
       }
       let requestId = "";
       try {
         const [{ generateContract }, providers] = await Promise.all([
           import("../api.js"),
-          import("../providers.js?v=20261204-v8"),
+          import("../providers.js?v=20261205-v9"),
         ]);
       const allProviders = await providers.list();
       const active =
@@ -246,7 +246,7 @@ export async function renderCreate(container, project) {
 
       requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
       beginGeneration(project, requestId);
-      window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+      window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
       let finalResult = null;
       let streamError = null;
       let lastLoggedFile = "";
@@ -277,7 +277,7 @@ export async function renderCreate(container, project) {
       }, {
         onController: (controller) => {
           updateActiveGenerationController(project, requestId, controller);
-          window.__nubiaCancelGeneration = () => {
+          window.__gooseyardCancelGeneration = () => {
             if (!isGenerationActive(project) || project.generationDraft?.requestId !== requestId) return;
             controller.abort();
             setGenerationState(project, "cancelled", { code: "cancelled", message: "Generation cancelled. Partial draft kept; saved code unchanged." }, requestId);
@@ -294,7 +294,7 @@ export async function renderCreate(container, project) {
           if (!previewTimer) {
             previewTimer = window.setTimeout(flushLivePreview, 60);
           }
-          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         },
         onDone: (result) => {
           if (previewTimer) {
@@ -304,7 +304,7 @@ export async function renderCreate(container, project) {
           if (project.generationDraft?.requestId !== requestId) return;
           finalResult = result;
           setGenerationState(project, "completed", null, requestId);
-          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         },
         onError: (error) => {
           if (previewTimer) {
@@ -315,7 +315,7 @@ export async function renderCreate(container, project) {
           streamError = error;
           setGenerationState(project, error.code === "cancelled" ? "cancelled" : "failed", error, requestId);
           consolePanel.add("AI", error.message || "Generation failed", "error");
-          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         },
       });
       if (streamError) throw new Error(streamError.message);
@@ -405,7 +405,7 @@ export async function renderCreate(container, project) {
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261204-v8");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261205-v9");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -432,11 +432,11 @@ export async function renderCreate(container, project) {
           `Auto-test: ${test.status}${test.status === "unavailable" ? " (install the gno toolchain for real results)" : ""}`,
           status,
         );
-        window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+        window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261204-v8");
+      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261205-v9");
       await runAutoAudit({
         project,
         consolePanel,
@@ -446,7 +446,7 @@ export async function renderCreate(container, project) {
       });
 
       window.dispatchEvent(
-        new CustomEvent("nubia:toast", {
+        new CustomEvent("gooseyard:toast", {
           detail: "AI file operations applied; modified files require review.",
         }),
       );
@@ -461,7 +461,7 @@ export async function renderCreate(container, project) {
             { code: error?.code || "request_failed", message: error?.message || "Generation failed.", hasPartialFiles },
             requestId,
           );
-          window.dispatchEvent(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         }
       }
       consolePanel.add("AI", error.message || "Generation failed.", "error");
@@ -469,7 +469,7 @@ export async function renderCreate(container, project) {
       if (requestId) {
         clearActiveGeneration(project, requestId);
         if (!isGenerationActive(project)) {
-          window.__nubiaCancelGeneration = null;
+          window.__gooseyardCancelGeneration = null;
         }
       }
     }
@@ -478,7 +478,7 @@ export async function renderCreate(container, project) {
   );
 
   window.addEventListener(
-    "nubia:open-location",
+    "gooseyard:open-location",
     (event) => {
       const file = project.tree.files.find(
         (item) => item.path === event.detail.path,
@@ -492,13 +492,13 @@ export async function renderCreate(container, project) {
   );
 
   window.addEventListener(
-    "nubia:quick-search",
+    "gooseyard:quick-search",
     () => openQuickSearch(project, editor),
     { signal: listenerSignal },
   );
 
   window.addEventListener(
-    "nubia:undo-ai",
+    "gooseyard:undo-ai",
     async () => {
       const reverted = await aiModule.undoLastAI(project);
       if (reverted) {
@@ -508,7 +508,7 @@ export async function renderCreate(container, project) {
         if (firstFile) editor.showFile(firstFile);
         consolePanel.add("Console", "Reverted the last AI change batch", "info");
         window.dispatchEvent(
-          new CustomEvent("nubia:toast", { detail: "Last AI change undone" }),
+          new CustomEvent("gooseyard:toast", { detail: "Last AI change undone" }),
         );
       } else {
         consolePanel.add("Console", "No AI change to undo", "warning");
@@ -517,7 +517,7 @@ export async function renderCreate(container, project) {
     { signal: listenerSignal },
   );
   window.dispatchEvent(
-    new CustomEvent("nubia:toast", {
+    new CustomEvent("gooseyard:toast", {
       detail: project.tree.files.length
         ? "Project workspace ready"
         : "No files yet — use the AI prompt or create a file",

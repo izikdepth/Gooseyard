@@ -1,6 +1,6 @@
-// Creates, validates, and restores Nubia JSON backups.
+// Creates, validates, and restores Gooseyard JSON backups.
 import * as storage from './storage.js';
-import * as providers from './providers.js?v=20261204-v8';
+import * as providers from './providers.js?v=20261205-v9';
 
 export async function createBackup(includeKeys) {
   const providerItems = await storage.get('providers.list', []);
@@ -13,7 +13,7 @@ export async function createBackup(includeKeys) {
 
   return {
     schemaVersion: 1,
-    app: 'Nubia',
+    app: 'Gooseyard',
     exportedAt: new Date().toISOString(),
     settings: {
       network: await storage.get('settings.network', 'testnet'),
@@ -34,7 +34,7 @@ export function downloadBackup(backup) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `nubia-backup-${date}.json`;
+  link.download = `gooseyard-backup-${date}.json`;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -43,7 +43,7 @@ export function downloadBackup(backup) {
 
 export function validateBackup(backup) {
   if (!backup || typeof backup !== 'object') throw new Error('The backup is not a JSON object.');
-  if (backup.app !== 'Nubia') throw new Error('This file is not a Nubia backup.');
+  if (backup.app !== 'Gooseyard') throw new Error('This file is not a Gooseyard backup.');
   if (backup.schemaVersion !== 1) throw new Error(`Unsupported backup schema version: ${String(backup.schemaVersion)}.`);
   if (!Array.isArray(backup.projects) || !Array.isArray(backup.providers)) throw new Error('The backup projects or providers section is invalid.');
   return { projects: backup.projects.length, providers: backup.providers.length };

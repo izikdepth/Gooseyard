@@ -10,8 +10,8 @@ import {
   upsertFile,
   addFolder,
   folderExists,
-} from "./model.js?v=20261204-v8";
-import { fileIcon, folderForPath } from "./tree.js?v=20261204-v8";
+} from "./model.js?v=20261205-v9";
+import { fileIcon, folderForPath } from "./tree.js?v=20261205-v9";
 import { icon, shortcutLabel } from "../icons.js";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
@@ -43,7 +43,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     await storage.projects.save(project);
     renderTree();
     if (message)
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: message }));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: message }));
   }
 
   // Apply a file-tree change atomically: if validation or storage fails, restore the
@@ -62,14 +62,14 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       renderTree();
       const text = error?.message || "Could not update files.";
       consolePanel?.add("Problems", text, "error");
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: text }));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: text }));
       return false;
     }
     editor.syncAfterTreeChange?.();
     renderTree();
     if (message)
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: message }));
-    window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: message }));
+    window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
     return true;
   }
 
@@ -314,14 +314,14 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     const error = validatePath(path);
     if (error) {
       consolePanel?.add("Problems", error, "error");
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: error }));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: error }));
       return;
     }
     if (folder) {
       if (folderExists(project, path)) {
         const dupMsg = "A folder with that name already exists.";
         consolePanel?.add("Problems", dupMsg, "error");
-        window.dispatchEvent(new CustomEvent("nubia:toast", { detail: dupMsg }));
+        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
         return;
       }
       const created = await commit("Folder created", () => {
@@ -338,7 +338,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     if (getFileCaseInsensitive(project, path) || folderExists(project, path)) {
       const dupMsg = "A file or folder with that name already exists.";
       consolePanel?.add("Problems", dupMsg, "error");
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: dupMsg }));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
       return;
     }
     let file = null;

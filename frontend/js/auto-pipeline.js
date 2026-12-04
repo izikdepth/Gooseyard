@@ -4,7 +4,7 @@ import { chat } from "./api.js";
 import { isBackendFailure } from "./backend-errors.js";
 import * as storage from "./storage.js";
 import { sourceHash } from "./source-state.js";
-import { isTestFile, primaryContractFile } from "./files/model.js?v=20261204-v8";
+import { isTestFile, primaryContractFile } from "./files/model.js?v=20261205-v9";
 
 const AUDIT_PROMPT_HEADER = `Audit the following Gno smart contract source as a security reviewer.
 Return ONLY valid JSON in this exact shape:
@@ -95,7 +95,7 @@ export async function runAutoAudit({ project, consolePanel, provider, apiKey, mo
       open ? `${open} finding${open === 1 ? "" : "s"} recorded — see the Audit tab` : "No findings returned",
       open ? "warning" : "success",
     );
-    window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+    window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
     return findings;
   } catch (error) {
     consolePanel?.add(

@@ -1,4 +1,4 @@
-# Nubia — Gno Development Workflow
+# Gooseyard — Gno Development Workflow
 
 ## Objective
 

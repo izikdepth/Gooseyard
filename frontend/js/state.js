@@ -1,7 +1,7 @@
 import * as storage from "./storage.js";
 
 // Browser-local state for projects and settings. AI keys are never stored here.
-const PROJECTS_KEY = "nubia.projects";
+const PROJECTS_KEY = "gooseyard.projects";
 
 export async function loadProjects() {
   return storage.projects.list();

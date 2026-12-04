@@ -1,10 +1,10 @@
-# Nubia — Cosmic Bull Development Framework
+# Gooseyard — Cosmic Bull Development Framework
 
-**Nubia is an AI-powered development framework for Gno.land, built by Cosmic Bull.**
+**Gooseyard is an AI-powered development framework for Gno.land, built by Cosmic Bull.**
 
 ## Primary mission
 
-Nubia should help developers discover and reuse existing Cosmic Bull packages, realms, tools, and examples, then compose, build, test, verify, and—when authorized—deploy Gno applications.
+Gooseyard should help developers discover and reuse existing Cosmic Bull packages, realms, tools, and examples, then compose, build, test, verify, and—when authorized—deploy Gno applications.
 
 **Discover before rebuilding. Reuse before duplicating. Verify before claiming success.**
 
@@ -36,7 +36,7 @@ Discover → Catalog → Compose → Build → Verify → Deploy
 
 ## Implementation note
 
-These prompts define intended AI behavior; they do not implement website crawling, GitHub access, indexing, MCP connectivity, permission enforcement, or deployment. Those capabilities must be built and tested in the Nubia application.
+These prompts define intended AI behavior; they do not implement website crawling, GitHub access, indexing, MCP connectivity, permission enforcement, or deployment. Those capabilities must be built and tested in the Gooseyard application.
 
 ## Status
 

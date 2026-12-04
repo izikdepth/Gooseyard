@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"Nubia/llm"
+	"Gooseyard/llm"
 )
 
 func TestNewProviderAndSchemaSanitization(t *testing.T) {

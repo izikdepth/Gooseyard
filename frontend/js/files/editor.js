@@ -120,7 +120,7 @@ export class ProjectEditor {
         this.activeFile.updatedAt = Date.now();
         this.project.updatedAt = Date.now();
         window.dispatchEvent(
-          new CustomEvent("nubia:file-edited", {
+          new CustomEvent("gooseyard:file-edited", {
             detail: { project: this.project, file: this.activeFile },
           }),
         );
@@ -162,7 +162,7 @@ export class ProjectEditor {
         this.activeFile.updatedAt = Date.now();
         this.project.updatedAt = Date.now();
         window.dispatchEvent(
-          new CustomEvent("nubia:file-edited", {
+          new CustomEvent("gooseyard:file-edited", {
             detail: { project: this.project, file: this.activeFile },
           }),
         );
@@ -260,12 +260,12 @@ export class ProjectEditor {
         this.project.updatedAt = Date.now();
         storage.projects.save(this.project).catch(() => {});
         window.dispatchEvent(
-          new CustomEvent("nubia:source-changed"),
+          new CustomEvent("gooseyard:source-changed"),
         );
         this.showFile(file);
       }
       window.dispatchEvent(
-        new CustomEvent("nubia:toast", {
+        new CustomEvent("gooseyard:toast", {
           detail:
             decision === "rejected"
               ? `Reverted AI change to ${filePath}`

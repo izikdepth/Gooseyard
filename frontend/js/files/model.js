@@ -251,11 +251,11 @@ export function slugName(name) {
     String(name)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "nubia_contract"
+      .replace(/^_+|_+$/g, "") || "gooseyard_contract"
   );
 }
 
-// Rewrites unowned placeholder namespaces (`demo`, `nubia`) or empty paths to the
+// Rewrites unowned placeholder namespaces (`demo`, `gooseyard`) or empty paths to the
 // connected wallet's address namespace (`gno.land/r/<g1address>/<realm>`) so
 // on-chain /vm.m_addpkg does not fail with UnauthorizedUserError.
 export function resolveDeployPackagePath(rawPath, walletAddress, projectName = "") {
@@ -267,7 +267,7 @@ export function resolveDeployPackagePath(rawPath, walletAddress, projectName = "
   const match = trimmed.match(/^gno\.land\/(r|p)\/([a-z0-9][a-z0-9_-]*)\/(.+)$/);
   if (match) {
     const [, kind, ns, rest] = match;
-    if (addr && (ns === "demo" || ns === "nubia")) {
+    if (addr && (ns === "demo" || ns === "gooseyard")) {
       return `gno.land/${kind}/${addr}/${rest}`;
     }
     return trimmed;

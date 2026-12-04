@@ -42,7 +42,7 @@ export function showBackendFailure(container, error) {
   target.prepend(inline);
 
   window.dispatchEvent(
-    new CustomEvent("nubia:toast", {
+    new CustomEvent("gooseyard:toast", {
       detail: `${offlineMessage()} Copy error details in the inline message.`,
     }),
   );

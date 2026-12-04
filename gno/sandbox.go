@@ -153,7 +153,7 @@ func currentCgroupDir() (string, error) {
 func sharedCgroupPath(path string) bool {
 	clean := filepath.ToSlash(filepath.Clean(path))
 	base := strings.ToLower(filepath.Base(clean))
-	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "nubia")) {
+	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "gooseyard")) {
 		return false
 	}
 	for _, part := range []string{"/user.slice", "/session.slice", "/app.slice", "/init.scope", "/user@", "/session-"} {
@@ -165,7 +165,7 @@ func sharedCgroupPath(path string) bool {
 		return true
 	}
 	if strings.HasSuffix(base, ".scope") {
-		return !strings.Contains(base, "nubia") && !strings.HasPrefix(base, "run-p")
+		return !strings.Contains(base, "gooseyard") && !strings.HasPrefix(base, "run-p")
 	}
 	return false
 }
@@ -175,7 +175,7 @@ func delegatedCgroupRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	configured := strings.TrimSpace(os.Getenv("NUBIA_CGROUP_ROOT"))
+	configured := strings.TrimSpace(os.Getenv("GOOSEYARD_CGROUP_ROOT"))
 	if configured == "" {
 		configured = strings.TrimSpace(os.Getenv("GNO_CGROUP_ROOT"))
 	}
@@ -185,26 +185,26 @@ func delegatedCgroupRoot() (string, error) {
 			root = current
 		} else if filepath.IsAbs(configured) {
 			if configured != cgroupMount && !strings.HasPrefix(filepath.Clean(configured)+string(os.PathSeparator), filepath.Clean(cgroupMount)+string(os.PathSeparator)) {
-				return "", fmt.Errorf("NUBIA_CGROUP_ROOT must be inside %s", cgroupMount)
+				return "", fmt.Errorf("GOOSEYARD_CGROUP_ROOT must be inside %s", cgroupMount)
 			}
 			root = filepath.Clean(configured)
 		} else {
 			root = filepath.Join(current, configured)
 		}
 		if root == cgroupMount || sharedCgroupPath(root) {
-			return "", fmt.Errorf("refusing to reorganize shared cgroup %s; use a dedicated Nubia systemd service cgroup", root)
+			return "", fmt.Errorf("refusing to reorganize shared cgroup %s; use a dedicated Gooseyard systemd service cgroup", root)
 		}
 		return root, nil
 	}
 
 	base := strings.ToLower(filepath.Base(current))
-	if strings.HasSuffix(base, ".service") && strings.Contains(base, "nubia") {
+	if strings.HasSuffix(base, ".service") && strings.Contains(base, "gooseyard") {
 		return current, nil
 	}
-	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "nubia")) {
+	if strings.HasSuffix(base, ".scope") && (strings.HasPrefix(base, "run-p") || strings.Contains(base, "gooseyard")) {
 		return current, nil
 	}
-	return "", fmt.Errorf("cgroup delegation unavailable: process is in shared/session cgroup %s; run Nubia in a dedicated systemd scope/service with Delegate=yes", current)
+	return "", fmt.Errorf("cgroup delegation unavailable: process is in shared/session cgroup %s; run Gooseyard in a dedicated systemd scope/service with Delegate=yes", current)
 }
 
 func ensureCgroupLayout() (string, error) {
@@ -221,9 +221,9 @@ func ensureCgroupLayout() (string, error) {
 		return "", err
 	}
 	if info, err := os.Stat(root); err != nil {
-		return "", fmt.Errorf("delegated Nubia cgroup %s is unavailable: %w", root, err)
+		return "", fmt.Errorf("delegated Gooseyard cgroup %s is unavailable: %w", root, err)
 	} else if !info.IsDir() {
-		return "", fmt.Errorf("delegated Nubia cgroup %s is not a directory", root)
+		return "", fmt.Errorf("delegated Gooseyard cgroup %s is not a directory", root)
 	}
 
 	procs, err := os.ReadFile(filepath.Join(root, "cgroup.procs"))
@@ -303,7 +303,7 @@ func createCgroup(memory uint64, pids int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := fmt.Sprintf("nubia-gno-%d-%d", os.Getpid(), time.Now().UnixNano())
+	name := fmt.Sprintf("gooseyard-gno-%d-%d", os.Getpid(), time.Now().UnixNano())
 	dir := filepath.Join(root, name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return "", fmt.Errorf("cannot create run cgroup sibling %s: %w", dir, err)
@@ -418,7 +418,7 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		return Result{Status: "failed", Command: command, Error: "sandbox workdir unavailable: " + err.Error()}
 	}
 
-	bwrapRoot, err := os.MkdirTemp("", "nubia-gno-sandbox-")
+	bwrapRoot, err := os.MkdirTemp("", "gooseyard-gno-sandbox-")
 	if err != nil {
 		return Result{Status: "failed", Command: command, Error: "cannot create ephemeral sandbox: " + err.Error()}
 	}
@@ -441,7 +441,7 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		}
 		image := strings.TrimSpace(os.Getenv("GNO_SANDBOX_IMAGE"))
 		if image == "" {
-			image = "localhost/nubia-gno:develop"
+			image = "localhost/gooseyard-gno:develop"
 		}
 		if err := os.Chmod(workDir, 0o777); err != nil {
 			return Result{Status: "failed", Command: command, Error: "cannot prepare per-run podman workspace: " + err.Error()}
@@ -533,7 +533,7 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 
 	originalArgs := append([]string(nil), cmd.Args...)
 	cgroupScript := `if ! printf '%s\n' "$$" > "$1/cgroup.procs"; then echo 'cannot place sandbox process in delegated cgroup' >&2; exit 125; fi; shift; exec "$@"`
-	helperArgs := []string{"/bin/sh", "-c", cgroupScript, "nubia-cgroup", cgroupDir}
+	helperArgs := []string{"/bin/sh", "-c", cgroupScript, "gooseyard-cgroup", cgroupDir}
 	helperArgs = append(helperArgs, originalArgs...)
 	cmd = exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
 
@@ -568,12 +568,12 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 }
 
 func HealthCheck(ctx context.Context) Result {
-	dir, err := os.MkdirTemp("", "nubia-gno-health-")
+	dir, err := os.MkdirTemp("", "gooseyard-gno-health-")
 	if err != nil {
 		return Result{Status: "failed", Error: "cannot create health-check workspace: " + err.Error()}
 	}
 	defer os.RemoveAll(dir)
-	if err := os.WriteFile(filepath.Join(dir, "gnomod.toml"), []byte("module = \"gno.land/r/nubia/health\"\ngno = \"0.9\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "gnomod.toml"), []byte("module = \"gno.land/r/gooseyard/health\"\ngno = \"0.9\"\n"), 0o600); err != nil {
 		return Result{Status: "failed", Error: err.Error()}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "realm.gno"), []byte("package health\nfunc Add(a int, b int) int { return a+b }\n"), 0o600); err != nil {

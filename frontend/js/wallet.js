@@ -179,7 +179,7 @@ export async function connect() {
   setState({ status: "connecting", error: "" });
 
   try {
-    const establish = await window.adena.AddEstablish("Nubia");
+    const establish = await window.adena.AddEstablish("Gooseyard");
     const establishFailure = establish && establish.status === "failure";
     const alreadyEstablished =
       establish?.type === "CONNECTION_ALREADY_ESTABLISHED" ||

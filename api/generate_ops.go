@@ -45,7 +45,7 @@ func slugPackageName(name string) string {
 	slug = nonAlphaNumPattern.ReplaceAllString(slug, "_")
 	slug = strings.Trim(slug, "_")
 	if slug == "" {
-		return "nubia_contract"
+		return "gooseyard_contract"
 	}
 	return slug
 }
@@ -63,7 +63,7 @@ func packageClauseFor(packagePath string) string {
 			clause = strings.Trim(clause, "_")
 		}
 		if clause == "" {
-			clause = "nubia_contract"
+			clause = "gooseyard_contract"
 		}
 	}
 	return clause
@@ -83,11 +83,11 @@ func envInt(name string, fallback int) int {
 
 func generateLimits() struct{ MaxFiles, MaxFileBytes, MaxTotalBytes, MaxDepth, MaxNameLength int } {
 	return struct{ MaxFiles, MaxFileBytes, MaxTotalBytes, MaxDepth, MaxNameLength int }{
-		envInt("NUBIA_GENERATE_MAX_FILES", defaultMaxGenerateFiles),
-		envInt("NUBIA_GENERATE_MAX_FILE_BYTES", defaultMaxGenerateFileBytes),
-		envInt("NUBIA_GENERATE_MAX_TOTAL_BYTES", defaultMaxGenerateTotalBytes),
-		envInt("NUBIA_GENERATE_MAX_DEPTH", defaultMaxGenerateDepth),
-		envInt("NUBIA_GENERATE_MAX_NAME_LENGTH", defaultMaxGenerateNameLength),
+		envInt("GOOSEYARD_GENERATE_MAX_FILES", defaultMaxGenerateFiles),
+		envInt("GOOSEYARD_GENERATE_MAX_FILE_BYTES", defaultMaxGenerateFileBytes),
+		envInt("GOOSEYARD_GENERATE_MAX_TOTAL_BYTES", defaultMaxGenerateTotalBytes),
+		envInt("GOOSEYARD_GENERATE_MAX_DEPTH", defaultMaxGenerateDepth),
+		envInt("GOOSEYARD_GENERATE_MAX_NAME_LENGTH", defaultMaxGenerateNameLength),
 	}
 }
 
@@ -631,7 +631,7 @@ func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationO
 		if op.Op == "create" || op.Op == "update" {
 			lower := strings.ToLower(op.Path)
 			if strings.HasSuffix(lower, "/gnomod.toml") || lower == "gnomod.toml" {
-				warnings = append(warnings, "The model supplied gnomod.toml; Nubia replaced it with the server-managed module file.")
+				warnings = append(warnings, "The model supplied gnomod.toml; Gooseyard replaced it with the server-managed module file.")
 				continue
 			}
 			// Relocate newly created unit tests out of the contract folder into tests/.
@@ -701,9 +701,9 @@ func validateContextRequest(req *ContractGenerationRequest) (bool, string) {
 		return true, ""
 	}
 	limits := struct{ MaxFiles, MaxFileBytes, MaxTotalBytes int }{
-		envInt("NUBIA_CONTEXT_MAX_FILES", defaultMaxContextFiles),
-		envInt("NUBIA_CONTEXT_MAX_FILE_BYTES", defaultMaxContextFileBytes),
-		envInt("NUBIA_CONTEXT_MAX_TOTAL_BYTES", defaultMaxContextTotalBytes),
+		envInt("GOOSEYARD_CONTEXT_MAX_FILES", defaultMaxContextFiles),
+		envInt("GOOSEYARD_CONTEXT_MAX_FILE_BYTES", defaultMaxContextFileBytes),
+		envInt("GOOSEYARD_CONTEXT_MAX_TOTAL_BYTES", defaultMaxContextTotalBytes),
 	}
 	if len(req.Context.Files) > limits.MaxFiles {
 		return false, "context contains too many files"
@@ -727,9 +727,9 @@ func validateContextRequest(req *ContractGenerationRequest) (bool, string) {
 
 func contextBudget(files []GenerationContextFile, selection *GenerationSelection, findings []GenerationFinding) ([]GenerationContextFile, []string) {
 	contextLimits := struct{ MaxFiles, MaxFileBytes, MaxTotalBytes int }{
-		envInt("NUBIA_CONTEXT_MAX_FILES", defaultMaxContextFiles),
-		envInt("NUBIA_CONTEXT_MAX_FILE_BYTES", defaultMaxContextFileBytes),
-		envInt("NUBIA_CONTEXT_MAX_TOTAL_BYTES", defaultMaxContextTotalBytes),
+		envInt("GOOSEYARD_CONTEXT_MAX_FILES", defaultMaxContextFiles),
+		envInt("GOOSEYARD_CONTEXT_MAX_FILE_BYTES", defaultMaxContextFileBytes),
+		envInt("GOOSEYARD_CONTEXT_MAX_TOTAL_BYTES", defaultMaxContextTotalBytes),
 	}
 
 	priority := make(map[string]int)
@@ -1097,7 +1097,7 @@ func fallbackGeneratedOperation(raw, packagePath string) (GenerationOperation, s
 func generationTimeout() (int64, error) {
 	// Default covers the two-phase flow (planning + generation) with small
 	// DePIN-hosted models, which answer slowly even when healthy.
-	seconds := envInt("NUBIA_GENERATE_TIMEOUT_SECONDS", 480)
+	seconds := envInt("GOOSEYARD_GENERATE_TIMEOUT_SECONDS", 480)
 	if seconds < 1 {
 		return 480, nil
 	}
@@ -1150,8 +1150,8 @@ func repairPrompt(original, parseError string) string {
 const maxRateLimitEntries = 10_000
 
 func (s *Server) allowGenerationRequest(r *http.Request) bool {
-	limit := envInt("NUBIA_GENERATE_RATE_LIMIT", 10)
-	windowSeconds := envInt("NUBIA_GENERATE_RATE_WINDOW_SECONDS", 60)
+	limit := envInt("GOOSEYARD_GENERATE_RATE_LIMIT", 10)
+	windowSeconds := envInt("GOOSEYARD_GENERATE_RATE_WINDOW_SECONDS", 60)
 	if limit < 1 {
 		limit = 10
 	}

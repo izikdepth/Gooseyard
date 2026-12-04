@@ -45,5 +45,5 @@ server.on('exit', (code) => {
 send('initialize', {
   protocolVersion: '2025-06-18',
   capabilities: {},
-  clientInfo: { name: 'nubia-test', version: '1.0.0' }
+  clientInfo: { name: 'gooseyard-test', version: '1.0.0' }
 });

@@ -83,11 +83,11 @@ func TestDelegatedCgroupRejectsSharedCgroup(t *testing.T) {
 }
 
 func TestDelegatedCgroupRootRequiresExplicitOrSystemdService(t *testing.T) {
-	t.Setenv("NUBIA_CGROUP_ROOT", "")
+	t.Setenv("GOOSEYARD_CGROUP_ROOT", "")
 	t.Setenv("GNO_CGROUP_ROOT", "")
 	root, err := delegatedCgroupRoot()
 	if err == nil {
-		// This is valid only in a dedicated Nubia systemd service.
+		// This is valid only in a dedicated Gooseyard systemd service.
 		if strings.Contains(strings.ToLower(filepath.Base(root)), ".scope") {
 			t.Fatalf("shared scope was accepted as delegated root: %s", root)
 		}
@@ -95,9 +95,9 @@ func TestDelegatedCgroupRootRequiresExplicitOrSystemdService(t *testing.T) {
 }
 
 func TestCgroupIntegrationNormalUser(t *testing.T) {
-	configured := os.Getenv("NUBIA_CGROUP_ROOT")
+	configured := os.Getenv("GOOSEYARD_CGROUP_ROOT")
 	if configured == "" {
-		t.Skip("set NUBIA_CGROUP_ROOT to a dedicated delegated Nubia cgroup for integration testing")
+		t.Skip("set GOOSEYARD_CGROUP_ROOT to a dedicated delegated Gooseyard cgroup for integration testing")
 	}
 	root, err := ensureCgroupLayout()
 	if err != nil {
@@ -129,7 +129,7 @@ func TestCgroupIntegrationNormalUser(t *testing.T) {
 			t.Fatalf("canceled timeout should fail, got status=%s error=%q", timed.Status, timed.Error)
 		}
 	}
-	leftovers, globErr := filepath.Glob(filepath.Join(root, "nubia-gno-*"))
+	leftovers, globErr := filepath.Glob(filepath.Join(root, "gooseyard-gno-*"))
 	if globErr != nil {
 		t.Fatalf("cannot check run-cgroup cleanup: %v", globErr)
 	}
@@ -139,7 +139,7 @@ func TestCgroupIntegrationNormalUser(t *testing.T) {
 	if health := HealthCheck(context.Background()); health.Status != "passed" {
 		t.Fatalf("normal-user delegated sandbox health check failed: %s; output=%s", health.Error, health.Output)
 	}
-	leftovers, globErr = filepath.Glob(filepath.Join(root, "nubia-gno-*"))
+	leftovers, globErr = filepath.Glob(filepath.Join(root, "gooseyard-gno-*"))
 	if globErr != nil {
 		t.Fatalf("cannot check post-health run-cgroup cleanup: %v", globErr)
 	}

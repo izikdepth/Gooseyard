@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"Nubia/llm"
+	"Gooseyard/llm"
 )
 
 func TestNewProviderKeylessAndStripsV1(t *testing.T) {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://nubia.local/schemas/generate-response.schema.json",
-  "title": "Nubia generate response",
+  "$id": "https://gooseyard.local/schemas/generate-response.schema.json",
+  "title": "Gooseyard generate response",
   "type": "object",
   "required": ["version", "status", "summary", "operations", "warnings", "diagnostics", "source", "tests"],
   "properties": {

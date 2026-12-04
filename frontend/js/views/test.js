@@ -1,8 +1,8 @@
-import { testContract, buildContract } from "../api.js?v=20261204-v8";
-import { assertSavedCode } from "../generation-stream.js?v=20261204-v8";
+import { testContract, buildContract } from "../api.js?v=20261205-v9";
+import { assertSavedCode } from "../generation-stream.js?v=20261205-v9";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261204-v8";
+import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261205-v9";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -147,7 +147,7 @@ export function renderTest(container, project) {
       const { sourceHash } = await import("../source-state.js");
       project.testSourceHash = sourceHash(project.source);
       project.testRanAt = Date.now();
-      window.dispatchEvent(new CustomEvent("nubia:source-changed"));
+      window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
       project.updatedAt = Date.now();
       await storage.projects.save(project);
     };
@@ -158,7 +158,7 @@ export function renderTest(container, project) {
           project.name
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "") || "nubia-contract",
+            .replace(/^-|-$/g, "") || "gooseyard-contract",
         files: suiteFiles.map(({ name, body }) => ({ name, body })),
       });
 
@@ -219,7 +219,7 @@ export function renderTest(container, project) {
           project.name
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "") || "nubia-contract",
+            .replace(/^-|-$/g, "") || "gooseyard-contract",
         files: contractFileSet.map((file) => ({
           name: directory ? file.path.slice(directory.length + 1) : file.path,
           body: file.content,

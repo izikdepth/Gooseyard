@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"Nubia/gno"
+	"Gooseyard/gno"
 )
 
 const (
@@ -126,12 +126,12 @@ func normalizedDeployFiles(req DeployPrepareRequest) []DeployProjectFile {
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = "nubia-contract"
+		name = "gooseyard-contract"
 	}
 	name = strings.ToLower(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(name, "-"))
 	name = strings.Trim(name, "-")
 	if name == "" {
-		name = "nubia-contract"
+		name = "gooseyard-contract"
 	}
 	return []DeployProjectFile{{Name: name + ".gno", Body: req.Source}}
 }
@@ -145,7 +145,7 @@ func packageNamespace(packagePath string) string {
 }
 
 // syncDeployModFile keeps gnomod.toml aligned with req.PackagePath so on-chain
-// /vm.m_addpkg never receives a stale demo/nubia module path inside files.
+// /vm.m_addpkg never receives a stale demo/gooseyard module path inside files.
 func syncDeployModFile(files []DeployProjectFile, packagePath string) []DeployProjectFile {
 	pkgPath := strings.TrimSpace(packagePath)
 	if pkgPath == "" {
@@ -382,7 +382,7 @@ func (s *Server) handleDeployPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	tfee := s.estimateFee(r, req)
 	warnings := make([]string, 0)
-	if ns := packageNamespace(req.PackagePath); ns == "demo" || ns == "nubia" {
+	if ns := packageNamespace(req.PackagePath); ns == "demo" || ns == "gooseyard" {
 		warnings = append(warnings, fmt.Sprintf("namespace %q is a placeholder and will fail with UnauthorizedUserError unless registered to your address; use gno.land/r/%s/%s instead", ns, req.Creator, messagePackageName))
 	}
 	if packageExists, _ := s.packageExistsOnRPC(r, req.Network, req.PackagePath); packageExists {

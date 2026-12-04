@@ -4,7 +4,7 @@ const DEFAULT_BACKEND_URL = "http://localhost:8080";
 // The saved setting lives in the storage.js namespace; read it synchronously.
 function savedBackendUrl() {
   try {
-    const raw = localStorage.getItem("nubia:v1:settings.backendUrl");
+    const raw = localStorage.getItem("gooseyard:v1:settings.backendUrl");
     if (!raw) return "";
     const parsed = JSON.parse(raw);
     if (typeof parsed !== "string" || !parsed.trim()) return "";

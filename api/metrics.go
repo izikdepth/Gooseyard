@@ -49,18 +49,18 @@ type MetricsStore struct {
 }
 
 // DefaultMetricsPath returns the standard per-user metrics file location unless
-// NUBIA_METRICS_PATH overrides it.
+// GOOSEYARD_METRICS_PATH overrides it.
 func DefaultMetricsPath() string {
-	if configured := strings.TrimSpace(os.Getenv("NUBIA_METRICS_PATH")); configured != "" {
+	if configured := strings.TrimSpace(os.Getenv("GOOSEYARD_METRICS_PATH")); configured != "" {
 		return configured
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		return filepath.Join(xdg, "nubia", "metrics.json")
+		return filepath.Join(xdg, "gooseyard", "metrics.json")
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".local", "share", "nubia", "metrics.json")
+		return filepath.Join(home, ".local", "share", "gooseyard", "metrics.json")
 	}
-	return filepath.Join(os.TempDir(), "nubia-metrics.json")
+	return filepath.Join(os.TempDir(), "gooseyard-metrics.json")
 }
 
 // NewMetricsStore creates a thread-safe analytics store. Passing path="" keeps
@@ -285,7 +285,7 @@ func (s *Server) metricsStore() *MetricsStore {
 		return s.Metrics
 	}
 	s.metricsOnce.Do(func() {
-		if configured := strings.TrimSpace(os.Getenv("NUBIA_METRICS_PATH")); configured != "" {
+		if configured := strings.TrimSpace(os.Getenv("GOOSEYARD_METRICS_PATH")); configured != "" {
 			s.defaultMetrics = NewMetricsStore(configured)
 		} else {
 			s.defaultMetrics = NewMetricsStore("")
@@ -298,7 +298,7 @@ func (s *Server) metricIdentityForRequest(r *http.Request, explicitID string) st
 	if trimmed := strings.TrimSpace(explicitID); trimmed != "" {
 		return "id:" + trimmed
 	}
-	if hdr := strings.TrimSpace(r.Header.Get("X-Nubia-Client")); hdr != "" {
+	if hdr := strings.TrimSpace(r.Header.Get("X-Gooseyard-Client")); hdr != "" {
 		return "client:" + hdr
 	}
 	return "ip:" + s.clientIP(r) + "|" + strings.TrimSpace(r.UserAgent())

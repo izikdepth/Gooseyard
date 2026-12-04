@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"Nubia/claude"
-	"Nubia/llm"
-	"Nubia/mcp"
-	openaiprovider "Nubia/openai"
+	"Gooseyard/claude"
+	"Gooseyard/llm"
+	"Gooseyard/mcp"
+	openaiprovider "Gooseyard/openai"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 // files, catalogs, findings, and tool responses cannot abort generation.
 const DefaultSystemPrompt = claude.DefaultSystemPrompt
 
-// Provider implements Nubia's DeepSeek client (DeepSeek-V3 / Reasoner via /v1).
+// Provider implements Gooseyard's DeepSeek client (DeepSeek-V3 / Reasoner via /v1).
 type Provider struct {
 	APIKey        string
 	Model         string
@@ -28,10 +28,10 @@ type Provider struct {
 	CompactPrompt bool
 }
 
-// NewProvider initializes a DeepSeek client, honoring NUBIA_DEEPSEEK_BASE_URL
+// NewProvider initializes a DeepSeek client, honoring GOOSEYARD_DEEPSEEK_BASE_URL
 // and ensuring /v1 is appended if an operator supplies https://api.deepseek.com.
 func NewProvider(apiKey, model, overrideBase string) (Provider, error) {
-	base := openaiprovider.PresetBaseURL(overrideBase, "NUBIA_DEEPSEEK_BASE_URL", DefaultBaseURL)
+	base := openaiprovider.PresetBaseURL(overrideBase, "GOOSEYARD_DEEPSEEK_BASE_URL", DefaultBaseURL)
 	if !strings.HasSuffix(base, "/v1") && strings.Contains(base, "api.deepseek.com") {
 		base += "/v1"
 	}
@@ -75,7 +75,7 @@ func (p Provider) Client() openaiprovider.Provider {
 	return openaiprovider.Provider{
 		APIKey:          strings.TrimSpace(p.APIKey),
 		Model:           p.Name(),
-		BaseURL:         openaiprovider.PresetBaseURL(p.BaseURL, "NUBIA_DEEPSEEK_BASE_URL", DefaultBaseURL),
+		BaseURL:         openaiprovider.PresetBaseURL(p.BaseURL, "GOOSEYARD_DEEPSEEK_BASE_URL", DefaultBaseURL),
 		CompactPrompt:   p.CompactPrompt,
 		Label:           "deepseek",
 		PreferredModels: []string{"deepseek-chat", "deepseek-reasoner"},

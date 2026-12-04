@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"Nubia/gno"
-	"Nubia/llm"
+	"Gooseyard/gno"
+	"Gooseyard/llm"
 )
 
 func TestDeployContractEndpointAcceptsOnyxRequest(t *testing.T) {
@@ -108,7 +108,7 @@ func TestChatDoesNotAcceptAPIKeyFromQueryString(t *testing.T) {
 }
 
 func TestWorkflowPromptIncludesCoreBlockers(t *testing.T) {
-	text := buildNubiaWorkflowPrompt("write a gno contract")
+	text := buildGooseyardWorkflowPrompt("write a gno contract")
 	for _, needle := range []string{
 		"Discover before rebuilding",
 		"Verify before claiming success",
@@ -205,9 +205,9 @@ func TestDeployRejectsTrailingGarbageInJSONPayload(t *testing.T) {
 func TestFeeEstimateEndpoint(t *testing.T) {
 	server := New(nil)
 	server.RPCHTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"nubia","result":{"response":{"ResponseBase":{"Data":"eyJnYXMiOiIxMDAwIiwicHJpY2UiOiIxdWdub3QifQ=="}}}}`), nil
+		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"gooseyard","result":{"response":{"ResponseBase":{"Data":"eyJnYXMiOiIxMDAwIiwicHJpY2UiOiIxdWdub3QifQ=="}}}}`), nil
 	})}
-	payload := `{"network":"onyx-1","package_path":"gno.land/r/nubia/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter\n\nfunc Render() string { return \"hi\" }"}]}`
+	payload := `{"network":"onyx-1","package_path":"gno.land/r/gooseyard/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter\n\nfunc Render() string { return \"hi\" }"}]}`
 	request := httptest.NewRequest(http.MethodPost, "/fees/estimate", strings.NewReader(payload))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -218,7 +218,7 @@ func TestFeeEstimateEndpoint(t *testing.T) {
 
 func TestFeeEstimateRejectsUnknownNetwork(t *testing.T) {
 	server := New(nil)
-	payload := `{"network":"gnoland1","package_path":"gno.land/r/nubia/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter"}]}`
+	payload := `{"network":"gnoland1","package_path":"gno.land/r/gooseyard/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter"}]}`
 	request := httptest.NewRequest(http.MethodPost, "/fees/estimate", strings.NewReader(payload))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -230,7 +230,7 @@ func TestFeeEstimateRejectsUnknownNetwork(t *testing.T) {
 func TestDeployPrepareBuildUnavailable(t *testing.T) {
 	server := New(nil)
 	t.Setenv("GNO_BINARY", "/definitely/missing/gno")
-	payload := `{"network":"onyx-1","package_path":"gno.land/r/nubia/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter\n\nfunc Render() string { return \"hi\" }"}]}`
+	payload := `{"network":"onyx-1","package_path":"gno.land/r/gooseyard/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"counter.gno","body":"package counter\n\nfunc Render() string { return \"hi\" }"}]}`
 	request := httptest.NewRequest(http.MethodPost, "/deploy/prepare", strings.NewReader(payload))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -250,7 +250,7 @@ func TestDeployPrepareBuildUnavailable(t *testing.T) {
 
 func TestDeployPrepareRejectsInvalidFile(t *testing.T) {
 	server := New(nil)
-	payload := `{"network":"onyx-1","package_path":"gno.land/r/nubia/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"../secret.gno","body":"package counter"}]}`
+	payload := `{"network":"onyx-1","package_path":"gno.land/r/gooseyard/counter","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"../secret.gno","body":"package counter"}]}`
 	request := httptest.NewRequest(http.MethodPost, "/deploy/prepare", strings.NewReader(payload))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -272,7 +272,7 @@ func rpcTestResponse(status int, body string) *http.Response {
 func TestChainStatusProxy(t *testing.T) {
 	server := New(nil)
 	server.RPCHTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"nubia","result":{"network":"onyx-1","latest":42}}`), nil
+		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"gooseyard","result":{"network":"onyx-1","latest":42}}`), nil
 	})}
 	request := httptest.NewRequest(http.MethodGet, "/chain/status?network=onyx-1", nil)
 	response := httptest.NewRecorder()
@@ -310,7 +310,7 @@ func TestChainBalanceProxyValidatesAddress(t *testing.T) {
 func TestChainTxProxyPendingAndRpcDown(t *testing.T) {
 	pendingServer := New(nil)
 	pendingServer.RPCHTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"nubia","error":{"code":-32603,"message":"Could not find tx result for hash #00"}}`), nil
+		return rpcTestResponse(http.StatusOK, `{"jsonrpc":"2.0","id":"gooseyard","error":{"code":-32603,"message":"Could not find tx result for hash #00"}}`), nil
 	})}
 	pendingRequest := httptest.NewRequest(http.MethodGet, "/chain/tx/AAAA?network=onyx-1", nil)
 	pendingResponse := httptest.NewRecorder()
@@ -581,9 +581,9 @@ func TestFixEndpointRejectsMissingSource(t *testing.T) {
 
 func TestGenerateProviderTimeoutMapping(t *testing.T) {
 	server := New(func (ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
-	previous := os.Getenv("NUBIA_GENERATE_TIMEOUT_SECONDS")
-	_ = os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", "1")
-	defer os.Setenv("NUBIA_GENERATE_TIMEOUT_SECONDS", previous)
+	previous := os.Getenv("GOOSEYARD_GENERATE_TIMEOUT_SECONDS")
+	_ = os.Setenv("GOOSEYARD_GENERATE_TIMEOUT_SECONDS", "1")
+	defer os.Setenv("GOOSEYARD_GENERATE_TIMEOUT_SECONDS", previous)
 	request := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{"prompt":"Create","provider":"claude","api_key":"fake"}`))
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
@@ -805,7 +805,7 @@ func TestInferStreamFileTracksMultipleFilesAndSkipsUnsafe(t *testing.T) {
 }
 
 func TestStreamingEditModePreservesContextAndEmitsDoneFields(t *testing.T) {
-	t.Setenv("NUBIA_AUTO_TEST", "0")
+	t.Setenv("GOOSEYARD_AUTO_TEST", "0")
 	server := New(nil)
 	var seenReq Request
 	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
@@ -911,9 +911,9 @@ func TestMetricsTrackingPersistenceAndEndpoints(t *testing.T) {
 }
 
 func TestMultiTabFloodRateAndConcurrencyGuards(t *testing.T) {
-	t.Setenv("NUBIA_MAX_CONCURRENT_STREAMS_PER_IP", "1")
-	t.Setenv("NUBIA_API_RATE_LIMIT", "3")
-	t.Setenv("NUBIA_API_RATE_WINDOW_SECONDS", "60")
+	t.Setenv("GOOSEYARD_MAX_CONCURRENT_STREAMS_PER_IP", "1")
+	t.Setenv("GOOSEYARD_API_RATE_LIMIT", "3")
+	t.Setenv("GOOSEYARD_API_RATE_WINDOW_SECONDS", "60")
 
 	server := New(nil)
 	reqA := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
@@ -968,7 +968,7 @@ func TestResolveProviderPresetsAndOllamaKeylessGeneration(t *testing.T) {
 		}
 	}
 
-	t.Setenv("NUBIA_AUTO_TEST", "0")
+	t.Setenv("GOOSEYARD_AUTO_TEST", "0")
 	server := New(nil)
 	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
 		return Response{Message: `{"summary":"ollama ok","operations":[{"op":"create","path":"counter/counter.gno","content":"package counter","reason":"local"}]}`}, nil
@@ -983,12 +983,12 @@ func TestResolveProviderPresetsAndOllamaKeylessGeneration(t *testing.T) {
 	}
 }
 
-func TestHealthPreflightAllowsNubiaClientHeader(t *testing.T) {
+func TestHealthPreflightAllowsGooseyardClientHeader(t *testing.T) {
 	server := New(nil)
 	req := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
 	req.Header.Set("Origin", "http://localhost:4173")
 	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
-	req.Header.Set("Access-Control-Request-Headers", "x-nubia-client")
+	req.Header.Set("Access-Control-Request-Headers", "x-gooseyard-client")
 	res := httptest.NewRecorder()
 
 	server.ServeHTTP(res, req)
@@ -997,8 +997,8 @@ func TestHealthPreflightAllowsNubiaClientHeader(t *testing.T) {
 		t.Fatalf("expected status %d, got %d. body=%s", http.StatusNoContent, res.Code, res.Body.String())
 	}
 	allowedHeaders := strings.ToLower(res.Header().Get("Access-Control-Allow-Headers"))
-	if !strings.Contains(allowedHeaders, "x-nubia-client") {
-		t.Fatalf("expected x-nubia-client in allowed headers, got %q", res.Header().Get("Access-Control-Allow-Headers"))
+	if !strings.Contains(allowedHeaders, "x-gooseyard-client") {
+		t.Fatalf("expected x-gooseyard-client in allowed headers, got %q", res.Header().Get("Access-Control-Allow-Headers"))
 	}
 }
 
@@ -1113,7 +1113,7 @@ func TestSalvageTruncatedJSONAndFencedGnoBlocks(t *testing.T) {
 }
 
 func TestAllSupportedProvidersEndToEndMocked(t *testing.T) {
-	t.Setenv("NUBIA_AUTO_TEST", "0")
+	t.Setenv("GOOSEYARD_AUTO_TEST", "0")
 	const validOpsJSON = `{"summary":"generated vault","operations":[{"op":"create","path":"vault/vault.gno","content":"package vault\n\nfunc Hello() string { return \"ok\" }\n","reason":"contract"}]}`
 	const auditJSON = `{"findings":[{"severity":"low","title":"Info note","description":"All checks good","line":1,"suggested_fix":"None"}]}`
 
@@ -1196,14 +1196,14 @@ func TestAllSupportedProvidersEndToEndMocked(t *testing.T) {
 	}))
 	defer claudeSrv.Close()
 
-	t.Setenv("NUBIA_GEMINI_BASE_URL", geminiSrv.URL)
-	t.Setenv("NUBIA_OLLAMA_BASE_URL", ollamaSrv.URL)
-	t.Setenv("NUBIA_DEEPSEEK_BASE_URL", deepseekSrv.URL)
-	t.Setenv("NUBIA_GROQ_BASE_URL", groqSrv.URL)
-	t.Setenv("NUBIA_OPENROUTER_BASE_URL", openrouterSrv.URL)
-	t.Setenv("NUBIA_QUAVENCE_BASE_URL", quavenceSrv.URL)
-	t.Setenv("NUBIA_OPENAI_BASE_URL", openaiSrv.URL)
-	t.Setenv("NUBIA_ANTHROPIC_BASE_URL", claudeSrv.URL)
+	t.Setenv("GOOSEYARD_GEMINI_BASE_URL", geminiSrv.URL)
+	t.Setenv("GOOSEYARD_OLLAMA_BASE_URL", ollamaSrv.URL)
+	t.Setenv("GOOSEYARD_DEEPSEEK_BASE_URL", deepseekSrv.URL)
+	t.Setenv("GOOSEYARD_GROQ_BASE_URL", groqSrv.URL)
+	t.Setenv("GOOSEYARD_OPENROUTER_BASE_URL", openrouterSrv.URL)
+	t.Setenv("GOOSEYARD_QUAVENCE_BASE_URL", quavenceSrv.URL)
+	t.Setenv("GOOSEYARD_OPENAI_BASE_URL", openaiSrv.URL)
+	t.Setenv("GOOSEYARD_ANTHROPIC_BASE_URL", claudeSrv.URL)
 
 	server := New(nil)
 	for _, tc := range []struct {

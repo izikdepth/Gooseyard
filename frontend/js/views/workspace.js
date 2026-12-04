@@ -3,27 +3,27 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261204-v8";
-import { renderTest } from "./test.js?v=20261204-v8";
-import { renderAudit } from "./audit.js?v=20261204-v8";
-import { renderDeploy } from "./deploy.js?v=20261204-v8";
+import { renderCreate } from "./create.js?v=20261205-v9";
+import { renderTest } from "./test.js?v=20261205-v9";
+import { renderAudit } from "./audit.js?v=20261205-v9";
+import { renderDeploy } from "./deploy.js?v=20261205-v9";
 import { mountWalletHeader } from "../ui/wallet-header.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261204-v8";
-import { ensureTree, packageDirectories } from "../files/model.js?v=20261204-v8";
-import { renderExplorer } from "../files/explorer.js?v=20261204-v8";
-import { ProjectEditor } from "../files/editor.js?v=20261204-v8";
+import { openPromptModal } from "../prompt-modal.js?v=20261205-v9";
+import { ensureTree, packageDirectories } from "../files/model.js?v=20261205-v9";
+import { renderExplorer } from "../files/explorer.js?v=20261205-v9";
+import { ProjectEditor } from "../files/editor.js?v=20261205-v9";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
   applyOperations,
   undoLastAI,
-} from "../files/ai-ops.js?v=20261204-v8";
+} from "../files/ai-ops.js?v=20261205-v9";
 import { icon, shortcutLabel } from "../icons.js";
-import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261204-v8";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261205-v9";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -59,7 +59,7 @@ export async function renderWorkspace(app, projectId) {
   app.innerHTML = `
     <div class="workspace-shell" id="workspace-shell">
       <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
-        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Nubia</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
+        <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
         <div class="sidebar-section-title"><span>Projects <span id="project-count">${projects.length}</span></span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"></button></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
         <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><a class="sidebar-link" href="#/settings" aria-label="Settings"><span aria-hidden="true">⚙</span><span>Settings</span></a><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
@@ -79,7 +79,7 @@ export async function renderWorkspace(app, projectId) {
 
   const title = document.querySelector("#project-title");
   title.textContent = project.name;
-  document.title = `${project.name} — Nubia`;
+  document.title = `${project.name} — Gooseyard`;
 
   renderProjectList(projects, project.id);
 
@@ -113,7 +113,7 @@ export async function renderWorkspace(app, projectId) {
       if (action === "rename") renameProject(project);
       if (action === "delete") deleteProject(project);
       if (action === "undo-ai")
-        window.dispatchEvent(new CustomEvent("nubia:undo-ai"));
+        window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
     });
 
   document.querySelectorAll(".stage-tab").forEach((tab) => {
@@ -152,7 +152,7 @@ export async function renderWorkspace(app, projectId) {
         openCommandPalette(projects);
       } else if (key === "p") {
         event.preventDefault();
-        window.dispatchEvent(new CustomEvent("nubia:quick-search"));
+        window.dispatchEvent(new CustomEvent("gooseyard:quick-search"));
       } else if (key === "b") {
         event.preventDefault();
         document.querySelector("#toggle-sidebar")?.click();
@@ -302,7 +302,7 @@ export async function renderWorkspace(app, projectId) {
       cancel.className = "button button-secondary button-small";
       cancel.textContent = "Cancel";
       cancel.onclick = () => {
-        window.__nubiaCancelGeneration?.();
+        window.__gooseyardCancelGeneration?.();
         cancelGeneration(project);
         refreshDraftStatus();
       };
@@ -323,9 +323,9 @@ export async function renderWorkspace(app, projectId) {
             );
             refreshDraftStatus();
             await setActiveStage("create");
-            window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Partial draft saved to workspace." }));
+            window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Partial draft saved to workspace." }));
           } catch (err) {
-            window.dispatchEvent(new CustomEvent("nubia:toast", { detail: err?.message || "Could not save partial draft." }));
+            window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: err?.message || "Could not save partial draft." }));
           }
         };
         actions.append(savePartial);
@@ -347,7 +347,7 @@ export async function renderWorkspace(app, projectId) {
         discardDraft(project);
         storage.projects.save(project).catch(() => {});
         refreshDraftStatus();
-        window.dispatchEvent(new CustomEvent("nubia:open-generate"));
+        window.dispatchEvent(new CustomEvent("gooseyard:open-generate"));
       };
       actions.append(discard, retry);
     }
@@ -355,9 +355,9 @@ export async function renderWorkspace(app, projectId) {
   }
   refreshModeState();
   refreshDraftStatus();
-  window.addEventListener("nubia:draft-changed", refreshDraftStatus, { signal: listenerSignal });
+  window.addEventListener("gooseyard:draft-changed", refreshDraftStatus, { signal: listenerSignal });
   window.addEventListener(
-    "nubia:source-changed",
+    "gooseyard:source-changed",
     refreshModeState,
     { signal: listenerSignal },
   );
@@ -464,7 +464,7 @@ export async function renderWorkspace(app, projectId) {
   async function openGenerateModal() {
     reconcileStaleGeneration(project);
     if (isGenerationActive(project)) {
-      window.dispatchEvent(new CustomEvent("nubia:toast", { detail: "Generation is already running — wait or cancel it before injecting a new prompt." }));
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Generation is already running — wait or cancel it before injecting a new prompt." }));
       return;
     }
     openPromptModal(project, async (options) => {
@@ -482,11 +482,11 @@ export async function renderWorkspace(app, projectId) {
         await setActiveStage("create");
       }
       window.dispatchEvent(
-        new CustomEvent("nubia:generate-from-prompt", { detail: options }),
+        new CustomEvent("gooseyard:generate-from-prompt", { detail: options }),
       );
     });
   }
-  window.addEventListener("nubia:open-generate", () => openGenerateModal(), {
+  window.addEventListener("gooseyard:open-generate", () => openGenerateModal(), {
     signal: listenerSignal,
   });
 

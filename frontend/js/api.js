@@ -4,7 +4,7 @@ import { getClientId } from "./tab-guard.js";
 
 function clientHeaders() {
   const cid = getClientId();
-  return cid ? { "X-Nubia-Client": cid } : {};
+  return cid ? { "X-Gooseyard-Client": cid } : {};
 }
 
 async function request(path, options = {}) {
@@ -225,7 +225,7 @@ export function chat(payload) {
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js?v=20261204-v8"),
+    import("./providers.js?v=20261205-v9"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);

@@ -1,4 +1,4 @@
-# Nubia — Gno Security Review
+# Gooseyard — Gno Security Review
 
 ## Objective
 

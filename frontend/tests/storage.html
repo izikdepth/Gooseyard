@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Nubia storage tests</title>
+  <title>Gooseyard storage tests</title>
   <style>
     body { max-width: 760px; margin: 48px auto; padding: 0 20px; background:#090a0b; color:#f4f4f5; font-family:Inter,system-ui,sans-serif; }
     h1 { letter-spacing:-.04em; } button { margin:6px 6px 12px 0; border:1px solid #292b30; border-radius:7px; background:#16181b; color:#e6e7ea; padding:9px 12px; cursor:pointer; }
@@ -40,7 +40,7 @@
     }
 
     async function migrationCheck() {
-      const old = 'nubia.network';
+      const old = 'gooseyard.network';
       localStorage.setItem(old, 'mainnet');
       await storage.initialize();
       const value = await storage.get('settings.network');
@@ -56,7 +56,7 @@
     }
 
     function exportImportRoundTrip() {
-      const backup = { app: 'Nubia', schemaVersion: 1, settings: { network: 'testnet' }, projects: [{ id: 'p1', name: 'Counter' }], providers: [{ id: 'provider1', label: 'Claude', kind: 'claude', baseUrl: '', modelId: '' }] };
+      const backup = { app: 'Gooseyard', schemaVersion: 1, settings: { network: 'testnet' }, projects: [{ id: 'p1', name: 'Counter' }], providers: [{ id: 'provider1', label: 'Claude', kind: 'claude', baseUrl: '', modelId: '' }] };
       const parsed = JSON.parse(JSON.stringify(backup));
       return parsed.schemaVersion === 1 && parsed.projects[0].name === 'Counter';
     }
@@ -64,7 +64,7 @@
     document.querySelector('#run').addEventListener('click', async () => {
       document.querySelector('#results').replaceChildren();
       try { add('Save/load round trip', await saveLoadRoundTrip(), 'Namespaced localStorage plus memory fallback'); } catch (error) { add('Save/load round trip', false, error.message); }
-      try { add('Fake v0 migration', await migrationCheck(), 'Legacy nubia.network moves to Nubia settings.network'); } catch (error) { add('Fake v0 migration', false, error.message); }
+      try { add('Fake v0 migration', await migrationCheck(), 'Legacy gooseyard.network moves to Gooseyard settings.network'); } catch (error) { add('Fake v0 migration', false, error.message); }
       add('Quota exceeded handling', quotaCheck(), 'QuotaExceededError is detected without crashing');
       add('Export/import JSON round trip', exportImportRoundTrip(), 'Schema and project data survive JSON serialization');
     });

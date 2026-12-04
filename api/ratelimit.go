@@ -40,8 +40,8 @@ func (s *Server) allowAPIRequest(r *http.Request) bool {
 	if r == nil || r.Method == http.MethodOptions {
 		return true
 	}
-	limit := envInt("NUBIA_API_RATE_LIMIT", defaultAPIRateLimit)
-	windowSeconds := envInt("NUBIA_API_RATE_WINDOW_SECONDS", defaultAPIWindowSeconds)
+	limit := envInt("GOOSEYARD_API_RATE_LIMIT", defaultAPIRateLimit)
+	windowSeconds := envInt("GOOSEYARD_API_RATE_WINDOW_SECONDS", defaultAPIWindowSeconds)
 	if limit < 1 {
 		limit = defaultAPIRateLimit
 	}
@@ -79,8 +79,8 @@ func (s *Server) allowAPIRequest(r *http.Request) bool {
 // acquireHeavyRequestSlot bounds simultaneous SSE/Gno-heavy requests globally and per IP,
 // stopping multi-tab floods from holding unbounded open streams or starving worker slots.
 func (s *Server) acquireHeavyRequestSlot(r *http.Request) (func(), bool) {
-	perIPCap := envInt("NUBIA_MAX_CONCURRENT_STREAMS_PER_IP", defaultMaxConcurrentStreamsPerIP)
-	globalCap := envInt("NUBIA_MAX_GLOBAL_ACTIVE_STREAMS", defaultMaxGlobalConcurrentStreams)
+	perIPCap := envInt("GOOSEYARD_MAX_CONCURRENT_STREAMS_PER_IP", defaultMaxConcurrentStreamsPerIP)
+	globalCap := envInt("GOOSEYARD_MAX_GLOBAL_ACTIVE_STREAMS", defaultMaxGlobalConcurrentStreams)
 	if perIPCap < 1 {
 		perIPCap = defaultMaxConcurrentStreamsPerIP
 	}

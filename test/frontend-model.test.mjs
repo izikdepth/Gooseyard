@@ -7,7 +7,7 @@ import {
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js?v=20261204-v8';
+} from '../frontend/js/files/model.js?v=20261205-v9';
 import {
   beginGeneration,
   appendDraft,
@@ -18,7 +18,7 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js?v=20261204-v8';
+} from '../frontend/js/generation-stream.js?v=20261205-v9';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -29,7 +29,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261204-v8';
+} from '../frontend/js/providers.js?v=20261205-v9';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -83,8 +83,8 @@ test('packageDirectories falls back to the root for non-package files', () => {
 test('slugName produces valid package name components', () => {
   assert.equal(slugName('Cosmic Vault'), 'cosmic_vault');
   assert.equal(slugName('  My_Realm! '), 'my_realm');
-  assert.equal(slugName('!!!'), 'nubia_contract');
-  assert.equal(slugName(''), 'nubia_contract');
+  assert.equal(slugName('!!!'), 'gooseyard_contract');
+  assert.equal(slugName(''), 'gooseyard_contract');
 });
 
 test('stream drafts split JSON and delimited files incrementally', () => {
@@ -142,8 +142,8 @@ test('stale or injected requestIds cannot stop an active generation draft', () =
 
 test('brand logo helper emits responsive WebP/PNG picture and tab guard constant is bounded', () => {
   const html = renderBrandLogo({ priority: true });
-  assert.match(html, /nubia-logo-128\.webp/);
-  assert.match(html, /nubia-logo-128\.png/);
+  assert.match(html, /gooseyard-logo-128\.webp/);
+  assert.match(html, /gooseyard-logo-128\.png/);
   assert.match(html, /fetchpriority="high"/);
   assert.match(html, /width="24" height="24"/);
   assert.ok(MAX_ACTIVE_WORKSPACE_TABS >= 2 && MAX_ACTIVE_WORKSPACE_TABS <= 12);
@@ -181,7 +181,7 @@ test('providers can be added, persisted, keyed, and recovered even if stored val
   };
   try {
     // Simulate corrupted non-array providers.list value in localStorage.
-    globalThis.localStorage.setItem('nubia:v1:providers.list', JSON.stringify({ broken: true }));
+    globalThis.localStorage.setItem('gooseyard:v1:providers.list', JSON.stringify({ broken: true }));
     assert.deepEqual(await listProviders(), []);
 
     const ollama = await saveProvider({ kind: 'ollama' });
@@ -276,9 +276,9 @@ import {
   testSuiteFiles,
   primaryContractFile,
   resolveDeployPackagePath,
-} from '../frontend/js/files/model.js?v=20261204-v8';
-import { buildTree } from '../frontend/js/files/tree.js?v=20261204-v8';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261204-v8';
+} from '../frontend/js/files/model.js?v=20261205-v9';
+import { buildTree } from '../frontend/js/files/tree.js?v=20261205-v9';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261205-v9';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -377,14 +377,14 @@ test('contracts and tests stay separated across build/deploy vs test suite and e
   assert.equal(root.folders.has('vault'), true);
 });
 
-test('resolveDeployPackagePath rewrites demo/nubia namespaces to connected wallet address', () => {
+test('resolveDeployPackagePath rewrites demo/gooseyard namespaces to connected wallet address', () => {
   const addr = 'g16h3lz000000000000000000000000000000jrv0r';
   assert.equal(
     resolveDeployPackagePath('gno.land/r/demo/cosmic_vault', addr, 'Cosmic Vault'),
     `gno.land/r/${addr}/cosmic_vault`,
   );
   assert.equal(
-    resolveDeployPackagePath('gno.land/r/nubia/cosmic_vault', addr, 'Cosmic Vault'),
+    resolveDeployPackagePath('gno.land/r/gooseyard/cosmic_vault', addr, 'Cosmic Vault'),
     `gno.land/r/${addr}/cosmic_vault`,
   );
   assert.equal(

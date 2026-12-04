@@ -3,7 +3,7 @@ import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js?v=20261204-v8';
+import * as providers from '../providers.js?v=20261205-v9';
 import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 
@@ -20,7 +20,7 @@ export async function renderSettings(app) {
   app.innerHTML = `
     <main class="settings-page">
       <header class="settings-header">
-        <a class="brand" href="#/app" aria-label="Back to Nubia workspace"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Nubia</span></a>
+        <a class="brand" href="#/app" aria-label="Back to Gooseyard workspace"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span></a>
         <a class="settings-back-link" href="#/app" aria-label="Back to workspace">← Back to workspace</a>
       </header>
       <div class="settings-content">
@@ -148,7 +148,7 @@ export async function renderSettings(app) {
     try {
       openProviderEditor(undefined, () => renderProviderList());
     } catch (error) {
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: error?.message || 'Could not open provider editor.' }));
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: error?.message || 'Could not open provider editor.' }));
     }
   };
   const addProviderBtn = document.querySelector('#add-provider');
@@ -177,7 +177,7 @@ export async function renderSettings(app) {
       backup.downloadBackup(backupData);
       await storage.set('backup.lastBackupAt', new Date().toISOString());
       await renderStorageStatus();
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Backup exported' }));
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup exported' }));
     } catch (error) { markSaveError(error.message || 'Could not export data'); }
   });
 
@@ -203,7 +203,7 @@ export async function renderSettings(app) {
   async function afterImport() {
     await renderProviderList();
     await renderStorageStatus();
-    window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Backup imported' }));
+    window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup imported' }));
   }
 
   document.querySelector('#remove-all-keys').addEventListener('click', () => {
@@ -216,7 +216,7 @@ export async function renderSettings(app) {
         await providers.removeAllKeys();
         await renderProviderList();
         await renderStorageStatus();
-        window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'All saved API keys removed' }));
+        window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'All saved API keys removed' }));
       }
     });
   });
@@ -224,7 +224,7 @@ export async function renderSettings(app) {
   document.querySelector('#delete-all-data').addEventListener('click', () => {
     openTextConfirmation({
       title: 'Delete all local data?',
-      text: 'Type DELETE to permanently remove all Nubia local data.',
+      text: 'Type DELETE to permanently remove all Gooseyard local data.',
       onConfirm: async () => {
         const keys = await storage.list();
         for (const entry of keys) await storage.remove(entry.key);
@@ -300,7 +300,7 @@ function updateWalletState(address, errorMessage) {
     disconnect.addEventListener('click', async () => {
       await wallet.disconnect();
       updateWalletState('', '');
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Disconnected from Nubia' }));
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Disconnected from Gooseyard' }));
     });
     controls.appendChild(disconnect);
 
@@ -597,7 +597,7 @@ function openProviderEditor(existing, onSave) {
     } else {
       keyInput.placeholder = isEditing ? 'Leave blank to keep existing key' : 'Paste API key (optional until generating)';
       keyNote.textContent = preset
-        ? `Your key is sent through the Nubia backend to ${preset.label} for each request and isn't stored on the server.`
+        ? `Your key is sent through the Gooseyard backend to ${preset.label} for each request and isn't stored on the server.`
         : '';
     }
   }
@@ -688,11 +688,11 @@ function openProviderEditor(existing, onSave) {
       if (onSave) await onSave();
       else await renderProviderList();
       await renderStorageStatus();
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: 'Provider saved' }));
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Provider saved' }));
     } catch (error) {
       formError.textContent = error.message || 'Could not save provider';
       formError.hidden = false;
-      window.dispatchEvent(new CustomEvent('nubia:toast', { detail: formError.textContent }));
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: formError.textContent }));
     } finally {
       saveButton.disabled = false;
     }

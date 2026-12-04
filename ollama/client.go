@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"Nubia/claude"
-	"Nubia/llm"
-	"Nubia/mcp"
+	"Gooseyard/claude"
+	"Gooseyard/llm"
+	"Gooseyard/mcp"
 )
 
 const (
@@ -25,7 +25,7 @@ const (
 	DefaultModel   = "qwen2.5-coder:7b"
 )
 
-// DefaultSystemPrompt anchors Nubia's instruction hierarchy for local Ollama models.
+// DefaultSystemPrompt anchors Gooseyard's instruction hierarchy for local Ollama models.
 const DefaultSystemPrompt = claude.DefaultSystemPrompt
 
 var (
@@ -33,7 +33,7 @@ var (
 	resolvedModels  = make(map[string]string)
 )
 
-// Provider implements Nubia's native local Ollama client using /api/chat and /api/tags.
+// Provider implements Gooseyard's native local Ollama client using /api/chat and /api/tags.
 type Provider struct {
 	APIKey        string
 	Model         string
@@ -44,7 +44,7 @@ type Provider struct {
 func resolveOllamaBase(override string) string {
 	base := strings.TrimSpace(override)
 	if base == "" {
-		base = strings.TrimSpace(os.Getenv("NUBIA_OLLAMA_BASE_URL"))
+		base = strings.TrimSpace(os.Getenv("GOOSEYARD_OLLAMA_BASE_URL"))
 	}
 	if base == "" {
 		base = strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
@@ -126,7 +126,7 @@ func (p Provider) rememberModel(resolved string) {
 }
 
 func httpTimeout() time.Duration {
-	if s := strings.TrimSpace(os.Getenv("NUBIA_PROVIDER_HTTP_TIMEOUT_SECONDS")); s != "" {
+	if s := strings.TrimSpace(os.Getenv("GOOSEYARD_PROVIDER_HTTP_TIMEOUT_SECONDS")); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n >= 10 {
 			return time.Duration(n) * time.Second
 		}

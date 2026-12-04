@@ -72,7 +72,7 @@ export class WorkspaceConsole {
         text.className = "console-clickable";
         const open = () =>
           window.dispatchEvent(
-            new CustomEvent("nubia:open-location", {
+            new CustomEvent("gooseyard:open-location", {
               detail: {
                 path: entry.fileLine.split(":")[0],
                 line: Number(entry.fileLine.split(":")[1]) || 1,

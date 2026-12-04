@@ -30,7 +30,7 @@ Add application and audit logging for important backend and frontend events.
 
 ## 3. User metric capturing
 
-Add privacy-conscious metrics to understand Nubia usage and platform growth.
+Add privacy-conscious metrics to understand Gooseyard usage and platform growth.
 
 ### Planned work
 
@@ -44,4 +44,4 @@ Add privacy-conscious metrics to understand Nubia usage and platform growth.
 
 ## Future items
 
-Additional roadmap items will be added here as Nubia evolves.
+Additional roadmap items will be added here as Gooseyard evolves.

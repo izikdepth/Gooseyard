@@ -3,7 +3,7 @@
     "gno-readonly": {
       "command": "node",
       "args": [
-        "/absolute/path/to/Nubia/dist/src/index.js"
+        "/absolute/path/to/Gooseyard/dist/src/index.js"
       ],
       "env": {
         "GNO_RPC_URL": "https://rpc.onyx.testnets.gno.land:443",

@@ -68,7 +68,7 @@ Assumed adapter response: { proposedSource: string, explanation?: string }`;
     }
     close();
     window.dispatchEvent(
-      new CustomEvent("nubia:toast", {
+      new CustomEvent("gooseyard:toast", {
         detail: "Accepted change applied. Re-run tests and audit.",
       }),
     );

@@ -14,14 +14,14 @@ if (document.visibilityState !== 'hidden') {
 let activeWorkspaceGuard = null;
 
 function renderTabLimitGuard(target, guard, onContinue) {
-  target.innerHTML = `<main class="empty-page tab-guard-page"><h1>Too many active Nubia tabs</h1><p>This browser already has ${MAX_ACTIVE_WORKSPACE_TABS} active Nubia workspace tabs open. To keep the app and sandbox responsive, extra tabs pause automatically.</p><div class="tab-guard-actions"><button type="button" id="tab-guard-takeover" class="button button-primary">Open workspace in this tab</button><a class="button button-secondary" href="#/">Return home</a></div></main>`;
+  target.innerHTML = `<main class="empty-page tab-guard-page"><h1>Too many active Gooseyard tabs</h1><p>This browser already has ${MAX_ACTIVE_WORKSPACE_TABS} active Gooseyard workspace tabs open. To keep the app and sandbox responsive, extra tabs pause automatically.</p><div class="tab-guard-actions"><button type="button" id="tab-guard-takeover" class="button button-primary">Open workspace in this tab</button><a class="button button-secondary" href="#/">Return home</a></div></main>`;
   target.querySelector('#tab-guard-takeover')?.addEventListener('click', () => {
     guard.forceTakeOver();
     onContinue();
   });
 }
 
-window.addEventListener('nubia:storage-warning', (event) => {
+window.addEventListener('gooseyard:storage-warning', (event) => {
   const toastRegion = document.querySelector('#toast-region');
   if (!toastRegion) return;
   const toast = document.createElement('div');
@@ -42,7 +42,7 @@ async function renderRoute() {
   if (pattern === 'landing') {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
-    document.title = 'Nubia — Build Gno smart contracts with AI';
+    document.title = 'Gooseyard — Build Gno smart contracts with AI';
     renderLanding(app);
   } else if (pattern === 'app' || pattern === 'project') {
     if (!activeWorkspaceGuard) {
@@ -50,10 +50,10 @@ async function renderRoute() {
     }
     const openWorkspace = () => {
       if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261204-v8').then(({ renderWorkspace }) => renderWorkspace(app));
+        import('./js/views/workspace.js?v=20261205-v9').then(({ renderWorkspace }) => renderWorkspace(app));
       } else {
         const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261204-v8').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+        import('./js/views/workspace.js?v=20261205-v9').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
       }
     };
     if (!activeWorkspaceGuard.allowed) {
@@ -67,8 +67,8 @@ async function renderRoute() {
   } else if (pattern === 'settings') {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
-    document.title = 'Settings — Nubia';
-    await import('./js/views/settings.js?v=20261204-v8').then(({ renderSettings }) => renderSettings(app));
+    document.title = 'Settings — Gooseyard';
+    await import('./js/views/settings.js?v=20261205-v9').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }
@@ -88,7 +88,7 @@ async function renderRoute() {
 }
 
 window.addEventListener('hashchange', renderRoute);
-window.addEventListener('nubia:toast', (event) => {
+window.addEventListener('gooseyard:toast', (event) => {
   const toastRegion = document.querySelector('#toast-region');
   const toast = document.createElement('div');
   toast.className = 'toast';

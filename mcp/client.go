@@ -12,7 +12,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Client owns a stdio connection to the Nubia Gno MCP server.
+// Client owns a stdio connection to the Gooseyard Gno MCP server.
 type Client struct {
 	session *sdkmcp.ClientSession
 }
@@ -43,7 +43,7 @@ func ResolveGnomcpBinary() (string, error) {
 	return "", errors.New("Gno MCP entrypoint not found: run npm run build in the repository root")
 }
 
-// Connect starts the Nubia MCP server with Node and establishes a stdio session.
+// Connect starts the Gooseyard MCP server with Node and establishes a stdio session.
 func Connect(ctx context.Context, binaryPath string) (*Client, error) {
 	if binaryPath == "" {
 		return nil, errors.New("MCP entrypoint is required")
@@ -52,7 +52,7 @@ func Connect(ctx context.Context, binaryPath string) (*Client, error) {
 	cmd.Env = os.Environ()
 	cmd.Stderr = os.Stderr
 
-	implementation := &sdkmcp.Implementation{Name: "nubia-go-client", Version: "1.0.0"}
+	implementation := &sdkmcp.Implementation{Name: "gooseyard-go-client", Version: "1.0.0"}
 	client := sdkmcp.NewClient(implementation, nil)
 	session, err := client.Connect(ctx, &sdkmcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {

@@ -1,8 +1,8 @@
 <div align="center">
 
-# GNOOSEYARD 
+# GOOSEYARD 
 
-**Build Gno smart contracts with AI.** Gnooseyard is a web platform where you can create, test, review, and deploy contracts using your own AI API key.
+**Build Gno smart contracts with AI.** Gooseyard is a web platform where you can create, test, review, and deploy contracts using your own AI API key.
 
 **Describe → Build → Test → Audit → Deploy**
 
@@ -12,17 +12,17 @@ Built in collaboration with [Quavence](https://quavence.com).
 
 ---
 
-## What is Gnooseyard?
+## What is Gooseyard?
 
-Gnooseyard is a web platform for creating, testing, reviewing, and deploying [Gno](https://gno.land) smart contracts using your own AI API key.
+Gooseyard is a web platform for creating, testing, reviewing, and deploying [Gno](https://gno.land) smart contracts using your own AI API key.
 
-To give the AI Gno-specific context, Gnooseyard uses [gno-mcp](https://github.com/gnoverse/gno-mcp) to access Gno guidance and inspect on-chain code. It also uses Gnooseyar's catalogue to find reusable Gno packages and example applications.
+To give the AI Gno-specific context, Gooseyard uses [gno-mcp](https://github.com/gnoverse/gno-mcp) to access Gno guidance and inspect on-chain code. It also uses Gooseyard's catalogue to find reusable Gno packages and example applications.
 
 ## How It Works
 
 ### 1. Describe
 
-Tell the AI what you want to build. You can start with a prompt or use the provided samples to test the platform. Gnooseyard expands the prompt into detailed build instructions and begins the build.
+Tell the AI what you want to build. You can start with a prompt or use the provided samples to test the platform. Gooseyard expands the prompt into detailed build instructions and begins the build.
 
 ### 2. Build
 
@@ -53,7 +53,7 @@ Dependencies and build output are not tracked in Git. After a fresh clone:
 
 ```sh
 npm install
-npm install --prefix gnooseyard-mcp
+npm install --prefix gooseyard-mcp
 npm run build:mcp
 npm test
 go test ./...
@@ -81,14 +81,14 @@ Open [http://localhost:4173/frontend/#/app](http://localhost:4173/frontend/#/app
 
 The sandbox requires a systemd-delegated cgroup v2 subtree. It reads the process cgroup from `/proc/self/cgroup` and never creates/run cgroups at `/sys/fs/cgroup` itself or in a shared terminal/session cgroup.
 
-For development, run Gnooseyard in a dedicated systemd scope or service. The process can run as an ordinary user; it must not use `sudo` or execute as root. For example:
+For development, run Gooseyard in a dedicated systemd scope or service. The process can run as an ordinary user; it must not use `sudo` or execute as root. For example:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp deploy/gnooseyard.service ~/.config/systemd/user/gnooseyard.service
+cp deploy/gooseyard.service ~/.config/systemd/user/gooseyard.service
 # Edit ExecStart and WorkingDirectory for your checkout.
 systemctl --user daemon-reload
-systemctl --user enable --now gnooseyard.service
+systemctl --user enable --now gooseyard.service
 ```
 
 The service must contain:
@@ -96,17 +96,17 @@ The service must contain:
 ```ini
 [Service]
 Delegate=yes
-Environment=NUBIA_CGROUP_ROOT=.
+Environment=GOOSEYARD_CGROUP_ROOT=.
 ```
 
-For a system-wide production service, install `deploy/gnooseyard.service`, create the `gnooseyard` user, and configure `ExecStart` and `WorkingDirectory`, then:
+For a system-wide production service, install `deploy/gooseyard.service`, create the `gooseyard` user, and configure `ExecStart` and `WorkingDirectory`, then:
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now gnooseyard.service
+sudo systemctl enable --now gooseyard.service
 ```
 
-No `sudo` is needed while Gnooseyard is running. If delegation, the `memory` controller, or the `pids` controller is unavailable, startup fails clearly instead of falling back to an unbounded sandbox. The server moves itself into a child `supervisor` cgroup, enables those controllers on the delegated parent, and creates a sibling cgroup for every run.
+No `sudo` is needed while Gooseyard is running. If delegation, the `memory` controller, or the `pids` controller is unavailable, startup fails clearly instead of falling back to an unbounded sandbox. The server moves itself into a child `supervisor` cgroup, enables those controllers on the delegated parent, and creates a sibling cgroup for every run.
 
 ## Roadmap
 

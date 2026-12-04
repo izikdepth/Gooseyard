@@ -1,5 +1,5 @@
 import * as storage from "./storage.js";
-import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js?v=20261204-v8";
+import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js?v=20261205-v9";
 
 // Tracks only genuinely in-flight AI generation requests in this browser tab.
 // Persisted or orphaned `status === "generating"` drafts without an active entry
@@ -58,7 +58,7 @@ export function reconcileStaleGeneration(project) {
   }
   project.updatedAt = Date.now();
   globalThis.window?.dispatchEvent?.(
-    new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }),
+    new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }),
   );
   return true;
 }
@@ -304,8 +304,8 @@ export async function saveDraftAtomically(project, operations, requestId = null)
   project.history = candidate.history;
   project.updatedAt = candidate.updatedAt;
   project.generationDraft = { requestId: draft?.requestId || requestId || "", status: "saved", raw: "", files: {}, activeFile: "", baselineTree: "", error: null };
-  globalThis.window?.dispatchEvent?.(new CustomEvent("nubia:source-changed", { detail: { project } }));
-  globalThis.window?.dispatchEvent?.(new CustomEvent("nubia:draft-changed", { detail: { project, draft: project.generationDraft } }));
+  globalThis.window?.dispatchEvent?.(new CustomEvent("gooseyard:source-changed", { detail: { project } }));
+  globalThis.window?.dispatchEvent?.(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
   return project;
 }
 

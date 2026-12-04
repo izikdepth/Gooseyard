@@ -43,7 +43,7 @@ func (s *Server) callChainRPC(r *http.Request, network, method string, params an
 
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      "nubia",
+		"id":      "gooseyard",
 		"method":  method,
 		"params":  params,
 	})

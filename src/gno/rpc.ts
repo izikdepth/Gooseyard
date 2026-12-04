@@ -50,7 +50,7 @@ async function abciQuery(path: string, data: string, optionsOrRpcUrl: string | A
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'User-Agent': 'nubia-kit-gno-mcp/1.0.0'
+          'User-Agent': 'gooseyard-mcp/1.0.0'
         },
         body: requestBody,
         signal: AbortSignal.timeout(timeoutMs)

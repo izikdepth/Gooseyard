@@ -5,7 +5,7 @@ let dropdown = null;
 let activeConfirm = null;
 
 function toast(message) {
-  window.dispatchEvent(new CustomEvent('nubia:toast', { detail: message }));
+  window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: message }));
 }
 
 function truncateAddress(address) {
@@ -184,7 +184,7 @@ function openWalletDropdown(anchor) {
   disconnectItem.addEventListener('click', () => {
     wallet.disconnect();
     closeDropdown();
-    toast('Disconnected from Nubia');
+    toast('Disconnected from Gooseyard');
   });
 
   dropdown.append(switchItem, disconnectItem);

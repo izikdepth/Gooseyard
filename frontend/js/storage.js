@@ -1,9 +1,9 @@
-import { ensureTree, validateProject } from './files/model.js?v=20261204-v8';
+import { ensureTree, validateProject } from './files/model.js?v=20261205-v9';
 
-const PREFIX = 'nubia:v1:';
+const PREFIX = 'gooseyard:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;
 const CURRENT_SCHEMA_VERSION = 4;
-const PROJECT_DB = 'nubia:v1:projects';
+const PROJECT_DB = 'gooseyard:v1:projects';
 const PROJECT_STORE = 'projects';
 const memory = new Map();
 const subscribers = new Set();
@@ -18,7 +18,7 @@ function memoryGet(key) {
 function emitStorageNotice(message) {
   if (blockedNoticeShown) return;
   blockedNoticeShown = true;
-  window.dispatchEvent(new CustomEvent('nubia:storage-warning', { detail: message }));
+  window.dispatchEvent(new CustomEvent('gooseyard:storage-warning', { detail: message }));
 }
 
 function friendlyStorageError(error) {
@@ -65,7 +65,7 @@ async function readProjectsFromDb() {
     });
   } catch (error) {
     reportStorageError(error);
-    return memoryGet('nubia:v1:projects:list') || [];
+    return memoryGet('gooseyard:v1:projects:list') || [];
   }
 }
 
@@ -85,7 +85,7 @@ async function projectsSave(project) {
       existingRequest.onsuccess = () => {
         const existing = existingRequest.result;
         if (existing && Number(existing.updatedAt || 0) > saved.updatedAt) {
-          reject({ name: 'NubiaConflict', existing, incoming: saved });
+          reject({ name: 'GooseyardConflict', existing, incoming: saved });
           return;
         }
         store.put(saved);
@@ -95,13 +95,13 @@ async function projectsSave(project) {
       transaction.onabort = () => reject(transaction.error);
     });
   } catch (error) {
-    if (error?.name === 'NubiaConflict') throw error;
+    if (error?.name === 'GooseyardConflict') throw error;
     reportStorageError(error);
   }
 
-  memory.set(`nubia:v1:project:${saved.id}`, saved);
-  const projects = await readProjectsFromDb().catch(() => memoryGet('nubia:v1:projects:list') || []);
-  memory.set('nubia:v1:projects:list', projects);
+  memory.set(`gooseyard:v1:project:${saved.id}`, saved);
+  const projects = await readProjectsFromDb().catch(() => memoryGet('gooseyard:v1:projects:list') || []);
+  memory.set('gooseyard:v1:projects:list', projects);
   broadcastChange('project-save', saved);
   return saved;
 }
@@ -118,7 +118,7 @@ async function projectsDelete(id) {
   } catch (error) {
     reportStorageError(error);
   }
-  memory.delete(`nubia:v1:project:${id}`);
+  memory.delete(`gooseyard:v1:project:${id}`);
   broadcastChange('project-delete', { id });
 }
 
@@ -129,19 +129,19 @@ export const projects = {
       const db = await openDatabase();
       return await new Promise((resolve, reject) => {
         const request = db.transaction(PROJECT_STORE, 'readonly').objectStore(PROJECT_STORE).get(id);
-        request.onsuccess = () => resolve(request.result || memoryGet(`nubia:v1:project:${id}`));
+        request.onsuccess = () => resolve(request.result || memoryGet(`gooseyard:v1:project:${id}`));
         request.onerror = () => reject(request.error);
       });
     } catch (error) {
       reportStorageError(error);
-      return memoryGet(`nubia:v1:project:${id}`);
+      return memoryGet(`gooseyard:v1:project:${id}`);
     }
   },
   save: projectsSave,
   delete: projectsDelete,
   versions: async (projectId) => {
     const project = await readProjectsFromDb().then((items) => items.find((item) => item.id === projectId));
-    return project?.history || memoryGet(`nubia:v1:project:${projectId}`)?.history || [];
+    return project?.history || memoryGet(`gooseyard:v1:project:${projectId}`)?.history || [];
   }
 };
 
@@ -231,18 +231,18 @@ export async function storageStatus() {
 
 // Migrate legacy and fake-v0 keys into the v1 namespace.
 async function migrateLegacyData() {
-  const legacyKeys = ['nubia.network', 'nubia.wallet', 'nubia.wallet.network', 'nubia.backendUrl', 'nubia.projects'];
+  const legacyKeys = ['gooseyard.network', 'gooseyard.wallet', 'gooseyard.wallet.network', 'gooseyard.backendUrl', 'gooseyard.projects'];
   try {
     for (const oldKey of legacyKeys) {
       const oldValue = localStorage.getItem(oldKey);
       if (oldValue === null) continue;
-      if (oldKey === 'nubia.network' || oldKey === 'nubia.wallet.network') {
+      if (oldKey === 'gooseyard.network' || oldKey === 'gooseyard.wallet.network') {
         await set('settings.network', oldValue);
-      } else if (oldKey === 'nubia.wallet') {
+      } else if (oldKey === 'gooseyard.wallet') {
         await set('wallet.wasConnectedAddress', oldValue);
-      } else if (oldKey === 'nubia.backendUrl') {
+      } else if (oldKey === 'gooseyard.backendUrl') {
         await remove('settings.backendUrl');
-      } else if (oldKey === 'nubia.projects') {
+      } else if (oldKey === 'gooseyard.projects') {
         try {
           const oldProjects = JSON.parse(oldValue);
           if (Array.isArray(oldProjects)) {
@@ -281,7 +281,7 @@ export async function initialize() {
 let broadcastChannel = null;
 function getBroadcastChannel() {
   if (!('BroadcastChannel' in window)) return null;
-  if (!broadcastChannel) broadcastChannel = new BroadcastChannel('nubia:v1:changes');
+  if (!broadcastChannel) broadcastChannel = new BroadcastChannel('gooseyard:v1:changes');
   return broadcastChannel;
 }
 

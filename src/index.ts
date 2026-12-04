@@ -619,7 +619,7 @@ async function ensureStartupAllowlist(): Promise<void> {
 
 const server = new Server(
   {
-    name: 'gno-readonly-mcp',
+    name: 'gooseyard-mcp',
     version: '1.0.0'
   },
   {
