@@ -255,6 +255,26 @@ export function slugName(name) {
   );
 }
 
+// Rewrites unowned placeholder namespaces (`demo`, `nubia`) or empty paths to the
+// connected wallet's address namespace (`gno.land/r/<g1address>/<realm>`) so
+// on-chain /vm.m_addpkg does not fail with UnauthorizedUserError.
+export function resolveDeployPackagePath(rawPath, walletAddress, projectName = "") {
+  const addr = /^g1[a-z0-9]+$/.test(String(walletAddress || "").trim())
+    ? String(walletAddress).trim()
+    : "";
+  const fallbackName = slugName(projectName);
+  const trimmed = String(rawPath || "").trim();
+  const match = trimmed.match(/^gno\.land\/(r|p)\/([a-z0-9][a-z0-9_-]*)\/(.+)$/);
+  if (match) {
+    const [, kind, ns, rest] = match;
+    if (addr && (ns === "demo" || ns === "nubia")) {
+      return `gno.land/${kind}/${addr}/${rest}`;
+    }
+    return trimmed;
+  }
+  return `gno.land/r/${addr || "demo"}/${fallbackName}`;
+}
+
 export function syncLegacySource(project) {
   ensureTree(project);
   const primary = primaryContractFile(project);

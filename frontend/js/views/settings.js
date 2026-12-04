@@ -3,7 +3,7 @@ import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js?v=20261203-v7';
+import * as providers from '../providers.js?v=20261204-v8';
 import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 

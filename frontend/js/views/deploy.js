@@ -1,9 +1,9 @@
-import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261203-v7";
-import { assertSavedCode } from "../generation-stream.js?v=20261203-v7";
+import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261204-v8";
+import { assertSavedCode } from "../generation-stream.js?v=20261204-v8";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName } from "../files/model.js?v=20261203-v7";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261204-v8";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -24,8 +24,12 @@ export function renderDeploy(container, project) {
     /(^|\/)gnomod\.toml$/i.test(f.path),
   );
   const modMatch = modFile?.content?.match(/^\s*module\s*=\s*"([^"]+)"/m);
-  const defaultPackagePath =
-    modMatch?.[1] || `gno.land/r/nubia/${slugName(project.name)}`;
+  const initialWalletAddress = wallet.getState().address || "";
+  const defaultPackagePath = resolveDeployPackagePath(
+    modMatch?.[1] || project.packagePath || "",
+    initialWalletAddress,
+    project.name,
+  );
 
   container.innerHTML = `
     <div class="deploy-layout">
@@ -36,7 +40,7 @@ export function renderDeploy(container, project) {
           <div class="deploy-field"><label for="deploy-network">Network</label><div class="network-options"><button class="network-option active" type="button" data-network="testnet"><span class="network-light"></span><div><strong>Onyx testnet</strong><small>onyx-1 · recommended</small></div><span class="network-selected">Selected</span></button><button class="network-option" type="button" data-network="mainnet"><span class="network-light mainnet"></span><div><strong>Gno mainnet</strong><small>Real funds · explicit confirmation</small></div><span class="network-selected">Mainnet</span></button></div></div>
 
           <div class="deploy-grid">
-            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="${defaultPackagePath}" /></div>
+            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="${defaultPackagePath}" /><small class="field-note">Deploy under your wallet namespace (<code>gno.land/r/&lt;your-address&gt;/&lt;realm&gt;</code>) unless you registered an on-chain username.</small></div>
             <div class="deploy-field"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" placeholder="Connect Adena or enter g1…" /><button id="deploy-connect-wallet" class="wallet-inline-button" type="button">Connect Adena</button></div>
           </div>
 
@@ -125,8 +129,18 @@ export function renderDeploy(container, project) {
   renderDeployHistory();
 
   function updateDeployWalletGate(state) {
-    if (state.connected && state.address && senderInput && !senderInput.value.trim()) {
-      senderInput.value = state.address;
+    if (state.connected && state.address) {
+      if (senderInput && !senderInput.value.trim()) {
+        senderInput.value = state.address;
+      }
+      const pkgInput = container.querySelector("#package-path");
+      if (pkgInput) {
+        pkgInput.value = resolveDeployPackagePath(
+          pkgInput.value,
+          state.address,
+          project.name,
+        );
+      }
     }
     const preflightWallet = container.querySelector("#preflight-wallet");
     if (preflightWallet) {
@@ -346,6 +360,20 @@ export function renderDeploy(container, project) {
       showDeployError("Package path is required.");
       return;
     }
+    const pkgMatch = packagePath.match(/^gno\.land\/(r|p)\/([a-z0-9][a-z0-9_-]*)\/(.+)$/);
+    if (pkgMatch) {
+      const [, kind, ns, rest] = pkgMatch;
+      const isPlaceholderNs = ns === "demo" || ns === "nubia";
+      const isDifferentAddr = /^g1[a-z0-9]+$/.test(ns) && ns !== sender;
+      if (isPlaceholderNs || isDifferentAddr) {
+        const suggestedPath = `gno.land/${kind}/${sender}/${rest}`;
+        const reason = isPlaceholderNs
+          ? `Namespace "${ns}" is not owned by your wallet and will fail with /vm.UnauthorizedUserError.`
+          : `Namespace "${ns}" does not match your connected address (${sender}).`;
+        showDeployNamespaceError(reason, suggestedPath);
+        return;
+      }
+    }
 
     const preflightProblems = [];
     if (project.testResults && project.testResults.status !== "passed")
@@ -537,6 +565,28 @@ export function renderDeploy(container, project) {
       "Check later",
     ]);
     showCheckingLater(txHash, chainId);
+  }
+
+  function showDeployNamespaceError(reason, suggestedPath) {
+    result.className = "deploy-result error-state";
+    result.replaceChildren();
+    const heading = document.createElement("h3");
+    heading.textContent = "Namespace authorization required";
+    const detail = document.createElement("p");
+    detail.textContent = `${reason} Deploy under your wallet namespace (${suggestedPath}) unless you registered an on-chain username.`;
+    const fixButton = document.createElement("button");
+    fixButton.type = "button";
+    fixButton.className = "button button-secondary button-small";
+    fixButton.textContent = `Use ${suggestedPath}`;
+    fixButton.addEventListener("click", () => {
+      const pkgInput = container.querySelector("#package-path");
+      if (pkgInput) pkgInput.value = suggestedPath;
+      refreshPreparedDeploy();
+      result.className = "deploy-result empty-state";
+      result.replaceChildren();
+    });
+    result.append(heading, detail, fixButton);
+    container.querySelector("#package-path")?.focus();
   }
 
   function showDeployError(message) {

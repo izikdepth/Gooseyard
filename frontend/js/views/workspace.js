@@ -3,27 +3,27 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261203-v7";
-import { renderTest } from "./test.js?v=20261203-v7";
-import { renderAudit } from "./audit.js?v=20261203-v7";
-import { renderDeploy } from "./deploy.js?v=20261203-v7";
+import { renderCreate } from "./create.js?v=20261204-v8";
+import { renderTest } from "./test.js?v=20261204-v8";
+import { renderAudit } from "./audit.js?v=20261204-v8";
+import { renderDeploy } from "./deploy.js?v=20261204-v8";
 import { mountWalletHeader } from "../ui/wallet-header.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261203-v7";
-import { ensureTree, packageDirectories } from "../files/model.js?v=20261203-v7";
-import { renderExplorer } from "../files/explorer.js?v=20261203-v7";
-import { ProjectEditor } from "../files/editor.js?v=20261203-v7";
+import { openPromptModal } from "../prompt-modal.js?v=20261204-v8";
+import { ensureTree, packageDirectories } from "../files/model.js?v=20261204-v8";
+import { renderExplorer } from "../files/explorer.js?v=20261204-v8";
+import { ProjectEditor } from "../files/editor.js?v=20261204-v8";
 import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
   applyOperations,
   undoLastAI,
-} from "../files/ai-ops.js?v=20261203-v7";
+} from "../files/ai-ops.js?v=20261204-v8";
 import { icon, shortcutLabel } from "../icons.js";
-import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261203-v7";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261204-v8";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;

@@ -9,13 +9,14 @@ import {
   reconcileStaleGeneration,
   updateActiveGenerationController,
   clearActiveGeneration,
-} from "../generation-stream.js?v=20261203-v7";
+} from "../generation-stream.js?v=20261204-v8";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261203-v7";
+import * as providers from "../providers.js?v=20261204-v8";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
-import { slugName } from "../files/model.js?v=20261203-v7";
+import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261204-v8";
+import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
 
@@ -65,12 +66,12 @@ export async function renderCreate(container, project) {
     aiModule,
     storageModule,
   ] = await Promise.all([
-    import("../files/model.js?v=20261203-v7"),
-    import("../files/explorer.js?v=20261203-v7"),
-    import("../files/editor.js?v=20261203-v7"),
+    import("../files/model.js?v=20261204-v8"),
+    import("../files/explorer.js?v=20261204-v8"),
+    import("../files/editor.js?v=20261204-v8"),
     import("../files/console.js"),
     import("../files/tabs.js"),
-    import("../files/ai-ops.js?v=20261203-v7"),
+    import("../files/ai-ops.js?v=20261204-v8"),
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
@@ -174,7 +175,7 @@ export async function renderCreate(container, project) {
       try {
         const [{ generateContract }, providers] = await Promise.all([
           import("../api.js"),
-          import("../providers.js?v=20261203-v7"),
+          import("../providers.js?v=20261204-v8"),
         ]);
       const allProviders = await providers.list();
       const active =
@@ -193,8 +194,11 @@ export async function renderCreate(container, project) {
       consolePanel.add("AI", "Waiting for the AI provider…", "running");
 
       const networkKey = await storage.get("settings.network", "testnet");
-      const packagePath =
-        project.packagePath || `gno.land/r/demo/${slugName(project.name)}`;
+      const packagePath = resolveDeployPackagePath(
+        project.packagePath,
+        wallet.getState().address,
+        project.name,
+      );
       const hasFiles = project.tree.files.length > 0;
 
       // v2 edit context: the client explicitly supplies the files it has.
@@ -401,7 +405,7 @@ export async function renderCreate(container, project) {
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261203-v7");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261204-v8");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -432,7 +436,7 @@ export async function renderCreate(container, project) {
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261203-v7");
+      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261204-v8");
       await runAutoAudit({
         project,
         consolePanel,

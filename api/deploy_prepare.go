@@ -65,6 +65,8 @@ func validateDeployInput(req DeployPrepareRequest) []string {
 	}
 	if !packagePathPattern.MatchString(strings.TrimSpace(req.PackagePath)) {
 		errorsFound = append(errorsFound, "package_path must look like gno.land/r/<namespace>/<name> or gno.land/p/<namespace>/<name>")
+	} else if ns := packageNamespace(req.PackagePath); strings.HasPrefix(ns, "g1") && strings.TrimSpace(req.Creator) != "" && ns != strings.TrimSpace(req.Creator) {
+		errorsFound = append(errorsFound, fmt.Sprintf("package_path address namespace (%s) must match creator address (%s)", ns, strings.TrimSpace(req.Creator)))
 	}
 	if len(req.Creator) < 3 || !strings.HasPrefix(req.Creator, "g1") {
 		errorsFound = append(errorsFound, "creator must be a Gno g1 address")
@@ -132,6 +134,44 @@ func normalizedDeployFiles(req DeployPrepareRequest) []DeployProjectFile {
 		name = "nubia-contract"
 	}
 	return []DeployProjectFile{{Name: name + ".gno", Body: req.Source}}
+}
+
+func packageNamespace(packagePath string) string {
+	parts := strings.Split(strings.TrimSpace(packagePath), "/")
+	if len(parts) >= 4 {
+		return parts[2]
+	}
+	return ""
+}
+
+// syncDeployModFile keeps gnomod.toml aligned with req.PackagePath so on-chain
+// /vm.m_addpkg never receives a stale demo/nubia module path inside files.
+func syncDeployModFile(files []DeployProjectFile, packagePath string) []DeployProjectFile {
+	pkgPath := strings.TrimSpace(packagePath)
+	if pkgPath == "" {
+		return files
+	}
+	modulePattern := regexp.MustCompile(`(?m)^(\s*module\s*=\s*)"[^"]*"`)
+	hasMod := false
+	out := make([]DeployProjectFile, 0, len(files)+1)
+	for _, f := range files {
+		if strings.EqualFold(f.Name, "gnomod.toml") {
+			hasMod = true
+			if modulePattern.MatchString(f.Body) {
+				f.Body = modulePattern.ReplaceAllString(f.Body, `${1}"`+pkgPath+`"`)
+			} else {
+				f.Body = fmt.Sprintf("module = %q\n%s", pkgPath, strings.TrimSpace(f.Body)+"\n")
+			}
+		}
+		out = append(out, f)
+	}
+	if !hasMod {
+		out = append(out, DeployProjectFile{
+			Name: "gnomod.toml",
+			Body: fmt.Sprintf("module = %q\ngno = %q\n", pkgPath, gno.DefaultGnoVersion),
+		})
+	}
+	return out
 }
 
 func deployPackageName(files []DeployProjectFile) string {
@@ -295,7 +335,7 @@ func (s *Server) handleDeployPrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files := normalizedDeployFiles(req)
+	files := syncDeployModFile(normalizedDeployFiles(req), req.PackagePath)
 	projectName := deployPackageName(files)
 	buildFiles := make([]gno.ProjectFile, 0, len(files))
 	for _, file := range files {
@@ -320,7 +360,10 @@ func (s *Server) handleDeployPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pathParts := strings.Split(req.PackagePath, "/")
-	messagePackageName := pathParts[len(pathParts)-1]
+	messagePackageName := projectName
+	if messagePackageName == "" {
+		messagePackageName = pathParts[len(pathParts)-1]
+	}
 	deposit := "1ugnot"
 	unsignedMessage := map[string]any{
 		"messages": []map[string]any{{
@@ -339,6 +382,9 @@ func (s *Server) handleDeployPrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	tfee := s.estimateFee(r, req)
 	warnings := make([]string, 0)
+	if ns := packageNamespace(req.PackagePath); ns == "demo" || ns == "nubia" {
+		warnings = append(warnings, fmt.Sprintf("namespace %q is a placeholder and will fail with UnauthorizedUserError unless registered to your address; use gno.land/r/%s/%s instead", ns, req.Creator, messagePackageName))
+	}
 	if packageExists, _ := s.packageExistsOnRPC(r, req.Network, req.PackagePath); packageExists {
 		warnings = append(warnings, "package path already exists on this network")
 	}

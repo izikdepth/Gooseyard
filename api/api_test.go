@@ -1262,3 +1262,22 @@ func TestWriteGnoResultPreservesFailedOutputWithOKStatus(t *testing.T) {
 		t.Fatalf("expected 503 for unavailable gno toolchain, got %d", unavail.Code)
 	}
 }
+
+func TestDeployPrepareSyncsGnoModAndRejectsMismatchedAddressNamespace(t *testing.T) {
+	files := syncDeployModFile([]DeployProjectFile{
+		{Name: "vault.gno", Body: "package vault\nfunc Render(string) string { return \"ok\" }"},
+		{Name: "gnomod.toml", Body: "module = \"gno.land/r/demo/vault\"\ngno = \"0.9\"\n"},
+	}, "gno.land/r/g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5/vault")
+	if len(files) != 2 || !strings.Contains(files[1].Body, `module = "gno.land/r/g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5/vault"`) {
+		t.Fatalf("expected gnomod.toml module synced to creator package path, got %#v", files)
+	}
+
+	server := New(nil)
+	badPayload := `{"network":"onyx-1","package_path":"gno.land/r/g100000000000000000000000000000000000000/vault","creator":"g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5","files":[{"name":"vault.gno","body":"package vault"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/deploy/prepare", strings.NewReader(badPayload))
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "must match creator address") {
+		t.Fatalf("expected mismatched g1 namespace rejection, got %d: %s", res.Code, res.Body.String())
+	}
+}

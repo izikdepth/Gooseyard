@@ -7,7 +7,7 @@ import {
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js?v=20261203-v7';
+} from '../frontend/js/files/model.js?v=20261204-v8';
 import {
   beginGeneration,
   appendDraft,
@@ -18,7 +18,7 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js?v=20261203-v7';
+} from '../frontend/js/generation-stream.js?v=20261204-v8';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -29,7 +29,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261203-v7';
+} from '../frontend/js/providers.js?v=20261204-v8';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -275,9 +275,10 @@ import {
   contractFiles,
   testSuiteFiles,
   primaryContractFile,
-} from '../frontend/js/files/model.js?v=20261203-v7';
-import { buildTree } from '../frontend/js/files/tree.js?v=20261203-v7';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261203-v7';
+  resolveDeployPackagePath,
+} from '../frontend/js/files/model.js?v=20261204-v8';
+import { buildTree } from '../frontend/js/files/tree.js?v=20261204-v8';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261204-v8';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -374,4 +375,24 @@ test('contracts and tests stay separated across build/deploy vs test suite and e
   assert.equal(root.folders.has('contracts_docs'), true);
   assert.equal(root.folders.has('tests'), true);
   assert.equal(root.folders.has('vault'), true);
+});
+
+test('resolveDeployPackagePath rewrites demo/nubia namespaces to connected wallet address', () => {
+  const addr = 'g16h3lz000000000000000000000000000000jrv0r';
+  assert.equal(
+    resolveDeployPackagePath('gno.land/r/demo/cosmic_vault', addr, 'Cosmic Vault'),
+    `gno.land/r/${addr}/cosmic_vault`,
+  );
+  assert.equal(
+    resolveDeployPackagePath('gno.land/r/nubia/cosmic_vault', addr, 'Cosmic Vault'),
+    `gno.land/r/${addr}/cosmic_vault`,
+  );
+  assert.equal(
+    resolveDeployPackagePath('', addr, 'Cosmic Vault'),
+    `gno.land/r/${addr}/cosmic_vault`,
+  );
+  assert.equal(
+    resolveDeployPackagePath('gno.land/r/myhandle/cosmic_vault', addr, 'Cosmic Vault'),
+    'gno.land/r/myhandle/cosmic_vault',
+  );
 });
