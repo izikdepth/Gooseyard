@@ -475,3 +475,36 @@ test('workspace console output panel is vertically scrollable with custom scroll
   assert.match(consoleSource, /id="console-content"[^>]*tabindex="0"/);
   assert.match(consoleSource, /host\.scrollTop = host\.scrollHeight/);
 });
+
+test('workspace settings open in a top-layer side panel while keeping dedicated #/settings route', () => {
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const promptSource = fs.readFileSync(new URL('../frontend/js/prompt-modal.js', import.meta.url), 'utf8');
+  const walletHeaderSource = fs.readFileSync(new URL('../frontend/js/ui/wallet-header.js', import.meta.url), 'utf8');
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+
+  assert.match(settingsSource, /export async function openSettingsDrawer/);
+  assert.match(settingsSource, /export async function renderSettings/);
+  assert.match(settingsSource, /drawer\.className = 'settings-drawer'/);
+  assert.match(settingsSource, /drawer\.setAttribute\('closedby', 'any'\)/);
+  assert.match(settingsSource, /id="settings-open-full-page"[^>]*href="#\/settings"/);
+  assert.match(settingsSource, /id="settings-data-details"/);
+
+  assert.match(workspaceSource, /id="workspace-settings"/);
+  assert.match(workspaceSource, /openSettingsDrawer\(/);
+  assert.equal(workspaceSource.includes('<a class="sidebar-link" href="#/settings"'), false);
+  assert.equal(createSource.includes('location.hash = "#/settings"'), false);
+  assert.match(createSource, /openSettingsDrawer\(/);
+  assert.equal(promptSource.includes('href="#/settings"'), false);
+  assert.match(promptSource, /openSettingsDrawer\(\{ section: "providers" \}\)/);
+
+  // Confirmations use native modal <dialog> so they render in the top layer above the drawer.
+  assert.match(walletHeaderSource, /document\.createElement\('dialog'\)/);
+  assert.match(walletHeaderSource, /modal\.showModal\(\)/);
+
+  // Top-layer drawer animations & containment.
+  assert.match(layoutCss, /dialog\.settings-drawer\[open\]:where\(:not\(\[data-closing\]\)\)/);
+  assert.match(layoutCss, /transition-behavior:\s*allow-discrete/);
+  assert.match(layoutCss, /dialog\.settings-drawer:modal\s*\{[^}]*overscroll-behavior:\s*contain/);
+});

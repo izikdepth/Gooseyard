@@ -58,11 +58,21 @@ export function renderAudit(container, project) {
     window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
   });
 
-  providers.getActive().then(async (activeProvider) => {
-    if (!activeProvider) return;
+  const syncAuditProvider = async () => {
+    if (!providerSelect.isConnected) {
+      window.removeEventListener("gooseyard:providers-changed", syncAuditProvider);
+      return;
+    }
+    const activeProvider = await providers.getActive();
+    if (!activeProvider) {
+      providerKey.value = "";
+      return;
+    }
     providerSelect.value = activeProvider.kind;
     providerKey.value = (await providers.getKey(activeProvider.id)) || "";
-  });
+  };
+  syncAuditProvider();
+  window.addEventListener("gooseyard:providers-changed", syncAuditProvider);
 
   providerSelect.addEventListener("change", async () => {
     const items = await providers.list();

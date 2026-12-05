@@ -3,15 +3,16 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js?v=20261205-v13";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261205-v12";
+import { renderCreate } from "./create.js?v=20261205-v15";
 import { renderTest } from "./test.js?v=20261205-v12";
 import { renderAudit } from "./audit.js?v=20261205-v12";
 import { renderDeploy } from "./deploy.js?v=20261205-v12";
-import { mountWalletHeader } from "../ui/wallet-header.js";
+import { mountWalletHeader } from "../ui/wallet-header.js?v=20261205-v15";
+import { openSettingsDrawer } from "./settings.js?v=20261205-v15";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261205-v12";
+import { openPromptModal } from "../prompt-modal.js?v=20261205-v15";
 import { ensureTree, packageDirectories } from "../files/model.js?v=20261205-v12";
 import { renderExplorer } from "../files/explorer.js?v=20261205-v12";
 import { ProjectEditor } from "../files/editor.js?v=20261205-v12";
@@ -62,7 +63,7 @@ export async function renderWorkspace(app, projectId) {
         <div class="sidebar-brand-row"><a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span></a><button id="close-sidebar" class="icon-button mobile-only" type="button" aria-label="Close sidebar">×</button></div>
         <div class="sidebar-section-title"><span>Projects <span id="project-count">${projects.length}</span></span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"></button></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
-        <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><a class="sidebar-link" href="#/settings" aria-label="Settings"><span aria-hidden="true">⚙</span><span>Settings</span></a><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
+        <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><button id="workspace-settings" class="sidebar-link" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-drawer"><span aria-hidden="true">⚙</span><span>Settings</span></button><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
       </aside>
       <main class="workspace-main">
         <header class="workspace-header"><button id="open-sidebar" class="icon-button mobile-only" type="button" aria-label="Open sidebar">☰</button><div class="project-heading"><div><span class="project-breadcrumb">Projects /</span><h1 id="project-title"></h1></div></div><div class="workspace-actions"><div id="mode-primary-action"></div><div id="wallet-header-controls" class="wallet-header-controls"></div><button id="project-menu" class="icon-button" type="button" aria-label="Project menu" title="Project actions">•••</button></div></header>
@@ -135,6 +136,20 @@ export async function renderWorkspace(app, projectId) {
       document.querySelector("#workspace-sidebar").classList.remove("open"),
     );
 
+  const settingsButton = document.querySelector("#workspace-settings");
+  if (settingsButton) {
+    const shortcutKey = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+    settingsButton.title = `Settings (${shortcutKey}+,)`;
+    settingsButton.addEventListener("click", () =>
+      openSettingsDrawer({ trigger: settingsButton, toggle: true }),
+    );
+  }
+  window.addEventListener(
+    "gooseyard:open-settings",
+    (event) => openSettingsDrawer(event.detail || {}),
+    { signal: listenerSignal },
+  );
+
   document
     .querySelector("#command-menu")
     .addEventListener("click", () => openCommandPalette(projects));
@@ -144,6 +159,14 @@ export async function renderWorkspace(app, projectId) {
       const modifier = event.ctrlKey || event.metaKey;
       if (!modifier) return;
       const key = event.key.toLowerCase();
+      if (key === ",") {
+        const openDialog = document.querySelector("dialog[open]");
+        if (openDialog && openDialog.id !== "settings-drawer") return;
+        event.preventDefault();
+        openSettingsDrawer({ trigger: settingsButton, toggle: true });
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
       if (key === "k") {
         event.preventDefault();
         openGenerateModal();
@@ -581,7 +604,8 @@ function openCommandPalette(projects = []) {
     const normalized = query.trim().toLowerCase();
     results.innerHTML = "";
     const commands = [
-      { label: "Go to settings", path: "#/settings" },
+      { label: "Open settings", action: "settings" },
+      { label: "Open full settings page", path: "#/settings" },
       { label: "Open Create stage", action: "create" },
       { label: "Open Test stage", action: "test" },
       { label: "Open Audit stage", action: "audit" },
@@ -605,10 +629,13 @@ function openCommandPalette(projects = []) {
         palette.remove();
         recordCommandHistory(command.label);
         if (command.path) navigate(command.path.slice(1));
-        if (command.action)
+        if (command.action === "settings") {
+          openSettingsDrawer({ trigger: document.querySelector("#workspace-settings") });
+        } else if (command.action) {
           document
             .querySelector(`.stage-tab[data-stage="${command.action}"]`)
             ?.click();
+        }
       });
       results.appendChild(button);
     });

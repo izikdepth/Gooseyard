@@ -21,18 +21,42 @@ function renderTabLimitGuard(target, guard, onContinue) {
   });
 }
 
-window.addEventListener('gooseyard:storage-warning', (event) => {
+function showToastElement(toast, durationMs) {
   const toastRegion = document.querySelector('#toast-region');
   if (!toastRegion) return;
+  toastRegion.appendChild(toast);
+  if (typeof toastRegion.showPopover === 'function') {
+    try {
+      if (toastRegion.matches(':popover-open')) toastRegion.hidePopover();
+      toastRegion.showPopover();
+    } catch (_error) {}
+  }
+  window.setTimeout(() => {
+    toast.remove();
+    if (!toastRegion.children.length && typeof toastRegion.hidePopover === 'function') {
+      try {
+        if (toastRegion.matches(':popover-open')) toastRegion.hidePopover();
+      } catch (_error) {}
+    }
+  }, durationMs);
+}
+
+window.addEventListener('gooseyard:storage-warning', (event) => {
   const toast = document.createElement('div');
   toast.className = 'toast storage-warning';
   toast.textContent = event.detail;
   const manageLink = document.createElement('a');
   manageLink.href = '#/settings';
   manageLink.textContent = ' Manage data';
+  manageLink.addEventListener('click', (clickEvent) => {
+    const pattern = routePattern(getRoute());
+    if (pattern === 'app' || pattern === 'project') {
+      clickEvent.preventDefault();
+      window.dispatchEvent(new CustomEvent('gooseyard:open-settings', { detail: { section: 'data' } }));
+    }
+  });
   toast.appendChild(manageLink);
-  toastRegion.appendChild(toast);
-  window.setTimeout(() => toast.remove(), 8000);
+  showToastElement(toast, 8000);
 });
 
 async function renderRoute() {
@@ -50,10 +74,10 @@ async function renderRoute() {
     }
     const openWorkspace = () => {
       if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261205-v13').then(({ renderWorkspace }) => renderWorkspace(app));
+        import('./js/views/workspace.js?v=20261205-v15').then(({ renderWorkspace }) => renderWorkspace(app));
       } else {
         const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261205-v13').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+        import('./js/views/workspace.js?v=20261205-v15').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
       }
     };
     if (!activeWorkspaceGuard.allowed) {
@@ -68,7 +92,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261205-v14').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261205-v15').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }
@@ -89,12 +113,10 @@ async function renderRoute() {
 
 window.addEventListener('hashchange', renderRoute);
 window.addEventListener('gooseyard:toast', (event) => {
-  const toastRegion = document.querySelector('#toast-region');
   const toast = document.createElement('div');
   toast.className = 'toast';
   toast.textContent = event.detail;
-  toastRegion.appendChild(toast);
-  window.setTimeout(() => toast.remove(), 2600);
+  showToastElement(toast, 2600);
 });
 
 const mockWalletRequested = new URLSearchParams(window.location.search).get('mockwallet') === '1';

@@ -235,18 +235,20 @@ function closeDropdown() {
 }
 
 export function openMainnetConfirmation(onConfirm) {
-  if (activeConfirm) activeConfirm.remove();
-  const modal = document.createElement('div');
-  modal.className = 'wallet-confirm-backdrop';
-  modal.setAttribute('role', 'presentation');
+  if (activeConfirm) {
+    if (typeof activeConfirm.close === 'function' && activeConfirm.open) activeConfirm.close();
+    activeConfirm.remove();
+  }
+  const modal = document.createElement('dialog');
+  modal.className = 'settings-dialog wallet-confirm-dialog';
+  modal.setAttribute('aria-labelledby', 'mainnet-confirm-title');
+  modal.setAttribute('closedby', 'any');
   modal.innerHTML = `
-    <div class="wallet-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="mainnet-confirm-title">
-      <div class="eyebrow"><span></span> Mainnet confirmation</div>
-      <h2 id="mainnet-confirm-title">Switch to Mainnet?</h2>
-      <p>Mainnet uses real funds. Transactions are irreversible and there is no faucet.</p>
-      <label class="wallet-confirm-check"><input id="mainnet-confirm-checkbox" type="checkbox" /><span>I understand the risks.</span></label>
-      <div class="wallet-confirm-actions"><button id="mainnet-cancel" class="button button-secondary" type="button">Cancel</button><button id="mainnet-confirm" class="button button-danger" type="button" disabled>Confirm</button></div>
-    </div>
+    <div class="eyebrow"><span></span> Mainnet confirmation</div>
+    <h1 id="mainnet-confirm-title">Switch to Mainnet?</h1>
+    <p>Mainnet uses real funds. Transactions are irreversible and there is no faucet.</p>
+    <label class="wallet-confirm-check"><input id="mainnet-confirm-checkbox" type="checkbox" /><span>I understand the risks.</span></label>
+    <div class="wallet-confirm-actions"><button id="mainnet-cancel" class="button button-secondary" type="button" autofocus>Cancel</button><button id="mainnet-confirm" class="button button-danger" type="button" disabled>Confirm</button></div>
   `;
   document.body.appendChild(modal);
   activeConfirm = modal;
@@ -254,26 +256,37 @@ export function openMainnetConfirmation(onConfirm) {
   const checkbox = modal.querySelector('#mainnet-confirm-checkbox');
   const confirm = modal.querySelector('#mainnet-confirm');
   checkbox.addEventListener('change', () => { confirm.disabled = !checkbox.checked; });
-  modal.querySelector('#mainnet-cancel').addEventListener('click', closeConfirm);
-  modal.addEventListener('pointerdown', (event) => { if (event.target === modal) closeConfirm(); });
-  confirm.addEventListener('click', () => { closeConfirm(); onConfirm(); });
+  modal.querySelector('#mainnet-cancel').addEventListener('click', () => closeConfirm('cancel'));
+  confirm.addEventListener('click', () => { closeConfirm('confirm'); onConfirm(); });
 
-  checkbox.focus();
-  modal.addEventListener('keydown', trapAndEscape);
-
-  function trapAndEscape(event) {
-    if (event.key === 'Escape') { closeConfirm(); return; }
-    if (event.key !== 'Tab') return;
-    const focusable = [...modal.querySelectorAll('button:not(:disabled), input')];
-    if (!focusable.length) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (event) => {
+      const r = modal.getBoundingClientRect();
+      return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    modal.addEventListener('pointerdown', (event) => { pressedOutside = outside(event); });
+    modal.addEventListener('pointerup', (event) => { if (pressedOutside && outside(event)) closeConfirm('cancel'); });
   }
 
-  function closeConfirm() {
+  modal.addEventListener('close', () => {
+    modal.returnValue = '';
+    if (activeConfirm === modal) activeConfirm = null;
     modal.remove();
-    activeConfirm = null;
+  });
+
+  function closeConfirm(reason = 'cancel') {
+    if (typeof modal.close === 'function' && modal.open) modal.close(reason);
+    else {
+      if (activeConfirm === modal) activeConfirm = null;
+      modal.remove();
+    }
+  }
+
+  try {
+    if (typeof modal.showModal === 'function') modal.showModal();
+    else modal.setAttribute('open', '');
+  } catch (_error) {
+    modal.setAttribute('open', '');
   }
 }

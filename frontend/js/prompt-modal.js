@@ -3,6 +3,7 @@ import * as storage from "./storage.js";
 import * as providers from "./providers.js?v=20261205-v12";
 import { icon, shortcutLabel } from "./icons.js";
 import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261205-v12";
+import { openSettingsDrawer } from "./views/settings.js?v=20261205-v15";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
@@ -25,7 +26,7 @@ export async function openPromptModal(project, onSubmit) {
         <label id="selected-code-chip" class="checkbox-chip" hidden><input id="prompt-selected-code" type="checkbox" /><span>Selected code</span></label>
         <label id="audit-chip" class="checkbox-chip" hidden><input id="prompt-audit" type="checkbox" /><span>Audit findings</span></label>
       </div>
-      <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><a href="#/settings">Add a provider in Settings</a></div>
+      <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><button id="prompt-open-settings" class="text-button prompt-settings-link" type="button">Add a provider in Settings</button></div>
       <div class="prompt-options">
         <div class="field-stack"><label for="prompt-provider">Provider</label><select id="prompt-provider" class="form-control"></select></div>
         <div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" class="form-control" type="text" placeholder="Provider default" /></div>
@@ -149,6 +150,13 @@ export async function openPromptModal(project, onSubmit) {
     if (opener?.isConnected) opener.focus();
   }
   backdrop
+    .querySelector("#prompt-open-settings")
+    ?.addEventListener("click", () => {
+      project.prompt = prompt.value;
+      close();
+      openSettingsDrawer({ section: "providers" });
+    });
+  backdrop
     .querySelector("#close-prompt-modal")
     .addEventListener("click", close);
   backdrop
@@ -193,9 +201,15 @@ export async function openPromptModal(project, onSubmit) {
       msg.replaceChildren(
         document.createTextNode("No saved key for this provider. "),
       );
-      const link = document.createElement("a");
-      link.href = "#/settings";
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "text-button prompt-settings-link";
       link.textContent = "Add or unlock it in Settings";
+      link.addEventListener("click", () => {
+        project.prompt = prompt.value;
+        close();
+        openSettingsDrawer({ section: "providers" });
+      });
       msg.append(link);
       return;
     }

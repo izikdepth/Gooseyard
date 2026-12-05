@@ -19,6 +19,7 @@ import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205
 import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
+import { openSettingsDrawer } from "./settings.js?v=20261205-v15";
 
 const sourceStateModule = { sourceHash };
 
@@ -43,7 +44,7 @@ export async function renderCreate(container, project) {
         <button data-view="test" class="view-rail-button" title="Tests" aria-label="Tests"></button>
         <button data-view="audit" class="view-rail-button" title="Audit" aria-label="Audit"></button>
         <button data-view="deploy" class="view-rail-button" title="Deploy" aria-label="Deploy"></button>
-        <button data-view="settings" class="view-rail-button view-rail-bottom" title="Settings" aria-label="Settings"></button>
+        <button data-view="settings" class="view-rail-button view-rail-bottom" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-drawer"></button>
       </aside>
       <aside id="explorer-panel" class="explorer-panel" aria-label="File explorer">
         <div class="panel-heading"><strong>Explorer</strong><button id="explorer-collapse" class="icon-button" aria-label="Collapse explorer">‹</button></div>
@@ -140,10 +141,14 @@ export async function renderCreate(container, project) {
 
   container.querySelectorAll("[data-view]").forEach((button) =>
     button.addEventListener("click", () => {
+      const view = button.dataset.view;
+      if (view === "settings") {
+        openSettingsDrawer({ trigger: button, toggle: true });
+        return;
+      }
       container
         .querySelectorAll("[data-view]")
         .forEach((item) => item.classList.toggle("active", item === button));
-      const view = button.dataset.view;
       if (view === "search") openQuickSearch(project, editor);
       else if (view === "test")
         document.querySelector('.stage-tab[data-stage="test"]')?.click();
@@ -151,7 +156,6 @@ export async function renderCreate(container, project) {
         document.querySelector('.stage-tab[data-stage="audit"]')?.click();
       else if (view === "deploy")
         document.querySelector('.stage-tab[data-stage="deploy"]')?.click();
-      else if (view === "settings") location.hash = "#/settings";
     }),
   );
   container

@@ -1,6 +1,7 @@
-import { openMainnetConfirmation } from '../ui/wallet-header.js';
+import { openMainnetConfirmation } from '../ui/wallet-header.js?v=20261205-v15';
 import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
+import { icon } from '../icons.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
 import * as providers from '../providers.js?v=20261205-v12';
@@ -9,9 +10,78 @@ import * as keyVault from '../key-vault.js';
 
 let saveTimer = null;
 let saveFadeTimer = null;
+let settingsPageController = null;
+let supportsDisplayTransition;
 
-function showSaveStatus(message = 'All changes saved') {
-  const saveStatus = document.querySelector('#settings-save-status');
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+function supportsTopLayerExit() {
+  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+
+async function closeTopLayer(element) {
+  if (!element || !element.open) return;
+  if (element.hasAttribute('data-closing')) return;
+  if (!supportsTopLayerExit()) {
+    element.setAttribute('data-closing', '');
+    const animations = typeof element.getAnimations === 'function'
+      ? element.getAnimations({ subtree: true })
+      : [];
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.allSettled(animations.map((animation) => animation.finished)),
+        new Promise((resolve) => window.setTimeout(resolve, 600)),
+      ]);
+    }
+    if (!element.hasAttribute('data-closing')) return;
+    element.removeAttribute('data-closing');
+  }
+  if (typeof element.close === 'function' && element.open) element.close();
+  else {
+    element.removeAttribute('open');
+    element.remove();
+  }
+}
+
+function attachLightDismissFallback(dialog, onDismiss) {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (event) => {
+    const rect = dialog.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    );
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', (event) => {
+    pressedOutside = outside(event);
+  });
+  dialog.addEventListener('pointerup', (event) => {
+    if (pressedOutside && outside(event)) onDismiss();
+  });
+}
+
+function notifyProvidersChanged() {
+  window.dispatchEvent(new CustomEvent('gooseyard:providers-changed'));
+}
+
+function showSaveStatus(root, message = 'All changes saved') {
+  const saveStatus = (root || document).querySelector('#settings-save-status');
   if (!saveStatus) return;
   window.clearTimeout(saveTimer);
   window.clearTimeout(saveFadeTimer);
@@ -26,8 +96,8 @@ function showSaveStatus(message = 'All changes saved') {
   }, 2500);
 }
 
-function showSaveError(message) {
-  const saveStatus = document.querySelector('#settings-save-status');
+function showSaveError(root, message) {
+  const saveStatus = (root || document).querySelector('#settings-save-status');
   if (!saveStatus) return;
   window.clearTimeout(saveTimer);
   window.clearTimeout(saveFadeTimer);
@@ -35,86 +105,105 @@ function showSaveError(message) {
   saveStatus.className = 'settings-save-status error persistent';
 }
 
-export async function renderSettings(app) {
+function buildDataSectionInnerMarkup() {
+  return `
+    <div id="storage-status" class="storage-status">Checking storage...</div>
+    <div id="storage-backup-line" class="storage-backup-line"></div>
+    <div class="storage-details" id="storage-details" hidden>
+      <div class="storage-meter-row"><span id="storage-used-label">0 KB used</span><span id="storage-quota-label">Quota unknown</span></div>
+      <div class="storage-meter" role="progressbar" aria-label="Browser storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="storage-meter-fill"></span></div>
+      <div id="storage-protection" class="storage-protection"></div>
+    </div>
+    <div class="backup-row">
+      <div class="backup-actions"><button id="export-data" class="button button-secondary" type="button">Export</button><button id="import-data" class="button button-secondary" type="button">Import</button><label class="backup-key-choice" for="include-api-keys"><input id="include-api-keys" type="checkbox" /><span>Include API keys</span></label></div>
+      <input id="import-file" type="file" accept="application/json,.json" hidden />
+      <small id="key-export-warning" class="key-export-warning" hidden>Anyone with this file can use your keys.</small>
+    </div>
+    <div class="danger-zone">
+      <div class="danger-zone-row"><div><h3>Remove all saved API keys</h3><p>Remove keys from every provider configuration.</p></div><button id="remove-all-keys" class="button button-danger-ghost" type="button">Remove saved keys</button></div>
+      <div class="danger-zone-row"><div><h3>Delete all local data</h3><p>Permanently remove projects, settings, providers, and saved keys.</p></div><button id="delete-all-data" class="button button-danger-ghost" type="button">Delete all local data</button></div>
+    </div>
+  `;
+}
+
+function buildSettingsSectionsMarkup({ drawer = false } = {}) {
+  const dataInner = buildDataSectionInnerMarkup();
+  const dataSection = drawer
+    ? `
+      <details id="settings-data-details" class="settings-drawer-advanced">
+        <summary class="settings-drawer-advanced-summary">
+          <div>
+            <h2>Data and storage</h2>
+            <p id="settings-data-summary">Local backups, storage protection, and key cleanup</p>
+          </div>
+          <span class="settings-drawer-chevron" aria-hidden="true">▸</span>
+        </summary>
+        <div class="settings-drawer-advanced-body">
+          <p class="settings-drawer-data-note">Everything stays in this browser. Clearing site data or using private windows can remove it.</p>
+          <div class="field-stack">${dataInner}</div>
+        </div>
+      </details>
+    `
+    : `
+      <section class="settings-section data-settings-section">
+        <div><h2>Data and storage</h2><p>Everything stays in this browser. Clearing site data or using private windows can remove it.</p></div>
+        <div class="field-stack">${dataInner}</div>
+      </section>
+    `;
+
+  return `
+    <section class="settings-section">
+      <div><h2>Network</h2><p>Used for creating, testing, auditing, and deploying contracts.</p></div>
+      <div class="field-stack">
+        <div id="network-control" class="network-segmented" role="radiogroup" aria-label="Active network">
+          <button class="network-segment" type="button" role="radio" data-network="testnet" aria-checked="true">Testnet (Onyx)</button>
+          <button class="network-segment" type="button" role="radio" data-network="mainnet" aria-checked="false">Mainnet</button>
+        </div>
+        <small class="field-note">Mainnet uses real funds and is never selected automatically.</small>
+      </div>
+    </section>
+
+    <section class="settings-section">
+      <div><h2>Adena wallet</h2><p>Browser wallet for Gno signing.</p></div>
+      <div class="field-stack"><div id="wallet-state" class="wallet-state"><span class="status-dot"></span><span>Checking Adena...</span></div><div id="wallet-controls" class="wallet-settings-controls"></div></div>
+    </section>
+
+    <section class="settings-section">
+      <div><h2>AI providers</h2><p>Add provider endpoints, models, and session-safe API keys.</p></div>
+      <div class="field-stack">
+        <div id="provider-list" class="provider-list"></div>
+        <button id="add-provider" class="button button-secondary" type="button">Add provider</button>
+      </div>
+    </section>
+
+    ${dataSection}
+  `;
+}
+
+async function mountSettingsController(root, { signal } = {}) {
   let storedWallet = '';
   try {
     storedWallet = await storage.get('wallet.wasConnectedAddress', '');
   } catch (_error) {}
   const settings = {
     network: wallet.getState().selectedNetwork,
-    wallet: storedWallet
+    wallet: storedWallet,
   };
 
-  app.innerHTML = `
-    <main class="settings-page">
-      <header class="settings-header">
-        <a class="brand" href="#/app" aria-label="Back to Gooseyard workspace"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span></a>
-        <a class="settings-back-link" href="#/app" aria-label="Back to workspace">← Back to workspace</a>
-      </header>
-      <div class="settings-content">
-        <div class="settings-heading">
-          <div class="settings-heading-row"><h1>Settings</h1><span id="settings-save-status" class="settings-save-status" role="status"></span></div>
-          <p>Configure your network, wallet, providers, and local data.</p>
-        </div>
-        <form id="settings-form" class="settings-form" novalidate>
-          <section class="settings-section">
-            <div><h2>Network</h2><p>Used for creating, testing, auditing, and deploying contracts.</p></div>
-            <div class="field-stack">
-              <div id="network-control" class="network-segmented" role="radiogroup" aria-label="Active network">
-                <button class="network-segment" type="button" role="radio" data-network="testnet" aria-checked="true">Testnet (Onyx)</button>
-                <button class="network-segment" type="button" role="radio" data-network="mainnet" aria-checked="false">Mainnet</button>
-              </div>
-              <small class="field-note">Mainnet uses real funds and is never selected automatically.</small>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <div><h2>Adena wallet</h2><p>Browser wallet for Gno signing.</p></div>
-            <div class="field-stack"><div id="wallet-state" class="wallet-state"><span class="status-dot"></span><span>Checking Adena...</span></div><div id="wallet-controls" class="wallet-settings-controls"></div></div>
-          </section>
-
-          <section class="settings-section">
-            <div><h2>AI providers</h2><p>Add provider endpoints, models, and session-safe API keys.</p></div>
-            <div class="field-stack">
-              <div id="provider-list" class="provider-list"></div>
-              <button id="add-provider" class="button button-secondary" type="button">Add provider</button>
-            </div>
-          </section>
-
-          <section class="settings-section data-settings-section">
-            <div><h2>Data and storage</h2><p>Everything stays in this browser. Clearing site data or using private windows can remove it.</p></div>
-            <div class="field-stack">
-              <div id="storage-status" class="storage-status">Checking storage...</div>
-              <div id="storage-backup-line" class="storage-backup-line"></div>
-              <div class="storage-details" id="storage-details" hidden>
-                <div class="storage-meter-row"><span id="storage-used-label">0 KB used</span><span id="storage-quota-label">Quota unknown</span></div>
-                <div class="storage-meter" role="progressbar" aria-label="Browser storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="storage-meter-fill"></span></div>
-                <div id="storage-protection" class="storage-protection"></div>
-              </div>
-              <div class="backup-row">
-                <div class="backup-actions"><button id="export-data" class="button button-secondary" type="button">Export</button><button id="import-data" class="button button-secondary" type="button">Import</button><label class="backup-key-choice" for="include-api-keys"><input id="include-api-keys" type="checkbox" /><span>Include API keys</span></label></div>
-                <input id="import-file" type="file" accept="application/json,.json" hidden />
-                <small id="key-export-warning" class="key-export-warning" hidden>Anyone with this file can use your keys.</small>
-              </div>
-              <div class="danger-zone">
-                <div class="danger-zone-row"><div><h3>Remove all saved API keys</h3><p>Remove keys from every provider configuration.</p></div><button id="remove-all-keys" class="button button-danger-ghost" type="button">Remove saved keys</button></div>
-                <div class="danger-zone-row"><div><h3>Delete all local data</h3><p>Permanently remove projects, settings, providers, and saved keys.</p></div><button id="delete-all-data" class="button button-danger-ghost" type="button">Delete all local data</button></div>
-              </div>
-            </div>
-          </section>
-        </form>
-      </div>
-    </main>
-  `;
-
   function markSaving() {
-    showSaveStatus();
+    showSaveStatus(root);
   }
   function markSaveError(message) {
-    showSaveError(message);
+    showSaveError(root, message);
+  }
+  async function renderProviderList() {
+    await renderProviderListIn(root, refreshStorage);
+  }
+  async function refreshStorage() {
+    await renderStorageStatus(root);
   }
 
-  const networkButtons = [...document.querySelectorAll('.network-segment')];
+  const networkButtons = [...root.querySelectorAll('.network-segment')];
   function renderNetworkControl(key) {
     networkButtons.forEach((button) => {
       const active = button.dataset.network === key;
@@ -147,54 +236,63 @@ export async function renderSettings(app) {
   });
 
   try {
-    updateWalletState(wallet.getState().address || settings.wallet);
+    updateWalletState(root, wallet.getState().address || settings.wallet);
   } catch (_error) {}
-  document.querySelector('#connect-wallet')?.addEventListener('click', connectWalletFromSettings);
+  root.querySelector('#connect-wallet')?.addEventListener('click', connectWalletFromSettings);
 
-  wallet.subscribe((state) => {
+  const unsubscribeWallet = wallet.subscribe((state) => {
     renderNetworkControl(state.selectedNetwork);
-    updateWalletState(state.address);
+    updateWalletState(root, state.address);
   });
+  signal?.addEventListener('abort', unsubscribeWallet, { once: true });
 
+  const refreshProviders = async () => {
+    await renderProviderListIn(root, refreshStorage);
+    await refreshStorage();
+    showSaveStatus(root);
+  };
   const handleOpenAddProvider = () => {
     try {
-      openProviderEditor(undefined, () => renderProviderList());
+      openProviderEditor(undefined, refreshProviders);
     } catch (error) {
       window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: error?.message || 'Could not open provider editor.' }));
     }
   };
-  const addProviderBtn = document.querySelector('#add-provider');
+  const addProviderBtn = root.querySelector('#add-provider');
   addProviderBtn?.addEventListener('click', handleOpenAddProvider);
-  app.querySelector('.settings-page')?.addEventListener('click', (event) => {
-    if (event.target.closest?.('#add-provider') && event.currentTarget.querySelector('#add-provider') !== addProviderBtn) {
+  root.addEventListener('click', (event) => {
+    if (event.target.closest?.('#add-provider') && root.querySelector('#add-provider') !== addProviderBtn) {
       handleOpenAddProvider();
     }
   });
+
   await renderProviderList().catch((error) => {
     markSaveError(error?.message || 'Could not load saved providers.');
   });
 
-  const includeKeys = document.querySelector('#include-api-keys');
-  const exportButton = document.querySelector('#export-data');
-  const keyWarning = document.querySelector('#key-export-warning');
-  includeKeys.addEventListener('change', () => {
+  const includeKeys = root.querySelector('#include-api-keys');
+  const exportButton = root.querySelector('#export-data');
+  const keyWarning = root.querySelector('#key-export-warning');
+  includeKeys?.addEventListener('change', () => {
     const checked = includeKeys.checked;
-    exportButton.textContent = checked ? 'Export with API keys' : 'Export';
-    keyWarning.hidden = !checked;
+    if (exportButton) exportButton.textContent = checked ? 'Export with API keys' : 'Export';
+    if (keyWarning) keyWarning.hidden = !checked;
   });
 
-  document.querySelector('#export-data').addEventListener('click', async () => {
+  exportButton?.addEventListener('click', async () => {
     try {
-      const backupData = await backup.createBackup(includeKeys.checked);
+      const backupData = await backup.createBackup(Boolean(includeKeys?.checked));
       backup.downloadBackup(backupData);
       await storage.set('backup.lastBackupAt', new Date().toISOString());
-      await renderStorageStatus();
+      await refreshStorage();
       window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup exported' }));
-    } catch (error) { markSaveError(error.message || 'Could not export data'); }
+    } catch (error) {
+      markSaveError(error.message || 'Could not export data');
+    }
   });
 
-  document.querySelector('#import-data').addEventListener('click', () => document.querySelector('#import-file').click());
-  document.querySelector('#import-file').addEventListener('change', async (event) => {
+  root.querySelector('#import-data')?.addEventListener('click', () => root.querySelector('#import-file')?.click());
+  root.querySelector('#import-file')?.addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
@@ -209,16 +307,21 @@ export async function renderSettings(app) {
         onConfirm: async () => { await backup.importBackup(backupData, 'replace'); await afterImport(); },
         onCancel: async () => { await backup.importBackup(backupData, 'merge'); await afterImport(); }
       });
-    } catch (error) { markSaveError(error.message || 'Could not import data'); }
+    } catch (error) {
+      markSaveError(error.message || 'Could not import data');
+    } finally {
+      event.target.value = '';
+    }
   });
 
   async function afterImport() {
     await renderProviderList();
-    await renderStorageStatus();
+    await refreshStorage();
+    notifyProvidersChanged();
     window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup imported' }));
   }
 
-  document.querySelector('#remove-all-keys').addEventListener('click', () => {
+  root.querySelector('#remove-all-keys')?.addEventListener('click', () => {
     openConfirmation({
       title: 'Remove all saved API keys?',
       text: 'Remove API keys from every provider. Provider settings will remain.',
@@ -227,13 +330,14 @@ export async function renderSettings(app) {
       onConfirm: async () => {
         await providers.removeAllKeys();
         await renderProviderList();
-        await renderStorageStatus();
+        await refreshStorage();
+        notifyProvidersChanged();
         window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'All saved API keys removed' }));
       }
     });
   });
 
-  document.querySelector('#delete-all-data').addEventListener('click', () => {
+  root.querySelector('#delete-all-data')?.addEventListener('click', () => {
     openTextConfirmation({
       title: 'Delete all local data?',
       text: 'Type DELETE to permanently remove all Gooseyard local data.',
@@ -247,8 +351,7 @@ export async function renderSettings(app) {
     });
   });
 
-  await renderStorageStatus();
-
+  await refreshStorage();
 
   if (await storage.get('providers.protection', 'session') === 'passphrase') {
     openTextConfirmation({
@@ -262,9 +365,10 @@ export async function renderSettings(app) {
           try {
             await keyVault.unlock(value);
             await renderProviderList();
-            showSaveStatus('Provider keys unlocked');
+            notifyProvidersChanged();
+          } catch (_error) {
+            markSaveError('Could not unlock provider keys.');
           }
-          catch (_error) { markSaveError('Could not unlock provider keys.'); }
         }
       }
     });
@@ -276,11 +380,167 @@ export async function renderSettings(app) {
       if (!result.ok) throw new Error(result.error);
       settings.wallet = result.address;
       await storage.set('wallet.wasConnectedAddress', result.address);
-      updateWalletState(result.address);
+      updateWalletState(root, result.address);
     } catch (error) {
-      updateWalletState('', error.message);
+      updateWalletState(root, '', error.message);
     }
   }
+}
+
+export function closeSettingsDrawer() {
+  const drawer = document.querySelector('#settings-drawer');
+  if (!drawer) return;
+  closeTopLayer(drawer);
+}
+
+export async function openSettingsDrawer({ section, trigger, toggle = false } = {}) {
+  const existing = document.querySelector('#settings-drawer');
+  if (existing) {
+    if (existing.open && !existing.hasAttribute('data-closing')) {
+      if (toggle && !section) {
+        closeTopLayer(existing);
+        return;
+      }
+      if (section === 'data') {
+        const details = existing.querySelector('#settings-data-details');
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ block: 'nearest' });
+          details.querySelector('summary')?.focus();
+        }
+      } else if (section === 'providers') {
+        const addBtn = existing.querySelector('#add-provider');
+        addBtn?.scrollIntoView({ block: 'nearest' });
+        addBtn?.focus();
+      }
+      return;
+    }
+    existing.remove();
+  }
+
+  const controller = new AbortController();
+  const drawer = document.createElement('dialog');
+  drawer.id = 'settings-drawer';
+  drawer.className = 'settings-drawer';
+  drawer.setAttribute('aria-labelledby', 'settings-drawer-title');
+  drawer.setAttribute('closedby', 'any');
+  drawer.innerHTML = `
+    <div class="settings-drawer-shell">
+      <header class="settings-drawer-header">
+        <div class="settings-drawer-title-group">
+          <div class="settings-drawer-title-row">
+            <h1 id="settings-drawer-title">Settings</h1>
+            <span id="settings-save-status" class="settings-save-status" role="status"></span>
+          </div>
+          <p class="settings-drawer-subtitle">Network, wallet, and AI providers for your active workspace.</p>
+        </div>
+        <div class="settings-drawer-header-actions">
+          <a id="settings-open-full-page" class="settings-full-link" href="#/settings" title="Open dedicated settings page">Full page ↗</a>
+          <button id="settings-drawer-close" class="icon-button settings-drawer-close" type="button" aria-label="Close settings" title="Close (Esc)" autofocus></button>
+        </div>
+      </header>
+      <div class="settings-drawer-body">
+        <form id="settings-form" class="settings-form settings-form-drawer" novalidate>
+          ${buildSettingsSectionsMarkup({ drawer: true })}
+        </form>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(drawer);
+  drawer.querySelector('#settings-drawer-close')?.append(icon('close', 18));
+
+  const requestClose = () => closeTopLayer(drawer);
+
+  drawer.querySelector('#settings-drawer-close')?.addEventListener('click', requestClose);
+  drawer.querySelector('#settings-open-full-page')?.addEventListener('click', () => {
+    controller.abort();
+    if (typeof drawer.close === 'function' && drawer.open) drawer.close();
+  });
+
+  drawer.addEventListener('cancel', (event) => {
+    if (event.cancelable) {
+      event.preventDefault();
+      requestClose();
+    }
+  });
+  attachLightDismissFallback(drawer, requestClose);
+
+  const onRouteChange = () => {
+    controller.abort();
+    if (typeof drawer.close === 'function' && drawer.open) drawer.close();
+    else drawer.remove();
+  };
+  window.addEventListener('hashchange', onRouteChange, { signal: controller.signal });
+
+  drawer.addEventListener('close', () => {
+    drawer.returnValue = '';
+    controller.abort();
+    if (trigger?.isConnected) trigger.setAttribute('aria-expanded', 'false');
+    drawer.remove();
+  });
+
+  if (trigger?.isConnected) trigger.setAttribute('aria-expanded', 'true');
+
+  try {
+    if (typeof drawer.showModal === 'function') drawer.showModal();
+    else drawer.setAttribute('open', '');
+  } catch (_error) {
+    drawer.setAttribute('open', '');
+  }
+
+  await mountSettingsController(drawer, { signal: controller.signal });
+
+  if (!drawer.isConnected) return;
+  if (section === 'data') {
+    const details = drawer.querySelector('#settings-data-details');
+    if (details) {
+      details.open = true;
+      details.scrollIntoView({ block: 'nearest' });
+      details.querySelector('summary')?.focus();
+    }
+  } else if (section === 'providers') {
+    const addBtn = drawer.querySelector('#add-provider');
+    addBtn?.scrollIntoView({ block: 'nearest' });
+    addBtn?.focus();
+  }
+}
+
+export async function renderSettings(app) {
+  settingsPageController?.abort();
+  settingsPageController = new AbortController();
+
+  const existingDrawer = document.querySelector('#settings-drawer');
+  if (existingDrawer) {
+    if (typeof existingDrawer.close === 'function' && existingDrawer.open) existingDrawer.close();
+    existingDrawer.remove();
+  }
+
+  let backHref = '#/app';
+  try {
+    const lastProjectId = await storage.get('activity.lastProjectId', '');
+    if (lastProjectId) backHref = `#/app/project/${encodeURIComponent(lastProjectId)}`;
+  } catch (_error) {}
+
+  app.innerHTML = `
+    <main class="settings-page">
+      <header class="settings-header">
+        <a class="brand" href="${backHref}" aria-label="Back to Gooseyard workspace"><span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span></a>
+        <a class="settings-back-link" href="${backHref}" aria-label="Back to workspace">← Back to workspace</a>
+      </header>
+      <div class="settings-content">
+        <div class="settings-heading">
+          <div class="settings-heading-row"><h1>Settings</h1><span id="settings-save-status" class="settings-save-status" role="status"></span></div>
+          <p>Configure your network, wallet, providers, and local data.</p>
+        </div>
+        <form id="settings-form" class="settings-form" novalidate>
+          ${buildSettingsSectionsMarkup({ drawer: false })}
+        </form>
+      </div>
+    </main>
+  `;
+
+  await mountSettingsController(app, { signal: settingsPageController.signal });
 }
 
 function getWalletNetworkKey(chainId) {
@@ -289,9 +549,10 @@ function getWalletNetworkKey(chainId) {
   return wallet.getState().selectedNetwork;
 }
 
-function updateWalletState(address, errorMessage) {
-  const element = document.querySelector('#wallet-state');
-  const controls = document.querySelector('#wallet-controls');
+function updateWalletState(root, address, errorMessage) {
+  const scope = root || document;
+  const element = scope.querySelector('#wallet-state');
+  const controls = scope.querySelector('#wallet-controls');
   if (!element || !controls) return;
   controls.replaceChildren();
 
@@ -315,7 +576,7 @@ function updateWalletState(address, errorMessage) {
     disconnect.textContent = 'Disconnect';
     disconnect.addEventListener('click', async () => {
       await wallet.disconnect();
-      updateWalletState('', '');
+      updateWalletState(scope, '', '');
       window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Disconnected from Gooseyard' }));
     });
     controls.appendChild(disconnect);
@@ -353,19 +614,26 @@ function updateWalletState(address, errorMessage) {
         const result = await wallet.connect();
         if (!result.ok) throw new Error(result.error);
         await storage.set('wallet.wasConnectedAddress', result.address);
-        updateWalletState(result.address);
-      } catch (error) { updateWalletState('', error.message); }
+        updateWalletState(scope, result.address);
+      } catch (error) {
+        updateWalletState(scope, '', error.message);
+      }
     });
     controls.appendChild(connect);
   }
 }
 
-async function renderProviderList() {
-  const list = document.querySelector('#provider-list');
+async function renderProviderListIn(root, refreshStorage) {
+  const scope = root || document;
+  const list = scope.querySelector('#provider-list');
   if (!list) return;
   list.replaceChildren();
   const items = await providers.list();
   const active = await providers.getActive();
+  const rerender = async () => {
+    await renderProviderListIn(scope, refreshStorage);
+    if (refreshStorage) await refreshStorage();
+  };
 
   if (!items.length) {
     const empty = document.createElement('div');
@@ -381,7 +649,7 @@ async function renderProviderList() {
       openProviderEditor({
         kind: presetKey,
         label: preset?.label || presetKey
-      }, renderProviderList);
+      }, rerender);
     }));
   }
 
@@ -456,15 +724,34 @@ async function renderProviderList() {
       makeDefault.type = 'button';
       makeDefault.setAttribute('role', 'menuitem');
       makeDefault.textContent = 'Make default';
-      makeDefault.addEventListener('click', async () => { menu.hidden = true; await providers.setActive(providerItem.id); await renderProviderList(); });
+      makeDefault.addEventListener('click', async () => {
+        menu.hidden = true;
+        await providers.setActive(providerItem.id);
+        await rerender();
+        showSaveStatus(scope);
+        notifyProvidersChanged();
+      });
       menu.appendChild(makeDefault);
     }
     const edit = document.createElement('button');
     edit.type = 'button'; edit.setAttribute('role', 'menuitem'); edit.textContent = 'Edit';
-    edit.addEventListener('click', () => { menu.hidden = true; openProviderEditor(providerItem, renderProviderList); });
+    edit.addEventListener('click', () => { menu.hidden = true; openProviderEditor(providerItem, rerender); });
     const del = document.createElement('button');
     del.type = 'button'; del.setAttribute('role', 'menuitem'); del.className = 'danger'; del.textContent = 'Delete';
-    del.addEventListener('click', () => { menu.hidden = true; openConfirmation({ title: 'Delete provider?', text: `Delete “${name.textContent}”?`, confirmText: 'Delete', danger: true, onConfirm: async () => { await providers.deleteProvider(providerItem.id); await renderProviderList(); await renderStorageStatus(); } }); });
+    del.addEventListener('click', () => {
+      menu.hidden = true;
+      openConfirmation({
+        title: 'Delete provider?',
+        text: `Delete “${name.textContent}”?`,
+        confirmText: 'Delete',
+        danger: true,
+        onConfirm: async () => {
+          await providers.deleteProvider(providerItem.id);
+          await rerender();
+          notifyProvidersChanged();
+        }
+      });
+    });
     menu.append(edit, del);
 
     menuButton.addEventListener('click', () => {
@@ -491,7 +778,14 @@ function closeProviderMenus() {
   document.querySelectorAll('.provider-menu-button').forEach((button) => button.setAttribute('aria-expanded', 'false'));
 }
 
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeProviderMenus(); });
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const openMenu = document.querySelector('.provider-menu:not([hidden])');
+  if (openMenu) {
+    event.stopPropagation();
+    closeProviderMenus();
+  }
+});
 
 // Provider presets: fixed endpoints plus a default model (prefilled in the
 // Advanced section, where the model can be overridden per provider).
@@ -508,13 +802,13 @@ const FALLBACK_PRESETS = Object.freeze({
 const PROVIDER_PRESETS = providers.PROVIDER_PRESETS || FALLBACK_PRESETS;
 
 function openProviderEditor(existing, onSave) {
-  document.querySelectorAll('dialog.settings-dialog').forEach((stale) => stale.remove());
+  document.querySelectorAll('dialog.settings-provider-dialog').forEach((stale) => stale.remove());
   const optionsHtml = Object.entries(PROVIDER_PRESETS)
     .map(([kind, meta]) => `<option value="${kind}">${meta.label}</option>`)
     .join('');
   const isEditing = Boolean(existing?.id);
   const modal = document.createElement('dialog');
-  modal.className = 'settings-dialog settings-confirm-dialog';
+  modal.className = 'settings-dialog settings-confirm-dialog settings-provider-dialog';
   modal.setAttribute('aria-labelledby', 'provider-editor-title');
   modal.setAttribute('closedby', 'any');
   modal.innerHTML = `
@@ -637,14 +931,14 @@ function openProviderEditor(existing, onSave) {
   if (existing?.label) labelInput.value = existing.label;
   renderProviderDetails();
 
-  modal.querySelector('#provider-cancel').addEventListener('click', () => {
-    if (typeof modal.close === 'function' && modal.open) modal.close('cancel');
+  const closeModal = (reason = 'cancel') => {
+    if (typeof modal.close === 'function' && modal.open) modal.close(reason);
     else { modal.removeAttribute('open'); modal.remove(); }
-  });
-  const onRouteChange = () => {
-    if (typeof modal.close === 'function' && modal.open) modal.close('cancel');
-    else modal.remove();
   };
+
+  modal.querySelector('#provider-cancel').addEventListener('click', () => closeModal('cancel'));
+  attachLightDismissFallback(modal, () => closeModal('cancel'));
+  const onRouteChange = () => closeModal('cancel');
   window.addEventListener('hashchange', onRouteChange);
   modal.addEventListener('close', () => {
     modal.returnValue = '';
@@ -703,15 +997,9 @@ function openProviderEditor(existing, onSave) {
         await storage.set('providers.protection', 'session');
         await providers.setKey(saved.id, apiKey, sessionCheckbox.checked ? 'session' : 'stored');
       }
-      if (typeof modal.close === 'function' && modal.open) modal.close('saved');
-      else {
-        modal.removeAttribute('open');
-        modal.remove();
-      }
+      closeModal('saved');
       if (onSave) await onSave();
-      else await renderProviderList();
-      await renderStorageStatus();
-      showSaveStatus();
+      notifyProvidersChanged();
       window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Provider saved' }));
     } catch (error) {
       formError.textContent = error.message || 'Could not save provider';
@@ -746,25 +1034,49 @@ function openProviderEditor(existing, onSave) {
 }
 
 function openConfirmation(options) {
-  const modal = document.createElement('div');
-  modal.className = 'settings-confirm-backdrop';
-  modal.innerHTML = `<div class="settings-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-confirm-title"><h2 id="settings-confirm-title"></h2><p></p><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">${options.cancelText || 'Cancel'}</button><button class="button ${options.danger ? 'button-danger' : 'button-primary'} confirm-action" type="button">${options.confirmText || 'Confirm'}</button></div></div>`;
+  const modal = document.createElement('dialog');
+  modal.className = 'settings-dialog settings-confirm-dialog';
+  modal.setAttribute('aria-labelledby', 'settings-confirm-title');
+  modal.setAttribute('closedby', 'any');
+  modal.innerHTML = `<h1 id="settings-confirm-title"></h1><p></p><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button" autofocus>${options.cancelText || 'Cancel'}</button><button class="button ${options.danger ? 'button-danger' : 'button-primary'} confirm-action" type="button">${options.confirmText || 'Confirm'}</button></div>`;
   modal.querySelector('#settings-confirm-title').textContent = options.title;
   modal.querySelector('p').textContent = options.text;
   document.body.appendChild(modal);
-  modal.querySelector('.cancel-confirm').addEventListener('click', async () => { modal.remove(); await options.onCancel?.(); });
-  modal.querySelector('.confirm-action').addEventListener('click', async () => { modal.remove(); await options.onConfirm?.(); });
-  modal.addEventListener('pointerdown', (event) => { if (event.target === modal) modal.remove(); });
-  modal.addEventListener('keydown', (event) => { if (event.key === 'Escape') modal.remove(); });
-  modal.querySelector('.cancel-confirm').focus();
+
+  const closeWith = (value) => {
+    if (typeof modal.close === 'function' && modal.open) modal.close(value);
+    else modal.remove();
+  };
+
+  modal.querySelector('.cancel-confirm').addEventListener('click', () => closeWith('cancel'));
+  modal.querySelector('.confirm-action').addEventListener('click', () => closeWith('confirm'));
+  attachLightDismissFallback(modal, () => closeWith(''));
+
+  modal.addEventListener('close', async () => {
+    const result = modal.returnValue;
+    modal.returnValue = '';
+    modal.remove();
+    if (result === 'confirm') await options.onConfirm?.();
+    else if (result === 'cancel') await options.onCancel?.();
+  });
+
+  try {
+    if (typeof modal.showModal === 'function') modal.showModal();
+    else modal.setAttribute('open', '');
+  } catch (_error) {
+    modal.setAttribute('open', '');
+  }
 }
 
 function openTextConfirmation(options) {
-  const modal = document.createElement('div');
-  modal.className = 'settings-confirm-backdrop';
-  modal.innerHTML = `<div class="settings-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-text-title"><h2 id="settings-text-title"></h2><p></p><label class="settings-confirm-input"><span>${options.placeholder || 'Confirmation'}</span><input type="${options.password ? 'password' : 'text'}" autocomplete="off" /></label><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">Cancel</button><button class="button button-danger confirm-action" type="button">${options.confirmText || 'Delete'}</button></div></div>`;
+  const modal = document.createElement('dialog');
+  modal.className = 'settings-dialog settings-confirm-dialog';
+  modal.setAttribute('aria-labelledby', 'settings-text-title');
+  modal.setAttribute('closedby', 'any');
+  modal.innerHTML = `<h1 id="settings-text-title"></h1><p></p><form method="dialog"><label class="settings-confirm-input"><span>${options.placeholder || 'Confirmation'}</span><input type="${options.password ? 'password' : 'text'}" autocomplete="off" autofocus /></label><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">Cancel</button><button class="button button-danger confirm-action" type="submit">${options.confirmText || 'Delete'}</button></div></form>`;
   modal.querySelector('#settings-text-title').textContent = options.title;
   modal.querySelector('p').textContent = options.text;
+  const form = modal.querySelector('form');
   const input = modal.querySelector('input');
   const confirm = modal.querySelector('.confirm-action');
   const deleteType = options.title.includes('Delete all');
@@ -772,15 +1084,41 @@ function openTextConfirmation(options) {
   confirm.disabled = deleteType;
   input.addEventListener('input', () => { confirm.disabled = deleteType ? input.value !== 'DELETE' : !input.value.trim(); });
   document.body.appendChild(modal);
-  modal.querySelector('.cancel-confirm').addEventListener('click', () => modal.remove());
-  confirm.addEventListener('click', async () => { const value = input.value; modal.remove(); await options.onConfirm?.(value); });
-  modal.addEventListener('keydown', (event) => { if (event.key === 'Escape') modal.remove(); });
+
+  const closeWith = (value) => {
+    if (typeof modal.close === 'function' && modal.open) modal.close(value);
+    else modal.remove();
+  };
+
+  modal.querySelector('.cancel-confirm').addEventListener('click', () => closeWith(''));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!confirm.disabled) closeWith('confirm');
+  });
+  attachLightDismissFallback(modal, () => closeWith(''));
+
+  modal.addEventListener('close', async () => {
+    const result = modal.returnValue;
+    const value = input.value;
+    modal.returnValue = '';
+    modal.remove();
+    if (result === 'confirm') await options.onConfirm?.(value);
+  });
+
+  try {
+    if (typeof modal.showModal === 'function') modal.showModal();
+    else modal.setAttribute('open', '');
+  } catch (_error) {
+    modal.setAttribute('open', '');
+  }
   input.focus();
 }
 
-async function renderStorageStatus() {
-  const status = document.querySelector('#storage-status');
-  const details = document.querySelector('#storage-details');
+async function renderStorageStatus(root) {
+  const scope = root || document;
+  const status = scope.querySelector('#storage-status');
+  const details = scope.querySelector('#storage-details');
+  const summaryLine = scope.querySelector('#settings-data-summary');
   if (!status || !details) return;
   status.textContent = 'Checking storage...';
 
@@ -814,52 +1152,58 @@ async function renderStorageStatus() {
     }
 
     status.textContent = `${usedText} used`;
-    document.querySelector('#storage-backup-line').textContent = `${backupText} · ${projectCount} · ${providerCount}`;
-    document.querySelector('#storage-used-label').textContent = usedText;
+    if (summaryLine) summaryLine.textContent = `${usedText} used · ${backupText} · ${projectCount}`;
+    const backupLine = scope.querySelector('#storage-backup-line');
+    if (backupLine) backupLine.textContent = `${backupText} · ${projectCount} · ${providerCount}`;
+    const usedLabel = scope.querySelector('#storage-used-label');
+    if (usedLabel) usedLabel.textContent = usedText;
 
-    const meterRow = document.querySelector('.storage-meter-row');
-    const meter = document.querySelector('.storage-meter');
-    if (quota > 0 && used / quota > 0.5) {
-      const percent = Math.min(100, Math.round((used / quota) * 100));
-      const quotaText = quota >= 1024 * 1024
-        ? `${Math.max(1, Math.round(quota / 1024 / 1024))} MB quota`
-        : `${Math.max(1, Math.round(quota / 1024))} KB quota`;
-      meterRow.querySelector('#storage-quota-label').textContent = quotaText;
-      meterRow.hidden = false;
-      meter.hidden = false;
-      meter.setAttribute('aria-valuenow', String(percent));
-      document.querySelector('#storage-meter-fill').style.width = `${percent}%`;
-    } else {
-      meterRow.hidden = true;
-      meter.hidden = true;
+    const meterRow = scope.querySelector('.storage-meter-row');
+    const meter = scope.querySelector('.storage-meter');
+    if (meterRow && meter) {
+      if (quota > 0 && used / quota > 0.5) {
+        const percent = Math.min(100, Math.round((used / quota) * 100));
+        const quotaText = quota >= 1024 * 1024
+          ? `${Math.max(1, Math.round(quota / 1024 / 1024))} MB quota`
+          : `${Math.max(1, Math.round(quota / 1024))} KB quota`;
+        meterRow.querySelector('#storage-quota-label').textContent = quotaText;
+        meterRow.hidden = false;
+        meter.hidden = false;
+        meter.setAttribute('aria-valuenow', String(percent));
+        const fill = scope.querySelector('#storage-meter-fill');
+        if (fill) fill.style.width = `${percent}%`;
+      } else {
+        meterRow.hidden = true;
+        meter.hidden = true;
+      }
     }
 
-
-
-    const protection = document.querySelector('#storage-protection');
-    protection.replaceChildren();
-    if (result.persisted === true) {
-      const badge = document.createElement('span');
-      badge.className = 'storage-protected-label';
-      badge.textContent = 'Protected';
-      protection.appendChild(badge);
-    } else {
-      const warning = document.createElement('div');
-      warning.className = 'storage-warning-note';
-      warning.innerHTML = '<span aria-hidden="true">⚠</span><span>Your browser may clear this data when space is low</span>';
-      const protect = document.createElement('button');
-      protect.type = 'button';
-      protect.className = 'button button-ghost button-small';
-      protect.textContent = 'Request protection';
-      protect.addEventListener('click', async () => {
-        let allowed = false;
-        try { allowed = await storage.requestPersistenceOnce(); } catch (_error) {}
-        const resultLabel = document.createElement('span');
-        resultLabel.className = allowed ? 'storage-protected-label' : 'storage-declined-label';
-        resultLabel.textContent = allowed ? 'Protected' : 'Your browser declined';
-        protection.replaceChildren(resultLabel);
-      });
-      protection.append(warning, protect);
+    const protection = scope.querySelector('#storage-protection');
+    if (protection) {
+      protection.replaceChildren();
+      if (result.persisted === true) {
+        const badge = document.createElement('span');
+        badge.className = 'storage-protected-label';
+        badge.textContent = 'Protected';
+        protection.appendChild(badge);
+      } else {
+        const warning = document.createElement('div');
+        warning.className = 'storage-warning-note';
+        warning.innerHTML = '<span aria-hidden="true">⚠</span><span>Your browser may clear this data when space is low</span>';
+        const protect = document.createElement('button');
+        protect.type = 'button';
+        protect.className = 'button button-ghost button-small';
+        protect.textContent = 'Request protection';
+        protect.addEventListener('click', async () => {
+          let allowed = false;
+          try { allowed = await storage.requestPersistenceOnce(); } catch (_error) {}
+          const resultLabel = document.createElement('span');
+          resultLabel.className = allowed ? 'storage-protected-label' : 'storage-declined-label';
+          resultLabel.textContent = allowed ? 'Protected' : 'Your browser declined';
+          protection.replaceChildren(resultLabel);
+        });
+        protection.append(warning, protect);
+      }
     }
     details.hidden = false;
   } catch (_error) {
