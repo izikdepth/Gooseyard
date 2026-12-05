@@ -455,22 +455,19 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		podArgs = append(podArgs, args...)
 		cmd = exec.CommandContext(ctx, "podman", podArgs...)
 	} else {
-		gnoroot := strings.TrimSpace(os.Getenv("GNOROOT"))
-		if gnoroot == "" {
-			gnoroot = "/home/izik/gno"
-		}
-		goroot := strings.TrimSpace(os.Getenv("GOROOT"))
-		if goroot == "" {
-			goroot = strings.TrimSpace(os.Getenv("GO_GOROOT"))
-		}
-		if goroot == "" {
-			goroot = "/usr/lib/golang"
-		}
+		gnoroot := resolveGnoRoot(binary)
+		goroot := resolveGoRoot()
 		if _, err := os.Stat(binary); err != nil {
 			return Result{Status: "failed", Command: command, Error: "gno binary unavailable: " + err.Error()}
 		}
+		if gnoroot == "" {
+			return Result{Status: "failed", Command: command, Error: "GNOROOT unavailable: set GNOROOT to the gno source directory containing gnovm/stdlibs"}
+		}
 		if _, err := os.Stat(gnoroot); err != nil {
 			return Result{Status: "failed", Command: command, Error: "GNOROOT unavailable: " + err.Error()}
+		}
+		if goroot == "" {
+			return Result{Status: "failed", Command: command, Error: "Go GOROOT unavailable: set GOROOT to the Go toolchain root"}
 		}
 		if _, err := os.Stat(goroot); err != nil {
 			return Result{Status: "failed", Command: command, Error: "Go GOROOT unavailable: " + err.Error()}
@@ -479,37 +476,45 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		if _, err := os.Stat(goBinary); err != nil {
 			return Result{Status: "failed", Command: command, Error: "Go toolchain unavailable: " + err.Error()}
 		}
-		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--setenv", "GOMEMLIMIT", goMemLimit, "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10)}
-		modCacheSrc := resolveCosmicBullModCache()
-		if modCacheSrc != "" {
+		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--setenv", "GOMEMLIMIT", goMemLimit, "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "--dir", "/home/.config"}
+		modCaches := resolveModCacheDirs()
+		if len(modCaches) == 1 {
+			modCacheSrc := modCaches[0]
 			gnoLandSrc := filepath.Join(modCacheSrc, "gno.land")
 			markersSrc := filepath.Join(modCacheSrc, ".markers")
 			if gInfo, gErr := os.Stat(gnoLandSrc); gErr == nil && gInfo.IsDir() {
 				if mInfo, mErr := os.Stat(markersSrc); mErr == nil && mInfo.IsDir() {
-					// Zero-copy read-only bind of the Cosmic Bull module cache inside a
-					// tiny writable tmpfs /gnohome so gno can still create pkg/mod/.lock.
+					// Zero-copy read-only bind of the shared module cache inside a
+					// writable tmpfs /gnohome so gno can still create pkg/mod/.lock.
 					bargs = append(bargs,
 						"--dir", "/gnohome",
-						"--tmpfs", "/gnohome:size=4194304",
+						"--tmpfs", "/gnohome:size=8388608",
 						"--dir", "/gnohome/pkg/mod/gno.land",
 						"--dir", "/gnohome/pkg/mod/.markers",
 						"--ro-bind", gnoLandSrc, "/gnohome/pkg/mod/gno.land",
 						"--ro-bind", markersSrc, "/gnohome/pkg/mod/.markers",
+						"--symlink", "/gnohome", "/home/.config/gno",
 						"--setenv", "GNOHOME", "/gnohome",
 					)
 				}
 			}
-			if !strings.Contains(strings.Join(bargs, " "), "GNOHOME") {
-				gnoHomeDir, prepErr := prepareSandboxGnoHome(bwrapRoot)
-				if prepErr != nil {
-					return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + prepErr.Error()}
-				}
-				if gnoHomeDir != "" {
-					bargs = append(bargs, "--dir", "/gnohome", "--bind", gnoHomeDir, "/gnohome", "--setenv", "GNOHOME", "/gnohome")
-				}
+		}
+		if len(modCaches) > 0 && !strings.Contains(strings.Join(bargs, " "), "GNOHOME") {
+			gnoHomeDir, prepErr := prepareSandboxGnoHome(bwrapRoot)
+			if prepErr != nil {
+				return Result{Status: "failed", Command: command, Error: "cannot initialize shared package modcache: " + prepErr.Error()}
+			}
+			if gnoHomeDir != "" {
+				bargs = append(bargs, "--dir", "/gnohome", "--bind", gnoHomeDir, "/gnohome", "--symlink", "/gnohome", "/home/.config/gno", "--setenv", "GNOHOME", "/gnohome")
 			}
 		}
-		bargs = append(bargs, "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace", "--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "/sandbox-tools/bin/gno")
+		bargs = append(bargs, "--ro-bind", gnoroot, "/gnoroot", "--ro-bind", goroot, "/goroot", "--ro-bind", binary, "/sandbox-tools/bin/gno", "--ro-bind", goBinary, "/sandbox-tools/go/bin/go", "--ro-bind", workDir, "/workspace")
+		for _, sysDir := range []string{"/lib", "/lib64", "/usr/lib", "/usr/lib64"} {
+			if info, err := os.Stat(sysDir); err == nil && info.IsDir() {
+				bargs = append(bargs, "--ro-bind", sysDir, sysDir)
+			}
+		}
+		bargs = append(bargs, "--proc", "/proc", "--dev", "/dev", "/sandbox-tools/bin/gno")
 		bargs = append(bargs, args...)
 		cmd = exec.CommandContext(ctx, "bwrap", bargs...)
 	}
@@ -596,6 +601,79 @@ func HealthCheck(ctx context.Context) Result {
 
 func filepathAbsWorkDir(dir string) error { _, err := filepath.Abs(dir); return err }
 
+func isValidGnoRoot(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "gnovm", "stdlibs"))
+	return err == nil && info.IsDir()
+}
+
+func resolveGnoRoot(binary string) string {
+	if configured := strings.TrimSpace(os.Getenv("GNOROOT")); configured != "" {
+		return configured
+	}
+	if binary != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		out, err := exec.CommandContext(ctx, binary, "env").Output()
+		cancel()
+		if err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "GNOROOT=") {
+					val := strings.Trim(strings.TrimPrefix(line, "GNOROOT="), `"'`)
+					if isValidGnoRoot(val) {
+						return val
+					}
+				}
+			}
+		}
+	}
+	var candidates []string
+	candidates = append(candidates, "/gnoroot", "/usr/local/gno", "/opt/gno")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "gno"),
+			filepath.Join(home, "gno-src"),
+		)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		for dir := cwd; ; dir = filepath.Dir(dir) {
+			candidates = append(candidates, filepath.Join(dir, "gno-root"), filepath.Join(dir, "gno"))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if isValidGnoRoot(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func resolveGoRoot() string {
+	for _, envName := range []string{"GOROOT", "GO_GOROOT"} {
+		if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
+			return val
+		}
+	}
+	if goExe, err := exec.LookPath("go"); err == nil && goExe != "" {
+		root := filepath.Dir(filepath.Dir(goExe))
+		if info, statErr := os.Stat(filepath.Join(root, "bin", "go")); statErr == nil && !info.IsDir() {
+			return root
+		}
+	}
+	for _, candidate := range []string{"/usr/local/go", "/usr/lib/golang", "/sandbox-tools/go"} {
+		if info, err := os.Stat(filepath.Join(candidate, "bin", "go")); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func resolveCosmicBullModCache() string {
 	if configured := strings.TrimSpace(os.Getenv("GNO_MOD_CACHE")); configured != "" {
 		if info, err := os.Stat(configured); err == nil && info.IsDir() {
@@ -630,23 +708,65 @@ func resolveCosmicBullModCache() string {
 	return ""
 }
 
+// resolveModCacheDirs collects all existing Gno module cache directories
+// (vendored Cosmic Bull cache, shared cache, and host GNOHOME/pkg/mod) in
+// priority order without duplicates.
+func resolveModCacheDirs() []string {
+	var raw []string
+	if cosmic := resolveCosmicBullModCache(); cosmic != "" {
+		raw = append(raw, cosmic)
+	}
+	if shared := strings.TrimSpace(os.Getenv("GNO_SHARED_MOD_CACHE")); shared != "" {
+		raw = append(raw, shared)
+	}
+	if gnoHome := strings.TrimSpace(os.Getenv("GNOHOME")); gnoHome != "" {
+		raw = append(raw, filepath.Join(gnoHome, "pkg", "mod"))
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		raw = append(raw, filepath.Join(xdg, "gno", "pkg", "mod"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		raw = append(raw, filepath.Join(home, ".config", "gno", "pkg", "mod"))
+	}
+	raw = append(raw, "/gnocache/pkg/mod")
+
+	seen := make(map[string]struct{}, len(raw))
+	var dirs []string
+	for _, candidate := range raw {
+		abs, err := filepath.Abs(candidate)
+		if err != nil {
+			abs = filepath.Clean(candidate)
+		}
+		if _, ok := seen[abs]; ok {
+			continue
+		}
+		if info, statErr := os.Stat(abs); statErr == nil && info.IsDir() {
+			seen[abs] = struct{}{}
+			dirs = append(dirs, abs)
+		}
+	}
+	return dirs
+}
+
 // prepareSandboxGnoHome populates a per-run writable GNOHOME/pkg/mod tree from
-// the vendored Cosmic Bull module cache so offline sandbox runs can compile
-// contracts that import Cosmic Bull /p/ packages.
+// the vendored Cosmic Bull module cache and any host-cached shared packages so
+// offline sandbox runs never need to re-download shared packages.
 func prepareSandboxGnoHome(sandboxRoot string) (string, error) {
-	src := resolveCosmicBullModCache()
-	if src == "" {
+	sources := resolveModCacheDirs()
+	if len(sources) == 0 {
 		return "", nil
 	}
 	gnoHome := filepath.Join(sandboxRoot, "gnohome")
 	modDst := filepath.Join(gnoHome, "pkg", "mod")
-	if err := copyDir(src, modDst); err != nil {
-		return "", err
+	for _, src := range sources {
+		if err := mergeDir(src, modDst); err != nil {
+			return "", err
+		}
 	}
 	return gnoHome, nil
 }
 
-func copyDir(src, dst string) error {
+func mergeDir(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -661,6 +781,13 @@ func copyDir(src, dst string) error {
 		}
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755)
+		}
+		if _, statErr := os.Stat(target); statErr == nil {
+			// Keep higher-priority cache entry already populated.
+			return nil
+		}
+		if linkErr := os.Link(path, target); linkErr == nil {
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

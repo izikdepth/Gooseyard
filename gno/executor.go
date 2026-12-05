@@ -65,17 +65,38 @@ const DefaultGnoVersion = "0.9"
 // resolveGnoBinary returns the configured or discovered gno executable.
 func resolveGnoBinary() (string, error) {
 	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
-	if gnoBinary == "" {
-		path, err := exec.LookPath("gno")
-		if err != nil {
-			return "", nil //nolint:golint // callers report "unavailable"
+	if gnoBinary != "" {
+		info, err := os.Stat(gnoBinary)
+		if err != nil || info.IsDir() {
+			return "", nil
 		}
+		return gnoBinary, nil
+	}
+	if path, err := exec.LookPath("gno"); err == nil && path != "" {
 		return path, nil
 	}
-	if _, err := os.Stat(gnoBinary); err != nil {
-		return "", nil
+	var candidates []string
+	candidates = append(candidates,
+		"/usr/local/bin/gno",
+		"/sandbox-tools/bin/gno",
+		"/opt/gno/bin/gno",
+	)
+	if gopath := strings.TrimSpace(os.Getenv("GOPATH")); gopath != "" {
+		candidates = append(candidates, filepath.Join(gopath, "bin", "gno"))
 	}
-	return gnoBinary, nil
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "gno"),
+			filepath.Join(home, "go", "bin", "gno"),
+			filepath.Join(home, ".gno", "bin", "gno"),
+		)
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", nil //nolint:golint // callers report "unavailable"
 }
 
 // gnoBuildArgs returns the compile-only check. Modern gno CLI has no `build`

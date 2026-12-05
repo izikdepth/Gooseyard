@@ -259,7 +259,11 @@ export async function renderSettings(app) {
       confirmText: 'Unlock',
       onConfirm: async (value) => {
         if (value) {
-          try { await keyVault.unlock(value); }
+          try {
+            await keyVault.unlock(value);
+            await renderProviderList();
+            showSaveStatus('Provider keys unlocked');
+          }
           catch (_error) { markSaveError('Could not unlock provider keys.'); }
         }
       }

@@ -118,7 +118,10 @@ Use line 0 if no line is known. Do not include markdown fences or any text outsi
 Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
 
     try {
-      const response = await chat({ provider, api_key: apiKey, prompt });
+      const items = await providers.list();
+      const activeProvider = items.find((item) => item.kind === provider) || (await providers.getActive());
+      const model = activeProvider?.kind === provider ? activeProvider.modelId || "" : "";
+      const response = await chat({ provider, api_key: apiKey, model, prompt });
       const raw = typeof response.message === "string" ? response.message : "";
       const findings = extractFindings(raw);
       renderFindings(results, findings, source, count, project);

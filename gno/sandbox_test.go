@@ -204,3 +204,101 @@ func TestAcquireSandboxSlotConcurrencyAndCancel(t *testing.T) {
 	}
 	release2()
 }
+
+func TestResolveGnoBinaryRespectsExplicitMissingAndFallsBackToHomeBin(t *testing.T) {
+	t.Setenv("GNO_BINARY", "/definitely/missing/gno")
+	if got, err := resolveGnoBinary(); err != nil || got != "" {
+		t.Fatalf("explicit missing GNO_BINARY must return empty, got %q err=%v", got, err)
+	}
+
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGno := filepath.Join(binDir, "gno")
+	if err := os.WriteFile(fakeGno, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GNO_BINARY", "")
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	got, err := resolveGnoBinary()
+	if err != nil || got != fakeGno {
+		t.Fatalf("expected fallback discovery of %q, got %q err=%v", fakeGno, got, err)
+	}
+}
+
+func TestResolveGnoRootAndGoRoot(t *testing.T) {
+	fakeGnoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fakeGnoRoot, "gnovm", "stdlibs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GNOROOT", fakeGnoRoot)
+	if got := resolveGnoRoot(""); got != fakeGnoRoot {
+		t.Fatalf("expected GNOROOT %q, got %q", fakeGnoRoot, got)
+	}
+
+	fakeGoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fakeGoRoot, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeGoRoot, "bin", "go"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOROOT", fakeGoRoot)
+	if got := resolveGoRoot(); got != fakeGoRoot {
+		t.Fatalf("expected GOROOT %q, got %q", fakeGoRoot, got)
+	}
+}
+
+func TestPrepareSandboxGnoHomeMergesVendoredAndHostSharedCaches(t *testing.T) {
+	vendored := t.TempDir()
+	hostHome := t.TempDir()
+	hostMod := filepath.Join(hostHome, "pkg", "mod")
+
+	// Vendored cache has pkgA (priority) and .markers.
+	pkgAVendored := filepath.Join(vendored, "gno.land", "p", "demo", "pkga")
+	if err := os.MkdirAll(pkgAVendored, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgAVendored, "a.gno"), []byte("package pkga // vendored"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host GNOHOME has both pkgA (should not overwrite vendored) and pkgB (extra shared pkg).
+	pkgAHost := filepath.Join(hostMod, "gno.land", "p", "demo", "pkga")
+	pkgBHost := filepath.Join(hostMod, "gno.land", "p", "demo", "pkgb")
+	for _, dir := range []string{pkgAHost, pkgBHost} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(pkgAHost, "a.gno"), []byte("package pkga // host"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgBHost, "b.gno"), []byte("package pkgb // shared"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GNO_MOD_CACHE", vendored)
+	t.Setenv("GNOHOME", hostHome)
+	t.Setenv("GNO_SHARED_MOD_CACHE", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+
+	sandboxRoot := t.TempDir()
+	gnoHome, err := prepareSandboxGnoHome(sandboxRoot)
+	if err != nil {
+		t.Fatalf("prepareSandboxGnoHome failed: %v", err)
+	}
+
+	gotA, err := os.ReadFile(filepath.Join(gnoHome, "pkg", "mod", "gno.land", "p", "demo", "pkga", "a.gno"))
+	if err != nil || string(gotA) != "package pkga // vendored" {
+		t.Fatalf("expected vendored pkga priority, got %q err=%v", gotA, err)
+	}
+	gotB, err := os.ReadFile(filepath.Join(gnoHome, "pkg", "mod", "gno.land", "p", "demo", "pkgb", "b.gno"))
+	if err != nil || string(gotB) != "package pkgb // shared" {
+		t.Fatalf("expected host shared pkgb to be ported, got %q err=%v", gotB, err)
+	}
+}
