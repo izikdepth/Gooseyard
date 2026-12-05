@@ -297,7 +297,8 @@ function renderFindings(container, findings, source, count, project) {
       fixButton.textContent = "Fix with AI";
       fixButton.addEventListener("click", (event) => {
         event.stopPropagation();
-        openFixReview({ project, source, file: auditedFile, finding });
+        const file = (finding.path && project?.tree?.files?.find((f) => f.path === finding.path)) || primaryContractFile(project);
+        openFixReview({ project, source, file, finding });
       });
       button.append(fixButton);
 
