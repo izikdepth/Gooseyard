@@ -7,7 +7,7 @@ export class WorkspaceConsole {
     this.active = "Console";
   }
   mount() {
-    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button data-console="Console">Console</button><button data-console="Tests">Tests</button><button data-console="Problems">Problems</button></div><div><button id="console-copy" aria-label="Copy console">Copy</button><button id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel"></div>`;
+    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button data-console="Console">Console</button><button data-console="Tests">Tests</button><button data-console="Problems">Problems</button></div><div><button id="console-copy" aria-label="Copy console">Copy</button><button id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel" tabindex="0" aria-label="Console output"></div>`;
     const toggle = this.container.querySelector("#console-toggle");
     toggle.append(icon("chevron", 14));
     toggle.addEventListener("click", () => {
@@ -55,6 +55,8 @@ export class WorkspaceConsole {
         b.classList.toggle("active", b.dataset.console === this.active),
       );
     const host = this.container.querySelector("#console-content");
+    const wasNearBottom =
+      host.scrollHeight - host.scrollTop - host.clientHeight <= 24;
     host.replaceChildren();
     for (const entry of this.entries.filter(
       (e) => this.active === "Console" || e.tab === this.active,
@@ -86,6 +88,9 @@ export class WorkspaceConsole {
       }
       row.append(time, text);
       host.append(row);
+    }
+    if (wasNearBottom) {
+      host.scrollTop = host.scrollHeight;
     }
   }
 }

@@ -465,3 +465,13 @@ test('requestContractFix uses providers module namespace instead of undefined de
   assert.equal(apiSource.includes('const [{ providers }'), false);
   assert.ok(apiSource.includes('await providersModule.getActive()'));
 });
+
+test('workspace console output panel is vertically scrollable with custom scrollbar styling', () => {
+  const cssSource = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+  const consoleSource = fs.readFileSync(new URL('../frontend/js/files/console.js', import.meta.url), 'utf8');
+  assert.match(cssSource, /#console-content\{[^}]*overflow-y:auto/);
+  assert.match(cssSource, /#console-content\{[^}]*scrollbar-color:/);
+  assert.ok(cssSource.includes('@supports not (scrollbar-color:auto){#console-content{scrollbar-width:auto}#console-content::-webkit-scrollbar'));
+  assert.match(consoleSource, /id="console-content"[^>]*tabindex="0"/);
+  assert.match(consoleSource, /host\.scrollTop = host\.scrollHeight/);
+});

@@ -69,7 +69,7 @@ export async function renderCreate(container, project) {
     import("../files/model.js?v=20261205-v12"),
     import("../files/explorer.js?v=20261205-v12"),
     import("../files/editor.js?v=20261205-v12"),
-    import("../files/console.js"),
+    import("../files/console.js?v=20261205-v14"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),
     import("../storage.js"),
