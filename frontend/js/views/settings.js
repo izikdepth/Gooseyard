@@ -7,6 +7,34 @@ import * as providers from '../providers.js?v=20261205-v12';
 import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 
+let saveTimer = null;
+let saveFadeTimer = null;
+
+function showSaveStatus(message = 'All changes saved') {
+  const saveStatus = document.querySelector('#settings-save-status');
+  if (!saveStatus) return;
+  window.clearTimeout(saveTimer);
+  window.clearTimeout(saveFadeTimer);
+  saveStatus.className = 'settings-save-status visible';
+  saveStatus.textContent = message;
+  saveTimer = window.setTimeout(() => {
+    saveStatus.classList.add('fading');
+    saveFadeTimer = window.setTimeout(() => {
+      saveStatus.textContent = '';
+      saveStatus.className = 'settings-save-status';
+    }, 300);
+  }, 2500);
+}
+
+function showSaveError(message) {
+  const saveStatus = document.querySelector('#settings-save-status');
+  if (!saveStatus) return;
+  window.clearTimeout(saveTimer);
+  window.clearTimeout(saveFadeTimer);
+  saveStatus.textContent = message || 'Could not save';
+  saveStatus.className = 'settings-save-status error persistent';
+}
+
 export async function renderSettings(app) {
   let storedWallet = '';
   try {
@@ -79,27 +107,11 @@ export async function renderSettings(app) {
     </main>
   `;
 
-  const saveStatus = document.querySelector('#settings-save-status');
-  let saveTimer = null;
-  let saveFadeTimer = null;
   function markSaving() {
-    window.clearTimeout(saveTimer);
-    window.clearTimeout(saveFadeTimer);
-    saveStatus.className = 'settings-save-status visible';
-    saveStatus.textContent = 'All changes saved';
-    saveTimer = window.setTimeout(() => {
-      saveStatus.classList.add('fading');
-      saveFadeTimer = window.setTimeout(() => {
-        saveStatus.textContent = '';
-        saveStatus.className = 'settings-save-status';
-      }, 300);
-    }, 2500);
+    showSaveStatus();
   }
   function markSaveError(message) {
-    window.clearTimeout(saveTimer);
-    window.clearTimeout(saveFadeTimer);
-    saveStatus.textContent = message || 'Could not save';
-    saveStatus.className = 'settings-save-status error persistent';
+    showSaveError(message);
   }
 
   const networkButtons = [...document.querySelectorAll('.network-segment')];
@@ -679,15 +691,23 @@ function openProviderEditor(existing, onSave) {
         await providers.setActive(saved.id);
       }
       if (usePassphrase) {
+        await providers.setKeyMode('passphrase');
         await keyVault.enable(passphrase);
         await keyVault.saveEncryptedKey(saved.id, apiKey);
       } else if (apiKey) {
+        await providers.setKeyMode('session');
+        await storage.set('providers.protection', 'session');
         await providers.setKey(saved.id, apiKey, sessionCheckbox.checked ? 'session' : 'stored');
       }
-      modal.close('saved');
+      if (typeof modal.close === 'function' && modal.open) modal.close('saved');
+      else {
+        modal.removeAttribute('open');
+        modal.remove();
+      }
       if (onSave) await onSave();
       else await renderProviderList();
       await renderStorageStatus();
+      showSaveStatus();
       window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Provider saved' }));
     } catch (error) {
       formError.textContent = error.message || 'Could not save provider';

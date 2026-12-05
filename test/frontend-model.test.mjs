@@ -452,3 +452,16 @@ test('getBackendBaseUrl resolves same-origin on Railway, localhost:8080 on stati
     globalThis.document = prevDoc;
   }
 });
+
+test('landing page copy reflects browser cache key storage and quoted audit wording', () => {
+  const landingSource = fs.readFileSync(new URL('../frontend/js/views/landing.js', import.meta.url), 'utf8');
+  assert.ok(landingSource.includes('Create, test, "audit", and deploy Gno smart contracts in one focused workspace. Gno is the smart contract language of gno.land.'));
+  assert.ok(landingSource.includes('Non-custodial: your keys stay in your browser cache. Testnet by default.'));
+  assert.ok(landingSource.includes('Your keys stay in your browser cache. Mainnet switching requires explicit confirmation each time and uses real funds. AI tests and "audits" assist review, but do not replace a professional audit.'));
+});
+
+test('requestContractFix uses providers module namespace instead of undefined destructuring', () => {
+  const apiSource = fs.readFileSync(new URL('../frontend/js/api.js', import.meta.url), 'utf8');
+  assert.equal(apiSource.includes('const [{ providers }'), false);
+  assert.ok(apiSource.includes('await providersModule.getActive()'));
+});

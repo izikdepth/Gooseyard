@@ -224,15 +224,15 @@ export function chat(payload) {
 // pipeline with one supplied file plus an audit finding or test failure.
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
-  const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
+  const [providersModule, storageModule, { getNetwork }] = await Promise.all([
     import("./providers.js?v=20261205-v12"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
-  const active = await providers.getActive();
+  const active = await providersModule.getActive();
   const providerKind = payload.provider || active?.kind || "claude";
-  const apiKey = payload.apiKey || (active ? await providers.getKey(active.id) : "");
-  if (!apiKey && !providers.isKeyOptionalProvider(providerKind))
+  const apiKey = payload.apiKey || (active ? await providersModule.getKey(active.id) : "");
+  if (!apiKey && !providersModule.isKeyOptionalProvider(providerKind))
     throw new Error(
       "Enter an API key in AI provider settings for this request.",
     );

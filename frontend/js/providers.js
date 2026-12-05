@@ -89,7 +89,9 @@ export async function getKey(id) {
   if (sessionKeys.has(id)) return sessionKeys.get(id);
   if (memoryKeys.has(id)) return memoryKeys.get(id);
   try {
-    if ((await storage.get(MODE_KEY, "session")) === "passphrase") {
+    const mode = await storage.get(MODE_KEY, "session");
+    const protection = await storage.get("providers.protection", "session");
+    if (mode === "passphrase" || protection === "passphrase") {
       const { loadEncryptedKey } = await import("./key-vault.js");
       const vaultKey = await loadEncryptedKey(id);
       if (vaultKey) {

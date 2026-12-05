@@ -1,5 +1,5 @@
 import { getRoute, routePattern } from './js/router.js';
-import { renderLanding } from './js/views/landing.js?v=20261205-v12';
+import { renderLanding } from './js/views/landing.js?v=20261205-v14';
 import { recordVisit } from './js/api.js';
 import { acquireTabGuard, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261205-v12';
 import * as persistence from './js/storage.js';
@@ -68,7 +68,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261205-v12').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261205-v14').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }

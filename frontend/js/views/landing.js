@@ -33,12 +33,12 @@ export function renderLanding(app) {
           <div class="hero-glow" aria-hidden="true"></div>
           <div class="eyebrow"><span></span> AI-native Gno development</div>
           <h1 id="hero-title">Build smart contracts<br><span>without losing control.</span></h1>
-          <p class="hero-copy">Create, test, audit, and deploy Gno smart contracts in one focused workspace. Gno is the smart contract language of gno.land.</p>
+          <p class="hero-copy">Create, test, "audit", and deploy Gno smart contracts in one focused workspace. Gno is the smart contract language of gno.land.</p>
           <div class="hero-actions">
             <a class="button button-primary" href="#/app"><span>Start building</span><span class="button-arrow" aria-hidden="true">→</span></a>
             <a class="button button-secondary" href="#how-it-works">See how it works</a>
           </div>
-          <p class="hero-wallet-note">Non-custodial: your keys stay in your Adena wallet. Testnet by default.</p>
+          <p class="hero-wallet-note">Non-custodial: your keys stay in your browser cache. Testnet by default.</p>
 
           <figure class="app-preview" aria-hidden="true">
             <div class="preview-sidebar">
@@ -166,7 +166,7 @@ export function renderLanding(app) {
 
         <section class="trust-section" aria-labelledby="trust-title">
           <div><div class="eyebrow"><span></span> Trust and safety</div><h2 id="trust-title">Clear controls, explicit actions.</h2></div>
-          <p>Your keys stay in your Adena wallet. Mainnet switching requires explicit confirmation each time and uses real funds. AI tests and audits assist review, but do not replace a professional audit.</p>
+          <p>Your keys stay in your browser cache. Mainnet switching requires explicit confirmation each time and uses real funds. AI tests and "audits" assist review, but do not replace a professional audit.</p>
         </section>
 
         <section class="cta-section" aria-labelledby="cta-title">
