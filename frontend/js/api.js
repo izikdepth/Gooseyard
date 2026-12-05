@@ -1,5 +1,5 @@
 // All backend communication lives here.
-import { getBackendBaseUrl } from "./config/backend.js";
+import { getBackendBaseUrl } from "./config/backend.js?v=20261205-v13";
 import { getClientId } from "./tab-guard.js";
 
 function clientHeaders() {

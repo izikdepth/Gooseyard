@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -393,6 +395,7 @@ type Server struct {
 	Handler           Handler
 	StreamHandler     StreamHandler
 	AllowedOrigins    []string
+	FrontendDir       string
 	RPCHTTPClient     *http.Client
 	Metrics           *MetricsStore
 	metricsOnce       sync.Once
@@ -527,6 +530,7 @@ func Run(ctx context.Context, addr string, handler Handler) error {
 	// minutes, so the write timeout must comfortably exceed handler time.
 	writeTimeout := time.Duration(envInt("GOOSEYARD_HTTP_WRITE_TIMEOUT_SECONDS", 600)) * time.Second
 	srv := New(handler)
+	srv.FrontendDir = resolveFrontendDir()
 	srv.Metrics = NewMetricsStore(DefaultMetricsPath())
 	server := &http.Server{
 		Addr:              addr,
@@ -581,7 +585,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.URL.Path {
-	case "/", "/health", "/api/health":
+	case "/health", "/api/health":
+		s.handleHealth(w, r)
+		return
+	case "/":
+		if s.FrontendDir != "" && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+			s.serveFrontend(w, r)
+			return
+		}
 		s.handleHealth(w, r)
 		return
 	case "/api/metrics", "/metrics":
@@ -635,8 +646,89 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleChainBalance(w, r)
 			return
 		}
+		if s.FrontendDir != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if s.tryServeFrontendAsset(w, r) {
+				return
+			}
+		}
 		http.NotFound(w, r)
 	}
+}
+
+func resolveFrontendDir() string {
+	candidates := make([]string, 0, 3)
+	if envDir := strings.TrimSpace(os.Getenv("GOOSEYARD_FRONTEND_DIR")); envDir != "" {
+		candidates = append(candidates, envDir)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		for dir := cwd; ; dir = filepath.Dir(dir) {
+			candidates = append(candidates, filepath.Join(dir, "frontend"))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	if exePath, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exePath), "frontend"))
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !info.IsDir() {
+			return dir
+		}
+	}
+	return ""
+}
+
+func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	setNoStoreHeaders(w)
+	http.ServeFile(w, r, filepath.Join(s.FrontendDir, "index.html"))
+}
+
+func (s *Server) tryServeFrontendAsset(w http.ResponseWriter, r *http.Request) bool {
+	urlPath := r.URL.Path
+	if urlPath == "/frontend" {
+		http.Redirect(w, r, "/", http.StatusMovedPermanently)
+		return true
+	}
+	if strings.HasPrefix(urlPath, "/frontend/") {
+		urlPath = strings.TrimPrefix(urlPath, "/frontend")
+	}
+	if urlPath == "/" || urlPath == "" {
+		s.serveFrontend(w, r)
+		return true
+	}
+	cleaned := path.Clean("/" + urlPath)
+	rel := strings.TrimPrefix(cleaned, "/")
+	if rel == "" || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	full := filepath.Join(s.FrontendDir, filepath.FromSlash(rel))
+	rootAbs, err1 := filepath.Abs(s.FrontendDir)
+	fullAbs, err2 := filepath.Abs(full)
+	if err1 != nil || err2 != nil || (fullAbs != rootAbs && !strings.HasPrefix(fullAbs, rootAbs+string(filepath.Separator))) {
+		return false
+	}
+	info, err := os.Stat(fullAbs)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		index := filepath.Join(fullAbs, "index.html")
+		if _, idxErr := os.Stat(index); idxErr != nil {
+			return false
+		}
+		setNoStoreHeaders(w)
+		http.ServeFile(w, r, index)
+		return true
+	}
+	http.ServeFile(w, r, fullAbs)
+	return true
 }
 
 func (s *Server) HandleHealth() http.HandlerFunc {
@@ -657,10 +749,27 @@ func setNoStoreHeaders(w http.ResponseWriter) {
 	w.Header().Set("Expires", "0")
 }
 
+func isSameOrigin(origin, host string) bool {
+	if origin == "" || host == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
+}
+
 func (s *Server) setCORSHeaders(w http.ResponseWriter, r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	w.Header().Set("Vary", "Origin")
 	if origin == "" {
+		return true
+	}
+	if isSameOrigin(origin, r.Host) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, X-Gooseyard-Client")
 		return true
 	}
 	if len(s.AllowedOrigins) == 0 {

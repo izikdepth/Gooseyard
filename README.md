@@ -108,6 +108,21 @@ sudo systemctl enable --now gooseyard.service
 
 No `sudo` is needed while Gooseyard is running. If delegation, the `memory` controller, or the `pids` controller is unavailable, startup fails clearly instead of falling back to an unbounded sandbox. The server moves itself into a child `supervisor` cgroup, enables those controllers on the delegated parent, and creates a sibling cgroup for every run.
 
+## Deploy on Railway
+
+Gooseyard ships with a root [`Dockerfile`](./Dockerfile) and [`railway.toml`](./railway.toml) so Railway builds `./cmd`, compiles `gooseyard-mcp`, bundles Node.js + static assets from `frontend/`, and serves both the UI and API from a single service on `$PORT` with health checks at `/api/health`.
+
+1. Connect the repository to a Railway service (leave **Root Directory** blank at the repo root so Railway uses `railway.toml` and `Dockerfile`).
+2. Generate a public domain in Railway Networking settings (`*.up.railway.app`) — same-origin API requests work automatically with zero `ALLOWED_ORIGINS` or frontend URL configuration.
+3. Add any optional backend environment variables (`GOOSEYARD_BACKEND_KEY`, etc.) and deploy.
+
+### Optional: Separate Frontend Service on Railway
+
+If you host `frontend/` as its own static Railway service instead of using the single container above:
+
+- Set `ALLOWED_ORIGINS=https://<your-frontend-domain>.up.railway.app` on the Go backend service.
+- Point the frontend at your backend service via `<meta name="gooseyard-backend" content="https://<your-backend>.up.railway.app" />` in `frontend/index.html`, the **Settings** view, or `?backend=https://<your-backend>.up.railway.app`.
+
 ## Roadmap
 
 Track progress in the [roadmap](./ROADMAP.md).

@@ -1281,3 +1281,85 @@ func TestDeployPrepareSyncsGnoModAndRejectsMismatchedAddressNamespace(t *testing
 		t.Fatalf("expected mismatched g1 namespace rejection, got %d: %s", res.Code, res.Body.String())
 	}
 }
+
+func TestSameOriginCORSAllowedAndCrossOriginRejected(t *testing.T) {
+	t.Setenv("ALLOWED_ORIGINS", "")
+	server := New(nil)
+
+	sameOriginGet := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	sameOriginGet.Host = "gooseyard-prod.up.railway.app"
+	sameOriginGet.Header.Set("Origin", "https://gooseyard-prod.up.railway.app")
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, sameOriginGet)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on same-origin GET, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://gooseyard-prod.up.railway.app" {
+		t.Fatalf("expected same-origin ACAO header, got %q", got)
+	}
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/api/contracts/generate", nil)
+	preflight.Host = "gooseyard-prod.up.railway.app"
+	preflight.Header.Set("Origin", "https://gooseyard-prod.up.railway.app")
+	preRec := httptest.NewRecorder()
+	server.ServeHTTP(preRec, preflight)
+	if preRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on same-origin preflight, got %d", preRec.Code)
+	}
+	if got := preRec.Header().Get("Access-Control-Allow-Origin"); got != "https://gooseyard-prod.up.railway.app" {
+		t.Fatalf("expected preflight ACAO header, got %q", got)
+	}
+
+	crossOriginPost := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", strings.NewReader(`{}`))
+	crossOriginPost.Host = "gooseyard-prod.up.railway.app"
+	crossOriginPost.Header.Set("Origin", "https://evil.example")
+	crossRec := httptest.NewRecorder()
+	server.ServeHTTP(crossRec, crossOriginPost)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for untrusted cross-origin POST, got %d", crossRec.Code)
+	}
+}
+
+func TestServeFrontendIndexAssetsAndHealth(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><title>Gooseyard</title>"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "js"), 0o755); err != nil {
+		t.Fatalf("mkdir js: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "js", "app.js"), []byte("export const ready = true;\n"), 0o644); err != nil {
+		t.Fatalf("write js/app.js: %v", err)
+	}
+
+	server := New(nil)
+	server.FrontendDir = dir
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	healthRec := httptest.NewRecorder()
+	server.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK || !strings.Contains(healthRec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("expected JSON health response, got %d: %s", healthRec.Code, healthRec.Body.String())
+	}
+
+	rootReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	rootRec := httptest.NewRecorder()
+	server.ServeHTTP(rootRec, rootReq)
+	if rootRec.Code != http.StatusOK || !strings.Contains(rootRec.Body.String(), "<title>Gooseyard</title>") {
+		t.Fatalf("expected frontend index at /, got %d: %s", rootRec.Code, rootRec.Body.String())
+	}
+
+	assetReq := httptest.NewRequest(http.MethodGet, "/js/app.js", nil)
+	assetRec := httptest.NewRecorder()
+	server.ServeHTTP(assetRec, assetReq)
+	if assetRec.Code != http.StatusOK || !strings.Contains(assetRec.Body.String(), "export const ready = true;") {
+		t.Fatalf("expected static asset at /js/app.js, got %d: %s", assetRec.Code, assetRec.Body.String())
+	}
+
+	prefixedReq := httptest.NewRequest(http.MethodGet, "/frontend/js/app.js", nil)
+	prefixedRec := httptest.NewRecorder()
+	server.ServeHTTP(prefixedRec, prefixedReq)
+	if prefixedRec.Code != http.StatusOK || !strings.Contains(prefixedRec.Body.String(), "export const ready = true;") {
+		t.Fatalf("expected static asset at /frontend/js/app.js, got %d: %s", prefixedRec.Code, prefixedRec.Body.String())
+	}
+}

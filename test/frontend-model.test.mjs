@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
+import { getBackendBaseUrl } from '../frontend/js/config/backend.js?v=20261205-v13';
 import {
   packageDirectories,
   packageFiles,
@@ -395,4 +396,59 @@ test('resolveDeployPackagePath rewrites demo/gooseyard namespaces to connected w
     resolveDeployPackagePath('gno.land/r/myhandle/cosmic_vault', addr, 'Cosmic Vault'),
     'gno.land/r/myhandle/cosmic_vault',
   );
+});
+
+test('getBackendBaseUrl resolves same-origin on Railway, localhost:8080 on static dev ports, and meta/query overrides', () => {
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevDoc = globalThis.document;
+  try {
+    globalThis.localStorage = { getItem: () => null };
+    globalThis.document = { querySelector: () => null };
+
+    globalThis.window = {
+      location: { protocol: 'https:', hostname: 'gooseyard.up.railway.app', port: '', search: '' },
+    };
+    assert.equal(getBackendBaseUrl(), '');
+
+    globalThis.window = {
+      location: { protocol: 'http:', hostname: 'localhost', port: '4173', search: '' },
+    };
+    assert.equal(getBackendBaseUrl(), 'http://localhost:8080');
+
+    globalThis.window = {
+      location: {
+        protocol: 'https:',
+        hostname: 'frontend.up.railway.app',
+        port: '',
+        search: '?backend=https://api.up.railway.app/',
+      },
+    };
+    assert.equal(getBackendBaseUrl(), 'https://api.up.railway.app');
+
+    globalThis.window = {
+      location: {
+        protocol: 'https:',
+        hostname: 'frontend.up.railway.app',
+        port: '',
+        search: '?backend=http://insecure.example',
+      },
+    };
+    assert.equal(getBackendBaseUrl(), '');
+
+    globalThis.document = {
+      querySelector: (selector) =>
+        selector === 'meta[name="gooseyard-backend"]'
+          ? { getAttribute: () => 'https://meta-api.up.railway.app/' }
+          : null,
+    };
+    globalThis.window = {
+      location: { protocol: 'https:', hostname: 'frontend.up.railway.app', port: '', search: '' },
+    };
+    assert.equal(getBackendBaseUrl(), 'https://meta-api.up.railway.app');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+    globalThis.document = prevDoc;
+  }
 });

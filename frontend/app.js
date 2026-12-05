@@ -50,10 +50,10 @@ async function renderRoute() {
     }
     const openWorkspace = () => {
       if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261205-v12').then(({ renderWorkspace }) => renderWorkspace(app));
+        import('./js/views/workspace.js?v=20261205-v13').then(({ renderWorkspace }) => renderWorkspace(app));
       } else {
         const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261205-v12').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+        import('./js/views/workspace.js?v=20261205-v13').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
       }
     };
     if (!activeWorkspaceGuard.allowed) {

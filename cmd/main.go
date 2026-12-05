@@ -27,11 +27,15 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	serve := shouldServe(args)
 	health := gooseyardgno.HealthCheck(ctx)
 	if health.Status != "passed" {
-		return fmt.Errorf("Gno sandbox startup health check failed: %s", health.Error)
+		if !serve || strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_SANDBOX")) == "1" {
+			return fmt.Errorf("Gno sandbox startup health check failed: %s", health.Error)
+		}
+		fmt.Fprintf(os.Stderr, "gooseyard: Gno sandbox check unavailable (%s); starting HTTP API with /api/gno/build and /api/gno/test returning unavailable\n", health.Error)
 	}
-	if shouldServe(args) {
+	if serve {
 		return serveHTTP(ctx, args)
 	}
 
@@ -160,6 +164,19 @@ func shouldServe(args []string) bool {
 	return false
 }
 
+func normalizeListenAddr(raw string) string {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return ":8080"
+	}
+	for _, r := range addr {
+		if r < '0' || r > '9' {
+			return addr
+		}
+	}
+	return ":" + addr
+}
+
 func serveHTTP(ctx context.Context, args []string) error {
 	addr := os.Getenv("PORT")
 	if addr == "" {
@@ -187,6 +204,7 @@ func serveHTTP(ctx context.Context, args []string) error {
 		}
 	}
 
+	addr = normalizeListenAddr(addr)
 	fmt.Fprintf(os.Stderr, "starting HTTP API on %s\n", addr)
 	return api.Run(ctx, addr, nil)
 }

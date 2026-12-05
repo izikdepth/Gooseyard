@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+gooseyard-mcp/node_modules
+dist
+tmp
+*.log
+*.out
+test

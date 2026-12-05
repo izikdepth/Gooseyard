@@ -1,6 +1,6 @@
 import { checkBackend, getMetrics } from "../api.js";
 import { renderBrandLogo } from "../tab-guard.js";
-import { getBackendBaseUrl } from "../config/backend.js";
+import { getBackendBaseUrl } from "../config/backend.js?v=20261205-v13";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
 import { renderCreate } from "./create.js?v=20261205-v12";
