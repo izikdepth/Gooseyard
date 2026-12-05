@@ -72,12 +72,63 @@ func envBytes(name string, fallback uint64) (uint64, error) {
 const cgroupMount = "/sys/fs/cgroup"
 
 var (
-	delegatedRootMu sync.Mutex
-	delegatedRoot   string
-	sandboxSemMu    sync.Mutex
-	sandboxSemLimit int
-	sandboxSem      chan struct{}
+	delegatedRootMu    sync.Mutex
+	delegatedRoot      string
+	sandboxSemMu       sync.Mutex
+	sandboxSemLimit    int
+	sandboxSem         chan struct{}
+	rlimitFallbackOnce sync.Once
 )
+
+func isContainerized() bool {
+	return detectContainerized(os.Stat, os.ReadFile, os.Getenv)
+}
+
+func detectContainerized(
+	statFn func(string) (os.FileInfo, error),
+	readFileFn func(string) ([]byte, error),
+	getenvFn func(string) string,
+) bool {
+	if strings.TrimSpace(getenvFn("GOOSEYARD_CONTAINER")) == "1" {
+		return true
+	}
+	for _, envName := range []string{"RAILWAY_ENVIRONMENT", "RAILWAY_SERVICE_ID", "RAILWAY_PROJECT_ID", "container"} {
+		if strings.TrimSpace(getenvFn(envName)) != "" {
+			return true
+		}
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := statFn(marker); err == nil {
+			return true
+		}
+	}
+	if cgData, err := readFileFn("/proc/self/cgroup"); err == nil {
+		if cgPath, parseErr := parseCgroupV2Path(string(cgData)); parseErr == nil && filepath.Clean(cgPath) == "/" {
+			if comm, commErr := readFileFn("/proc/1/comm"); commErr == nil {
+				pid1 := strings.TrimSpace(string(comm))
+				if pid1 != "" && pid1 != "systemd" && pid1 != "init" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func wrapCommandWithRlimits(ctx context.Context, originalArgs []string, timeout time.Duration, disk uint64) *exec.Cmd {
+	cpuSeconds := int(timeout.Seconds()) + 5
+	if cpuSeconds < 10 {
+		cpuSeconds = 10
+	}
+	fsizeBlocks := disk / 512
+	if fsizeBlocks < 2048 {
+		fsizeBlocks = 2048
+	}
+	rlimitScript := `ulimit -c 0 && ulimit -t "$1" && ulimit -f "$2" && shift 2 && exec "$@"`
+	helperArgs := []string{"/bin/sh", "-c", rlimitScript, "gooseyard-rlimit", strconv.Itoa(cpuSeconds), strconv.FormatUint(fsizeBlocks, 10)}
+	helperArgs = append(helperArgs, originalArgs...)
+	return exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+}
 
 func maxConcurrentSandboxes() int {
 	if s := strings.TrimSpace(os.Getenv("GNO_SANDBOX_MAX_CONCURRENT")); s != "" {
@@ -532,15 +583,22 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 
 	cgroupDir, err := createCgroup(memory, defaultProcessLimit)
 	if err != nil {
-		return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
-	}
-	defer cleanupCgroup(cgroupDir)
+		if !isContainerized() || strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_CGROUP")) == "1" {
+			return Result{Status: "failed", Command: command, Error: "sandbox limits unavailable: " + err.Error()}
+		}
+		rlimitFallbackOnce.Do(func() {
+			fmt.Fprintf(os.Stderr, "gooseyard: cgroup v2 delegation unavailable in container (%v); using POSIX rlimit + GOMEMLIMIT sandbox limits\n", err)
+		})
+		cmd = wrapCommandWithRlimits(ctx, append([]string(nil), cmd.Args...), timeout, disk)
+	} else {
+		defer cleanupCgroup(cgroupDir)
 
-	originalArgs := append([]string(nil), cmd.Args...)
-	cgroupScript := `if ! printf '%s\n' "$$" > "$1/cgroup.procs"; then echo 'cannot place sandbox process in delegated cgroup' >&2; exit 125; fi; shift; exec "$@"`
-	helperArgs := []string{"/bin/sh", "-c", cgroupScript, "gooseyard-cgroup", cgroupDir}
-	helperArgs = append(helperArgs, originalArgs...)
-	cmd = exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+		originalArgs := append([]string(nil), cmd.Args...)
+		cgroupScript := `if ! printf '%s\n' "$$" > "$1/cgroup.procs"; then echo 'cannot place sandbox process in delegated cgroup' >&2; exit 125; fi; shift; exec "$@"`
+		helperArgs := []string{"/bin/sh", "-c", cgroupScript, "gooseyard-cgroup", cgroupDir}
+		helperArgs = append(helperArgs, originalArgs...)
+		cmd = exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+	}
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, stderr := &limitedBuffer{limit: outputLimit}, &limitedBuffer{limit: outputLimit}

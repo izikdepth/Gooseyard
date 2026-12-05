@@ -302,3 +302,91 @@ func TestPrepareSandboxGnoHomeMergesVendoredAndHostSharedCaches(t *testing.T) {
 		t.Fatalf("expected host shared pkgb to be ported, got %q err=%v", gotB, err)
 	}
 }
+
+func TestDetectContainerized(t *testing.T) {
+	noStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	noRead := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	emptyEnv := func(string) string { return "" }
+
+	if detectContainerized(noStat, noRead, emptyEnv) {
+		t.Fatal("host environment without container markers should return false")
+	}
+
+	if !detectContainerized(noStat, noRead, func(k string) string {
+		if k == "RAILWAY_ENVIRONMENT" {
+			return "production"
+		}
+		return ""
+	}) {
+		t.Fatal("RAILWAY_ENVIRONMENT should detect container")
+	}
+
+	if !detectContainerized(func(p string) (os.FileInfo, error) {
+		if p == "/.dockerenv" {
+			return nil, nil
+		}
+		return nil, os.ErrNotExist
+	}, noRead, emptyEnv) {
+		t.Fatal("/.dockerenv should detect container")
+	}
+
+	if !detectContainerized(noStat, func(p string) ([]byte, error) {
+		switch p {
+		case "/proc/self/cgroup":
+			return []byte("0::/\n"), nil
+		case "/proc/1/comm":
+			return []byte("gooseyard\n"), nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	}, emptyEnv) {
+		t.Fatal("root cgroup with non-systemd PID 1 should detect container")
+	}
+
+	if detectContainerized(noStat, func(p string) ([]byte, error) {
+		switch p {
+		case "/proc/self/cgroup":
+			return []byte("0::/\n"), nil
+		case "/proc/1/comm":
+			return []byte("systemd\n"), nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	}, emptyEnv) {
+		t.Fatal("host systemd PID 1 should not be misdetected as container")
+	}
+}
+
+func TestWrapCommandWithRlimitsAndRequireCgroup(t *testing.T) {
+	cmd := wrapCommandWithRlimits(context.Background(), []string{"/bin/sh", "-c", "echo rlimit-ok"}, 30*time.Second, defaultDiskLimit)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("wrapCommandWithRlimits failed: %v (output: %s)", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "rlimit-ok" {
+		t.Fatalf("unexpected rlimit wrapper output: %q", out)
+	}
+
+	if binary, resolveErr := resolveGnoBinary(); resolveErr == nil && binary != "" {
+		gnoCmd := wrapCommandWithRlimits(context.Background(), []string{binary, "version"}, 10*time.Second, defaultDiskLimit)
+		if gnoOut, gnoErr := gnoCmd.CombinedOutput(); gnoErr != nil {
+			t.Fatalf("gno version under rlimit wrapper failed: %v (output: %s)", gnoErr, gnoOut)
+		}
+	}
+
+	t.Setenv("GOOSEYARD_CONTAINER", "1")
+	t.Setenv("GOOSEYARD_REQUIRE_CGROUP", "1")
+	t.Setenv("GOOSEYARD_CGROUP_ROOT", "")
+	t.Setenv("GNO_CGROUP_ROOT", "")
+	fakeGnoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fakeGnoRoot, "gnovm", "stdlibs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GNOROOT", fakeGnoRoot)
+	if binary, resolveErr := resolveGnoBinary(); resolveErr == nil && binary != "" {
+		res := runSandboxed(context.Background(), 10*time.Second, t.TempDir(), binary, "version")
+		if res.Status != "failed" || !strings.Contains(res.Error, "sandbox limits unavailable:") {
+			t.Fatalf("expected strict cgroup failure when GOOSEYARD_REQUIRE_CGROUP=1, got status=%s error=%q", res.Status, res.Error)
+		}
+	}
+}
