@@ -1,5 +1,5 @@
 import { getMetrics } from '../api.js';
-import { renderBrandLogo } from '../tab-guard.js';
+import { renderBrandLogo } from '../tab-guard.js?v=20261205-v11';
 
 function formatStat(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
@@ -44,7 +44,7 @@ export function renderLanding(app) {
             <div class="preview-sidebar">
               <div class="preview-brand"><span class="brand-mark mini" aria-hidden="true">${renderBrandLogo({ mini: true })}</span><strong>Gooseyard</strong></div>
               <span class="preview-label">Projects</span>
-              <div class="preview-project active"><span class="project-dot"></span><span>Cosmic Vault</span></div>
+              <div class="preview-project active"><span class="project-dot"></span><span>Goose</span></div>
               <div class="preview-project"><span class="project-dot"></span><span>Gno Faucet</span></div>
               <div class="preview-project"><span class="project-dot"></span><span>Ticket Realm</span></div>
             </div>
@@ -177,14 +177,51 @@ export function renderLanding(app) {
         </section>
       </main>
 
-      <footer class="site-footer">
-        <p class="footer-credit">
-          Brought to you by &lt;IZIK/&gt;&deg; in collaboration with
-          <a href="https://cosmicbull.net" target="_blank" rel="noopener noreferrer">CosmicBull</a>
-          and
-          <a href="https://quavence.com" target="_blank" rel="noopener noreferrer">Quavence</a>
-          — © 2026
-        </p>
+      <footer class="site-footer" aria-label="Footer">
+        <div class="footer-top">
+          <div class="footer-brand-col">
+            <a class="brand" href="#/" aria-label="Gooseyard home">
+              <span class="brand-mark" aria-hidden="true">${renderBrandLogo()}</span><span>Gooseyard</span>
+            </a>
+            <p class="footer-tagline">AI-native workspace for building, testing, auditing, and deploying Gno smart contracts.</p>
+            <div class="footer-community">
+              <a class="community-pill" href="https://t.me/gooseyard_app" target="_blank" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.5 4.2L2.9 11.4c-1.3.5-1.3 1.2-.2 1.6l4.7 1.5 11-6.9c.5-.3 1-.1.6.2l-8.9 8-.3 4.8c.5 0 .7-.2 1-.5l2.3-2.2 4.8 3.5c.9.5 1.5.2 1.7-.8l3.1-14.7c.3-1.3-.5-1.9-1.2-1.7z"/></svg>
+                <span>Join Telegram community</span>
+                <span class="link-arrow" aria-hidden="true">↗</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="footer-links-col">
+            <span class="footer-col-label">Partner</span>
+            <a class="partner-card" href="https://quavence.com" target="_blank" rel="noopener noreferrer">
+              <picture class="partner-logo-wrap">
+                <source srcset="assets/quavence-partner-64.webp" type="image/webp" />
+                <img class="partner-logo-img" src="assets/quavence_partner.jpg" alt="" width="32" height="32" loading="lazy" decoding="async" />
+              </picture>
+              <span class="partner-meta">
+                <strong>Quavence</strong>
+                <small>quavence.com</small>
+              </span>
+              <span class="link-arrow" aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <nav class="footer-nav-col" aria-label="Footer links">
+            <span class="footer-col-label">Links</span>
+            <ul class="footer-links" role="list">
+              <li><a href="#features">Features</a></li>
+              <li><a href="#how-it-works">How it works</a></li>
+              <li><a href="#/app">Open workspace</a></li>
+              <li><a href="https://t.me/gooseyard_app" target="_blank" rel="noopener noreferrer">Community (Telegram)</a></li>
+            </ul>
+          </nav>
+        </div>
+
+        <div class="footer-bottom">
+          <p class="footer-credit">© 2026 Gooseyard</p>
+        </div>
       </footer>
     </div>
   `;

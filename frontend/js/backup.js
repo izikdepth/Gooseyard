@@ -1,6 +1,6 @@
 // Creates, validates, and restores Gooseyard JSON backups.
 import * as storage from './storage.js';
-import * as providers from './providers.js?v=20261205-v9';
+import * as providers from './providers.js?v=20261205-v12';
 
 export async function createBackup(includeKeys) {
   const providerItems = await storage.get('providers.list', []);

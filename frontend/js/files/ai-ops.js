@@ -7,7 +7,7 @@ import {
   deleteFile,
   renamePath,
   getFile,
-} from "./model.js?v=20261205-v9";
+} from "./model.js?v=20261205-v12";
 
 export function adaptLegacyGeneration(result) {
   // TODO(BACKEND): remove this adapter once /api/contracts/generate returns { operations: [...] }.

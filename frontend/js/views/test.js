@@ -1,8 +1,8 @@
-import { testContract, buildContract } from "../api.js?v=20261205-v9";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v9";
+import { testContract, buildContract } from "../api.js?v=20261205-v12";
+import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261205-v9";
+import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261205-v12";
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);

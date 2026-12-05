@@ -1,9 +1,9 @@
-import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261205-v9";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v9";
+import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261205-v12";
+import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v9";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
 import {
   getAddressExplorerUrl,
   getNetwork,

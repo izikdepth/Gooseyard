@@ -225,7 +225,7 @@ export function chat(payload) {
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [{ providers }, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js?v=20261205-v9"),
+    import("./providers.js?v=20261205-v12"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);

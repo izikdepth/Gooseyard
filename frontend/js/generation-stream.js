@@ -1,5 +1,5 @@
 import * as storage from "./storage.js";
-import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js?v=20261205-v9";
+import { ensureTree, validatePath, validateProject, upsertFile, deletePath, renamePath, getFile } from "./files/model.js?v=20261205-v12";
 
 // Tracks only genuinely in-flight AI generation requests in this browser tab.
 // Persisted or orphaned `status === "generating"` drafts without an active entry
