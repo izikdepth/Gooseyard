@@ -68,28 +68,6 @@ export function checkBackend() {
   return request("/api/health");
 }
 
-export function getMetrics() {
-  return request("/api/metrics");
-}
-
-export function recordVisit() {
-  const clientId = getClientId();
-  return request("/api/metrics/visit", {
-    method: "POST",
-    body: JSON.stringify({ client_id: clientId }),
-  });
-}
-
-export function recordDeployMetric(payload) {
-  return request("/api/metrics/deploy", {
-    method: "POST",
-    body: JSON.stringify({
-      ...payload,
-      client_id: getClientId(),
-    }),
-  });
-}
-
 export function generateContract(payload) {
   return request("/api/contracts/generate", {
     method: "POST",

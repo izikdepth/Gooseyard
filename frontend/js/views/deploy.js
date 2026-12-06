@@ -1,4 +1,4 @@
-import { prepareDeploy, estimateFee, getBalance, getTx, recordDeployMetric } from "../api.js?v=20261205-v12";
+import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js?v=20261207-v17";
 import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
@@ -681,13 +681,6 @@ export function renderDeploy(container, project) {
     project.deployHistory = history.slice(0, 50);
     project.updatedAt = Date.now();
     await storage.projects.save(project);
-    const chainId = getNetwork(record.network).chainId;
-    recordDeployMetric({
-      network: chainId,
-      package_path: record.packagePath || "",
-      tx_hash: record.txHash || "",
-      creator: record.address || "",
-    }).catch(() => {});
   }
 
   async function saveFailedDeploy(project, record) {
@@ -698,13 +691,6 @@ export function renderDeploy(container, project) {
     project.deployHistory = history.slice(0, 50);
     project.updatedAt = Date.now();
     await storage.projects.save(project);
-    const chainId = getNetwork(record.network).chainId;
-    recordDeployMetric({
-      network: chainId,
-      package_path: record.packagePath || "",
-      tx_hash: record.txHash || "",
-      creator: record.address || "",
-    }).catch(() => {});
   }
 }
 

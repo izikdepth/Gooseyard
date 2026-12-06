@@ -397,9 +397,6 @@ type Server struct {
 	AllowedOrigins    []string
 	FrontendDir       string
 	RPCHTTPClient     *http.Client
-	Metrics           *MetricsStore
-	metricsOnce       sync.Once
-	defaultMetrics    *MetricsStore
 	generateMu        sync.Mutex
 	generateHits      map[string][]time.Time
 	apiLimitMu        sync.Mutex
@@ -531,7 +528,6 @@ func Run(ctx context.Context, addr string, handler Handler) error {
 	writeTimeout := time.Duration(envInt("GOOSEYARD_HTTP_WRITE_TIMEOUT_SECONDS", 600)) * time.Second
 	srv := New(handler)
 	srv.FrontendDir = resolveFrontendDir()
-	srv.Metrics = NewMetricsStore(DefaultMetricsPath())
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           srv,
@@ -594,15 +590,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleHealth(w, r)
-		return
-	case "/api/metrics", "/metrics":
-		s.handleMetrics(w, r)
-		return
-	case "/api/metrics/visit":
-		s.handleMetricsVisit(w, r)
-		return
-	case "/api/metrics/deploy":
-		s.handleMetricsDeploy(w, r)
 		return
 	case "/api/chat", "/chat":
 		s.handleChat(w, r)
@@ -906,9 +893,6 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		SubmittedAt: time.Now().UTC(),
 	}
 
-	s.recordActiveUserFromRequest(r, req.Sender)
-	s.metricsStore().RecordDeploy(network, "")
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(resp)
@@ -947,7 +931,6 @@ func (s *Server) handleGenerateContract(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer releaseSlot()
-	s.recordActiveUserFromRequest(r, "")
 
 	var req ContractGenerationRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -1219,7 +1202,6 @@ func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Reque
 	if autoTest {
 		testResult = runAutoTestOperations(r.Context(), packagePath, operations)
 	}
-	s.metricsStore().RecordGeneration()
 	writeSSE(w, "done", map[string]any{
 		"status":       "generated",
 		"package_path": packagePath,
@@ -1269,7 +1251,6 @@ func (s *Server) handleFixContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseSlot()
-	s.recordActiveUserFromRequest(r, "")
 
 	var req ContractFixRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -1488,7 +1469,6 @@ func (s *Server) processGeneration(w http.ResponseWriter, r *http.Request, req C
 	if autoTest && len(operations) > 0 {
 		contractResponse.Test = runAutoTestOperations(r.Context(), packagePath, operations)
 	}
-	s.metricsStore().RecordGeneration()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -1547,7 +1527,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseSlot()
-	s.recordActiveUserFromRequest(r, "")
 	resp, err := s.Handler(r.Context(), req)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -2052,7 +2031,6 @@ func (s *Server) decodeGnoExecution(w http.ResponseWriter, r *http.Request) (Gno
 		http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
 		return GnoExecutionRequest{}, false
 	}
-	s.recordActiveUserFromRequest(r, "")
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = "gooseyard-contract"
 	}

@@ -1,10 +1,4 @@
-import { getMetrics } from '../api.js';
 import { renderBrandLogo } from '../tab-guard.js?v=20261205-v11';
-
-function formatStat(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  return value.toLocaleString();
-}
 
 export function renderLanding(app) {
   app.innerHTML = `
@@ -87,35 +81,6 @@ export function renderLanding(app) {
           </figure>
         </section>
 
-        <section class="metrics-section" id="metrics" aria-labelledby="metrics-title">
-          <div class="metrics-header">
-            <div><div class="eyebrow"><span></span> Live ecosystem activity</div><h2 id="metrics-title">Built and shipped on Gooseyard</h2></div>
-            <p class="metrics-status" id="metrics-updated">Connecting to telemetry…</p>
-          </div>
-          <div class="metrics-grid" role="list">
-            <article class="metric-card" role="listitem">
-              <span class="metric-label">Contracts deployed</span>
-              <strong class="metric-value" id="metric-deployed">—</strong>
-              <span class="metric-sub" id="metric-deployed-split">onyx-1 · gnoland-1</span>
-            </article>
-            <article class="metric-card" role="listitem">
-              <span class="metric-label">Daily active users</span>
-              <strong class="metric-value" id="metric-dau">—</strong>
-              <span class="metric-sub">Active today (UTC)</span>
-            </article>
-            <article class="metric-card" role="listitem">
-              <span class="metric-label">Weekly active users</span>
-              <strong class="metric-value" id="metric-wau">—</strong>
-              <span class="metric-sub">Trailing 7 days</span>
-            </article>
-            <article class="metric-card" role="listitem">
-              <span class="metric-label">Total builders</span>
-              <strong class="metric-value" id="metric-total-users">—</strong>
-              <span class="metric-sub" id="metric-generated-sub">All-time unique users</span>
-            </article>
-          </div>
-        </section>
-
         <section class="workflow-section" id="how-it-works" aria-labelledby="workflow-title">
           <div class="section-heading">
             <div><div class="eyebrow"><span></span> Continuous workflow</div><h2 id="workflow-title">How it works</h2></div>
@@ -150,12 +115,43 @@ export function renderLanding(app) {
             </div>
             <svg class="workflow-loop-back" viewBox="0 0 1120 90" aria-hidden="true" preserveAspectRatio="none"><path d="M812 70 C600 88 320 88 275 50"/><path d="M275 50 l10 2 -4 9"/></svg>
           </div>
+          <div class="workflow-engine" aria-labelledby="workflow-engine-title">
+            <div class="workflow-engine-head">
+              <div class="eyebrow" id="workflow-engine-title"><span></span> AI context pipeline</div>
+              <p>Goose Indexer and Goose MCP feed structured Gno code context directly into Create, Audit, and Fix.</p>
+            </div>
+            <div class="workflow-pipeline">
+              <article class="workflow-pipeline-card">
+                <div class="workflow-pipeline-meta">
+                  <h3>Goose Indexer</h3>
+                  <span class="workflow-step-badge">01 · Indexing</span>
+                </div>
+                <p>Indexes, structures, and retrieves Gno functions to make AI coding fast and efficient.</p>
+                <a class="workflow-repo-link" href="https://github.com/izikdepth/gooseyard-indexer" target="_blank" rel="noopener noreferrer">
+                  <span>izikdepth/gooseyard-indexer</span>
+                  <span class="link-arrow" aria-hidden="true">↗</span>
+                </a>
+              </article>
+              <span class="workflow-arrow workflow-pipeline-arrow" aria-hidden="true">→</span>
+              <article class="workflow-pipeline-card">
+                <div class="workflow-pipeline-meta">
+                  <h3>Goose MCP</h3>
+                  <span class="workflow-step-badge">02 · MCP delivery</span>
+                </div>
+                <p>The Model Context Protocol layer that supplies the AI with the functions and data retrieved from Goose Indexer.</p>
+                <a class="workflow-repo-link" href="https://github.com/izikdepth/gooseyard-mcp" target="_blank" rel="noopener noreferrer">
+                  <span>izikdepth/gooseyard-mcp</span>
+                  <span class="link-arrow" aria-hidden="true">↗</span>
+                </a>
+              </article>
+            </div>
+          </div>
         </section>
 
         <section class="feature-section" id="features" aria-labelledby="features-title">
           <div class="section-heading"><div><div class="eyebrow"><span></span> The workspace</div><h2 id="features-title">Features</h2></div><p>Focused tools for a single Gno development loop.</p></div>
           <div class="bento-grid">
-            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 013 3L8 18l-4 1 1-4z"/></svg></div><h3>AI generation</h3><p>Describe a contract and generate editable Gno source.</p><div class="feature-example">“A vault for GNOT deposits”</div></article>
+            <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 013 3L8 18l-4 1 1-4z"/></svg></div><h3>AI generation</h3><p>Describe a contract and generate editable Gno source.</p><div class="feature-example">Grounded by Goose Indexer &amp; Goose MCP</div></article>
             <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg></div><h3>Test results</h3><p>Run tests and inspect pass/fail status and logs.</p><div class="feature-example">Pass/fail plus command output</div></article>
             <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4"/></svg></div><h3>Click-to-line audit</h3><p>Review findings and jump to their source line.</p><div class="feature-example">Severity and line anchor</div></article>
             <article class="feature-card"><div class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 010 5.4l-5 5a4 4 0 01-5.4-5.4l1.4-1.4M9.3 17.7a4 4 0 010-5.4l5-5a4 4 0 015.4 5.4l-1.4 1.4"/></svg></div><h3>Fix with AI</h3><p>Send a finding back for a proposed source fix.</p><div class="feature-example">Review before applying</div></article>
@@ -214,6 +210,8 @@ export function renderLanding(app) {
               <li><a href="#features">Features</a></li>
               <li><a href="#how-it-works">How it works</a></li>
               <li><a href="#/app">Open workspace</a></li>
+              <li><a href="https://github.com/izikdepth/gooseyard-indexer" target="_blank" rel="noopener noreferrer">Goose Indexer</a></li>
+              <li><a href="https://github.com/izikdepth/gooseyard-mcp" target="_blank" rel="noopener noreferrer">Goose MCP</a></li>
               <li><a href="https://t.me/gooseyard_app" target="_blank" rel="noopener noreferrer">Community (Telegram)</a></li>
             </ul>
           </nav>
@@ -282,25 +280,4 @@ export function renderLanding(app) {
       target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     });
   });
-
-  async function refreshLandingMetrics() {
-    if (document.visibilityState === 'hidden') return;
-    try {
-      const data = await getMetrics();
-      if (!app.querySelector('#metric-deployed')) return;
-      app.querySelector('#metric-deployed').textContent = formatStat(data.contracts_deployed);
-      app.querySelector('#metric-dau').textContent = formatStat(data.daily_active_users);
-      app.querySelector('#metric-wau').textContent = formatStat(data.weekly_active_users);
-      app.querySelector('#metric-total-users').textContent = formatStat(data.total_users);
-      const onyx = data.contracts_deployed_by_network?.['onyx-1'] ?? 0;
-      const mainnet = data.contracts_deployed_by_network?.['gnoland-1'] ?? 0;
-      app.querySelector('#metric-deployed-split').textContent = `${formatStat(onyx)} onyx-1 · ${formatStat(mainnet)} gnoland-1`;
-      app.querySelector('#metric-generated-sub').textContent = `${formatStat(data.contracts_generated ?? 0)} contracts generated`;
-      app.querySelector('#metrics-updated').textContent = 'Live API telemetry';
-    } catch {
-      const statusEl = app.querySelector('#metrics-updated');
-      if (statusEl) statusEl.textContent = 'Offline — start backend for live metrics';
-    }
-  }
-  refreshLandingMetrics();
 }

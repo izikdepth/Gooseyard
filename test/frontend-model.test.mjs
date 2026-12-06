@@ -508,3 +508,14 @@ test('workspace settings open in a top-layer side panel while keeping dedicated 
   assert.match(layoutCss, /transition-behavior:\s*allow-discrete/);
   assert.match(layoutCss, /dialog\.settings-drawer:modal\s*\{[^}]*overscroll-behavior:\s*contain/);
 });
+
+test('landing How it works section showcases Goose Indexer and Goose MCP with repo links', () => {
+  const landingSource = fs.readFileSync(new URL('../frontend/js/views/landing.js', import.meta.url), 'utf8');
+  const styleCss = fs.readFileSync(new URL('../frontend/style.css', import.meta.url), 'utf8');
+
+  assert.ok(landingSource.includes('Goose Indexer'));
+  assert.ok(landingSource.includes('Goose MCP'));
+  assert.ok(landingSource.includes('https://github.com/izikdepth/gooseyard-indexer'));
+  assert.ok(landingSource.includes('https://github.com/izikdepth/gooseyard-mcp'));
+  assert.match(styleCss, /\.workflow-pipeline\s*\{/);
+});

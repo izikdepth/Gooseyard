@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"Gooseyard/gno"
 	"Gooseyard/llm"
@@ -845,68 +844,6 @@ func TestUntrustedDataBoundaryNeutralizesInjectedAbortDirectives(t *testing.T) {
 	}
 	if !strings.Contains(built, `nonce="`) {
 		t.Fatalf("expected nonce-bounded untrusted_data block in prompt: %s", built)
-	}
-}
-
-func TestMetricsTrackingPersistenceAndEndpoints(t *testing.T) {
-	metricsFile := filepath.Join(t.TempDir(), "metrics.json")
-	currentTime := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-
-	store := NewMetricsStore(metricsFile)
-	store.nowFn = func() time.Time { return currentTime }
-
-	// Day -3: alice and bob active.
-	currentTime = currentTime.AddDate(0, 0, -3)
-	store.RecordUser("alice")
-	store.RecordUser("bob")
-
-	// Day 0 (today): alice returns and carol joins -> DAU=2, WAU=3 (distinct), Total=3.
-	currentTime = currentTime.AddDate(0, 0, 3)
-	store.RecordUser("alice")
-	store.RecordUser("carol")
-	store.RecordDeploy("gnoland-1", "tx-1")
-	store.RecordDeploy("gnoland-1", "tx-1") // Duplicate tx_hash must not double-count.
-	store.RecordDeploy("onyx-1", "tx-2")
-
-	// Reload from disk and verify counts survive restart.
-	reloaded := NewMetricsStore(metricsFile)
-	reloaded.nowFn = func() time.Time { return currentTime }
-
-	server := New(nil)
-	server.Metrics = reloaded
-
-	visitReq := httptest.NewRequest(http.MethodPost, "/api/metrics/visit", strings.NewReader(`{"client_id":"dave"}`))
-	visitRes := httptest.NewRecorder()
-	server.ServeHTTP(visitRes, visitReq)
-	if visitRes.Code != http.StatusOK {
-		t.Fatalf("visit returned %d: %s", visitRes.Code, visitRes.Body.String())
-	}
-
-	deployReq := httptest.NewRequest(http.MethodPost, "/api/metrics/deploy", strings.NewReader(`{"network":"onyx-1","package_path":"gno.land/r/demo/vault","tx_hash":"tx-3","creator":"g1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq","client_id":"dave"}`))
-	deployRes := httptest.NewRecorder()
-	server.ServeHTTP(deployRes, deployReq)
-	if deployRes.Code != http.StatusOK {
-		t.Fatalf("metrics deploy returned %d: %s", deployRes.Code, deployRes.Body.String())
-	}
-
-	getReq := httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
-	getRes := httptest.NewRecorder()
-	server.ServeHTTP(getRes, getReq)
-	if getRes.Code != http.StatusOK {
-		t.Fatalf("GET /api/metrics returned %d: %s", getRes.Code, getRes.Body.String())
-	}
-	var summary MetricsSummary
-	if err := json.Unmarshal(getRes.Body.Bytes(), &summary); err != nil {
-		t.Fatalf("decode summary: %v", err)
-	}
-	if summary.ContractsDeployed != 3 {
-		t.Fatalf("expected 3 contracts deployed, got %d", summary.ContractsDeployed)
-	}
-	if summary.ContractsDeployedByNetwork["onyx-1"] != 2 || summary.ContractsDeployedByNetwork["gnoland-1"] != 1 {
-		t.Fatalf("unexpected network deploy breakdown: %#v", summary.ContractsDeployedByNetwork)
-	}
-	if summary.DailyActiveUsers != 3 || summary.WeeklyActiveUsers != 4 || summary.TotalUsers != 4 {
-		t.Fatalf("unexpected user counts (want DAU=3 WAU=4 Total=4): %#v", summary)
 	}
 }
 

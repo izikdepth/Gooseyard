@@ -1,15 +1,11 @@
 import { getRoute, routePattern } from './js/router.js';
-import { renderLanding } from './js/views/landing.js?v=20261205-v14';
-import { recordVisit } from './js/api.js';
+import { renderLanding } from './js/views/landing.js?v=20261207-v17';
 import { acquireTabGuard, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261205-v12';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
 
 await persistence.initialize();
-if (document.visibilityState !== 'hidden') {
-  recordVisit().catch(() => {});
-}
 
 let activeWorkspaceGuard = null;
 
