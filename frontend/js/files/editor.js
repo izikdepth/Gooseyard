@@ -42,6 +42,8 @@ export class ProjectEditor {
     const current = this.activeFile && files.find((file) => file.path === this.activeFile.path);
     if (current) {
       if (current !== this.activeFile) this.activeFile = current;
+      const breadcrumb = this.container.querySelector("#breadcrumb-bar");
+      if (breadcrumb) breadcrumb.textContent = current.path;
       this.renderTabs();
       return;
     }
@@ -53,6 +55,12 @@ export class ProjectEditor {
     }
     this.activeFile = null;
     this.isPreviewing = false;
+    const breadcrumb = this.container.querySelector("#breadcrumb-bar");
+    if (breadcrumb) {
+      breadcrumb.textContent = this.project.tree.files.length
+        ? "Select a file from the Explorer or press Ctrl/Cmd+P"
+        : "";
+    }
     if (this.editor) {
       this.editor.setModel(this.monaco.editor.createModel("", "plaintext"));
       this.editor.updateOptions({ readOnly: true });
@@ -97,6 +105,8 @@ export class ProjectEditor {
     this.activeFile = file;
     for (const tab of this.project.tree.openTabs || [])
       tab.active = tab.path === file.path;
+    const breadcrumb = this.container.querySelector("#breadcrumb-bar");
+    if (breadcrumb) breadcrumb.textContent = file.path;
     const host = this.container.querySelector(".monaco-host");
     if (!host) return;
     if (!this.editor) {

@@ -24,6 +24,7 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js?v=20261205-v12";
 import { icon, shortcutLabel } from "../icons.js";
+import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
 import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261205-v12";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
@@ -82,40 +83,77 @@ export async function renderWorkspace(app, projectId) {
   title.textContent = project.name;
   document.title = `${project.name} — Gooseyard`;
 
-  renderProjectList(projects, project.id);
+  renderProjectList(projects, project.id, {
+    onRename: (target, nameEl) => renameProject(target, nameEl),
+    onDelete: (target) => deleteProject(target),
+  });
 
   document
     .querySelector("#project-title")
-    .addEventListener("dblclick", () => renameProject(project));
+    .addEventListener("dblclick", () => renameProject(project, title));
   document.querySelector("#new-project").addEventListener("click", () => {
-    const name = window.prompt("Project name", "Untitled contract");
-    if (name === null) return;
-    const newProject = createProject(name);
-    projects.push(newProject);
-    storage.projects.save(newProject).catch(() => {});
-    navigate(`/app/project/${newProject.id}`);
+    const list = document.querySelector("#project-list");
+    if (!list) return;
+    const draft = document.createElement("div");
+    draft.className = "project-item active";
+    const dot = document.createElement("span");
+    dot.className = "project-icon";
+    const label = document.createElement("span");
+    label.className = "project-name";
+    draft.append(dot, label);
+    list.prepend(draft);
+    startInlineEdit({
+      target: label,
+      initialValue: "Untitled contract",
+      ariaLabel: "New project name",
+      allowUnchanged: true,
+      onCancel: () => draft.remove(),
+      onCommit: async (name) => {
+        draft.remove();
+        const newProject = createProject(name);
+        projects.push(newProject);
+        await storage.projects.save(newProject).catch(() => {});
+        navigate(`/app/project/${newProject.id}`);
+        return true;
+      },
+    });
   });
   document.querySelector("#new-project")?.append(icon("plus", 16));
 
-  document.querySelector("#project-menu").addEventListener("click", (event) => {
-    const menu = document.querySelector("#project-actions-menu");
+  const projectMenuBtn = document.querySelector("#project-menu");
+  const projectMenu = document.querySelector("#project-actions-menu");
+  projectMenuBtn.addEventListener("click", (event) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    menu.style.top = `${rect.bottom + 6}px`;
-    menu.style.right = "18px";
-    menu.hidden = false;
+    projectMenu.style.top = `${rect.bottom + 6}px`;
+    projectMenu.style.right = "18px";
+    projectMenu.hidden = !projectMenu.hidden;
   });
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!projectMenu.hidden && !projectMenu.contains(event.target) && !projectMenuBtn.contains(event.target)) {
+        projectMenu.hidden = true;
+      }
+    },
+    { signal: listenerSignal },
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && !projectMenu.hidden) projectMenu.hidden = true;
+    },
+    { signal: listenerSignal },
+  );
 
-  document
-    .querySelector("#project-actions-menu")
-    .addEventListener("click", (event) => {
-      const action = event.target.dataset.action;
-      if (!action) return;
-      event.currentTarget.hidden = true;
-      if (action === "rename") renameProject(project);
-      if (action === "delete") deleteProject(project);
-      if (action === "undo-ai")
-        window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
-    });
+  projectMenu.addEventListener("click", (event) => {
+    const action = event.target.dataset.action;
+    if (!action) return;
+    event.currentTarget.hidden = true;
+    if (action === "rename") renameProject(project, title);
+    if (action === "delete") deleteProject(project);
+    if (action === "undo-ai")
+      window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
+  });
 
   document.querySelectorAll(".stage-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -445,14 +483,31 @@ export async function renderWorkspace(app, projectId) {
       document.querySelector("#workspace-sidebar").classList.add("open"),
     );
 
-  function renameProject(target) {
-    const name = window.prompt("Rename project", target.name);
-    if (!name || !name.trim()) return;
-    target.name = name.trim();
-    target.updatedAt = Date.now();
-    storage.projects.save(target).catch(() => {});
-    title.textContent = target.name;
-    renderProjectList(projects, target.id);
+  function renameProject(target, targetElement) {
+    const sidebarLabel = document.querySelector(
+      `.project-item[data-project-id="${CSS.escape(target.id)}"] .project-name`,
+    );
+    const editTarget = targetElement || (target.id === project.id ? title : sidebarLabel);
+    if (!editTarget) return;
+    startInlineEdit({
+      target: editTarget,
+      initialValue: target.name,
+      ariaLabel: "Rename project",
+      onCommit: async (nextName) => {
+        target.name = nextName;
+        target.updatedAt = Date.now();
+        await storage.projects.save(target).catch(() => {});
+        if (target.id === project.id) {
+          title.textContent = target.name;
+          document.title = `${target.name} — Gooseyard`;
+        }
+        renderProjectList(projects, project.id, {
+          onRename: (item, nameEl) => renameProject(item, nameEl),
+          onDelete: (item) => deleteProject(item),
+        });
+        return true;
+      },
+    });
   }
 
   function deleteProject(target) {
@@ -559,18 +614,99 @@ export async function renderWorkspace(app, projectId) {
   }
 }
 
-function renderProjectList(projects, activeId) {
+function renderProjectList(projects, activeId, handlers = {}) {
   const list = document.querySelector("#project-list");
   list.innerHTML = "";
+  let sidebarMenuController = null;
+  const closeSidebarProjectMenu = () => {
+    sidebarMenuController?.abort();
+    sidebarMenuController = null;
+    document.querySelector("#sidebar-project-menu")?.remove();
+  };
+
+  function openSidebarProjectMenu(event, project, nameEl) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeSidebarProjectMenu();
+    sidebarMenuController = new AbortController();
+    const menu = document.createElement("div");
+    menu.id = "sidebar-project-menu";
+    menu.className = "context-menu";
+    menu.setAttribute("role", "menu");
+
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.setAttribute("role", "menuitem");
+    renameBtn.textContent = "Rename";
+    renameBtn.addEventListener("click", () => {
+      closeSidebarProjectMenu();
+      handlers.onRename?.(project, nameEl);
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.setAttribute("role", "menuitem");
+    deleteBtn.className = "danger";
+    deleteBtn.textContent = "Delete";
+    deleteBtn.addEventListener("click", () => {
+      closeSidebarProjectMenu();
+      handlers.onDelete?.(project);
+    });
+
+    menu.append(renameBtn, deleteBtn);
+    document.body.append(menu);
+    const rect = event.currentTarget.getBoundingClientRect();
+    menu.style.left = `${Math.min(rect.right, window.innerWidth - 180)}px`;
+    menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 120)}px`;
+
+    window.setTimeout(() => {
+      if (!menu.isConnected) return;
+      document.addEventListener(
+        "pointerdown",
+        (pointerEvent) => {
+          if (!menu.contains(pointerEvent.target)) closeSidebarProjectMenu();
+        },
+        { signal: sidebarMenuController.signal },
+      );
+    }, 0);
+    document.addEventListener(
+      "keydown",
+      (keyEvent) => {
+        if (keyEvent.key === "Escape") closeSidebarProjectMenu();
+      },
+      { signal: sidebarMenuController.signal },
+    );
+  }
+
   projects.forEach((project) => {
     const link = document.createElement("a");
     link.className = `project-item${project.id === activeId ? " active" : ""}`;
+    link.dataset.projectId = project.id;
     link.href = `#/app/project/${encodeURIComponent(project.id)}`;
     const dot = document.createElement("span");
     dot.className = "project-icon";
     const name = document.createElement("span");
+    name.className = "project-name";
     name.textContent = project.name;
-    link.append(dot, name);
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "project-more";
+    more.setAttribute("aria-label", `Actions for ${project.name}`);
+    more.append(icon("more", 14));
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openSidebarProjectMenu(event, project, name);
+    });
+    link.addEventListener("dblclick", (event) => {
+      if (event.target.closest(".project-more, .inline-rename-input")) return;
+      event.preventDefault();
+      handlers.onRename?.(project, name);
+    });
+    link.addEventListener("contextmenu", (event) => {
+      openSidebarProjectMenu(event, project, name);
+    });
+    link.append(dot, name, more);
     list.appendChild(link);
   });
   const count = document.querySelector("#project-count");

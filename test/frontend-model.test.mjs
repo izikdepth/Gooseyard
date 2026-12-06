@@ -519,3 +519,18 @@ test('landing How it works section showcases Goose Indexer and Goose MCP with re
   assert.ok(landingSource.includes('https://github.com/izikdepth/gooseyard-mcp'));
   assert.match(styleCss, /\.workflow-pipeline\s*\{/);
 });
+
+test('file, folder, and project names use IME-safe inline editing instead of window.prompt', () => {
+  const inlineSource = fs.readFileSync(new URL('../frontend/js/ui/inline-edit.js', import.meta.url), 'utf8');
+  const explorerSource = fs.readFileSync(new URL('../frontend/js/files/explorer.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+
+  assert.match(inlineSource, /export function startInlineEdit/);
+  assert.match(inlineSource, /event\.isComposing\s*\|\|\s*event\.keyCode\s*===\s*229/);
+  assert.equal(explorerSource.includes('window.prompt'), false);
+  assert.match(explorerSource, /startInlineEdit\(/);
+  assert.match(explorerSource, /tree\.addEventListener\("dblclick"/);
+  assert.equal(workspaceSource.includes('window.prompt'), false);
+  assert.match(workspaceSource, /startInlineEdit\(/);
+  assert.match(workspaceSource, /className = "project-more"/);
+});

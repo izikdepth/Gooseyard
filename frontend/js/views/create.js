@@ -68,8 +68,8 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261205-v12"),
-    import("../files/editor.js?v=20261205-v12"),
+    import("../files/explorer.js?v=20261207-v18"),
+    import("../files/editor.js?v=20261207-v18"),
     import("../files/console.js?v=20261205-v14"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),

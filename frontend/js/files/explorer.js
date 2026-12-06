@@ -13,6 +13,7 @@ import {
 } from "./model.js?v=20261205-v12";
 import { fileIcon, folderForPath } from "./tree.js?v=20261205-v12";
 import { icon, shortcutLabel } from "../icons.js";
+import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);
@@ -136,6 +137,7 @@ export async function renderExplorer(container, project, editor, consolePanel) {
         glyph.className = "tree-folder-icon";
         glyph.textContent = "▰";
         const label = document.createElement("span");
+        label.className = "tree-label";
         label.textContent = child.name;
         const menu = document.createElement("button");
         menu.className = "tree-more";
@@ -143,9 +145,9 @@ export async function renderExplorer(container, project, editor, consolePanel) {
         menu.setAttribute("aria-label", `Actions for ${child.name}`);
         row.append(chev, glyph, label, menu);
         row.addEventListener("click", (event) => {
-          if (event.target !== menu) toggleFolder(child.path);
+          if (event.target.closest(".tree-more, .inline-rename-input")) return;
+          toggleFolder(child.path);
         });
-        row.addEventListener("dblclick", () => inlineRename(child.path, true));
         row.addEventListener("contextmenu", (event) =>
           openMenu(event, child.path, true),
         );
@@ -201,8 +203,10 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       menu.setAttribute("aria-label", `Actions for ${file.name}`);
       row.append(glyph, label, badges, menu);
       row.title = file.reason || file.path;
-      row.addEventListener("click", () => openFile(file.path));
-      row.addEventListener("dblclick", () => inlineRename(file.path, false));
+      row.addEventListener("click", (event) => {
+        if (event.target.closest(".tree-more, .inline-rename-input")) return;
+        openFile(file.path);
+      });
       row.addEventListener("keydown", (event) =>
         treeKey(event, file.path, false),
       );
@@ -215,6 +219,29 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       tree.append(row);
     }
   }
+
+  function findTreeRow(path) {
+    return [...tree.querySelectorAll("[data-path]")].find(
+      (el) => el.dataset.path === path,
+    );
+  }
+
+  function syncSelectionInPlace(targetPath, isFolder) {
+    tree.querySelectorAll("[data-path]").forEach((row) => {
+      const rowIsFolder = row.classList.contains("tree-folder");
+      const active = row.dataset.path === targetPath && rowIsFolder === isFolder;
+      row.classList.toggle("selected", active);
+      row.tabIndex = active ? 0 : -1;
+      if (!rowIsFolder) row.setAttribute("aria-selected", String(active));
+    });
+  }
+
+  tree.addEventListener("dblclick", (event) => {
+    if (event.target.closest(".tree-more, .inline-rename-input")) return;
+    const row = event.target.closest("[data-path]");
+    if (!row || row.dataset.draft === "true") return;
+    inlineRename(row.dataset.path, row.classList.contains("tree-folder"));
+  });
 
   function toggleFolder(path) {
     selectedPath = path;
@@ -233,8 +260,16 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       renderTree();
       return;
     }
-    file.aiNewUntilViewed = false;
-    await persist();
+    syncSelectionInPlace(file.path, false);
+    if (file.aiNewUntilViewed) {
+      file.aiNewUntilViewed = false;
+      const row = findTreeRow(file.path);
+      row?.querySelectorAll(".tree-badge").forEach((badge) => {
+        if (badge.textContent === "AI") badge.remove();
+      });
+      project.updatedAt = Date.now();
+      storage.projects.save(project).catch(() => {});
+    }
     editor.openFile(project, file);
   }
 
@@ -255,14 +290,22 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     }
   }
 
+  let menuController = null;
+  function closeContextMenu() {
+    menuController?.abort();
+    menuController = null;
+    document.querySelector("#file-context-menu")?.remove();
+  }
+
   function openMenu(event, path, folder) {
     event.preventDefault();
     event.stopPropagation();
-    const old = document.querySelector("#file-context-menu");
-    old?.remove();
+    closeContextMenu();
+    menuController = new AbortController();
     const menu = document.createElement("div");
     menu.id = "file-context-menu";
     menu.className = "context-menu file-context-menu";
+    menu.setAttribute("role", "menu");
     const names = folder
       ? ["New file", "New folder", "Rename", "Delete", "Copy path", "Download"]
       : [
@@ -277,10 +320,11 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     names.forEach((name) => {
       const button = document.createElement("button");
       button.type = "button";
+      button.setAttribute("role", "menuitem");
       button.textContent = name;
       if (name === "Delete") button.className = "danger";
       button.addEventListener("click", () => {
-        menu.remove();
+        closeContextMenu();
         handleMenu(name, path, folder);
       });
       menu.append(button);
@@ -289,11 +333,29 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     const rect = event.currentTarget.getBoundingClientRect();
     menu.style.left = `${Math.min(rect.right, window.innerWidth - 180)}px`;
     menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 300)}px`;
+    window.setTimeout(() => {
+      if (!menu.isConnected) return;
+      document.addEventListener(
+        "pointerdown",
+        (pointerEvent) => {
+          if (!menu.contains(pointerEvent.target)) closeContextMenu();
+        },
+        { signal: menuController.signal },
+      );
+    }, 0);
+    document.addEventListener(
+      "keydown",
+      (keyEvent) => {
+        if (keyEvent.key === "Escape") closeContextMenu();
+      },
+      { signal: menuController.signal },
+    );
   }
 
   async function handleMenu(item, path, folder) {
-    if (item === "New file") await createEntry(path || "", false);
-    if (item === "New folder") await createEntry(path || "", true);
+    const parentForNew = folder ? path : folderForPath(path);
+    if (item === "New file") await createEntry(parentForNew || "", false);
+    if (item === "New folder") await createEntry(parentForNew || "", true);
     if (item === "Rename") await inlineRename(path, folder);
     if (item === "Delete") await deleteTarget(path, folder);
     if (item === "Duplicate") await duplicateFile(path);
@@ -302,76 +364,143 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   async function createEntry(parent, folder) {
-    const rawName = window.prompt(
-      folder ? "Folder name" : "File name",
-      folder ? "new-folder" : "untitled.gno",
-    );
-    if (rawName === null) return;
-    const name = rawName.trim().replace(/^\/+|\/+$/g, "");
-    if (!name) return;
     const cleanParent = String(parent || "").replace(/^\/+|\/+$/g, "");
-    const path = cleanParent ? `${cleanParent}/${name}` : name;
-    const error = validatePath(path);
-    if (error) {
-      consolePanel?.add("Problems", error, "error");
-      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: error }));
-      return;
+    if (cleanParent) {
+      expandWithAncestors(cleanParent);
+      renderTree();
+    } else if (tree.querySelector(".explorer-empty")) {
+      tree.replaceChildren();
     }
+
+    const level = cleanParent ? cleanParent.split("/").length + 1 : 1;
+    const draftRow = document.createElement("div");
+    draftRow.className = folder ? "tree-folder" : "tree-file";
+    draftRow.setAttribute("role", "treeitem");
+    draftRow.setAttribute("aria-level", String(level));
+    draftRow.dataset.draft = "true";
     if (folder) {
-      if (folderExists(project, path)) {
-        const dupMsg = "A folder with that name already exists.";
-        consolePanel?.add("Problems", dupMsg, "error");
-        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
-        return;
-      }
-      const created = await commit("Folder created", () => {
-        addFolder(project, path);
-        expandWithAncestors(path);
-      });
-      if (created) {
-        selectedPath = path;
-        selectedIsFolder = true;
-        renderTree();
-      }
-      return;
+      const chev = document.createElement("span");
+      chev.className = "tree-chevron";
+      chev.append(icon("chevron", 14));
+      const glyph = document.createElement("span");
+      glyph.className = "tree-folder-icon";
+      glyph.textContent = "▰";
+      draftRow.append(chev, glyph);
+    } else {
+      const glyph = document.createElement("span");
+      glyph.className = "file-type-icon";
+      glyph.textContent = fileIcon("untitled.gno");
+      draftRow.append(glyph);
     }
-    if (getFileCaseInsensitive(project, path) || folderExists(project, path)) {
-      const dupMsg = "A file or folder with that name already exists.";
-      consolePanel?.add("Problems", dupMsg, "error");
-      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
-      return;
-    }
-    let file = null;
-    const created = await commit("File created", () => {
-      file = upsertFile(project, path, "", "user");
-      if (path.includes("/")) expandWithAncestors(path.split("/").slice(0, -1).join("/"));
+    const label = document.createElement("span");
+    label.className = "tree-label";
+    draftRow.append(label);
+
+    const parentRow = cleanParent ? findTreeRow(cleanParent) : null;
+    if (parentRow) parentRow.after(draftRow);
+    else tree.prepend(draftRow);
+
+    startInlineEdit({
+      target: label,
+      initialValue: folder ? "new-folder" : "untitled.gno",
+      ariaLabel: folder ? "New folder name" : "New file name",
+      selectStem: !folder,
+      allowUnchanged: true,
+      onCancel: () => renderTree(),
+      onCommit: async (rawName) => {
+        const name = rawName.replace(/^\/+|\/+$/g, "");
+        if (!name) {
+          renderTree();
+          return false;
+        }
+        const path = cleanParent ? `${cleanParent}/${name}` : name;
+        const error = validatePath(path);
+        if (error) {
+          consolePanel?.add("Problems", error, "error");
+          window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: error }));
+          renderTree();
+          return false;
+        }
+        if (folder) {
+          if (folderExists(project, path) || getFileCaseInsensitive(project, path)) {
+            const dupMsg = "A file or folder with that name already exists.";
+            consolePanel?.add("Problems", dupMsg, "error");
+            window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
+            renderTree();
+            return false;
+          }
+          const created = await commit("Folder created", () => {
+            addFolder(project, path);
+            expandWithAncestors(path);
+          });
+          if (created) {
+            selectedPath = path;
+            selectedIsFolder = true;
+            renderTree();
+          }
+          return created;
+        }
+        if (getFileCaseInsensitive(project, path) || folderExists(project, path)) {
+          const dupMsg = "A file or folder with that name already exists.";
+          consolePanel?.add("Problems", dupMsg, "error");
+          window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: dupMsg }));
+          renderTree();
+          return false;
+        }
+        let file = null;
+        const created = await commit("File created", () => {
+          file = upsertFile(project, path, "", "user");
+          if (path.includes("/")) expandWithAncestors(path.split("/").slice(0, -1).join("/"));
+        });
+        if (created && file) {
+          selectedPath = file.path;
+          selectedIsFolder = false;
+          renderTree();
+          editor.openFile(project, file, true);
+          editor.showFile(file);
+        }
+        return created;
+      },
     });
-    if (created && file) {
-      selectedPath = file.path;
-      selectedIsFolder = false;
-      editor.openFile(project, file, true);
-      editor.showFile(file);
-    }
   }
 
   async function inlineRename(path, folder) {
-    const name = window.prompt(
-      folder ? "Rename folder" : "Rename file",
-      path.split("/").pop(),
-    );
-    if (!name || name === path.split("/").pop()) return;
-    const parent = folderForPath(path);
-    const newPath = parent ? `${parent}/${name}` : name;
-    const error = validatePath(newPath);
-    if (error) {
-      consolePanel?.add("Problems", error, "error");
-      return;
-    }
-    const ok = await commit("Renamed", () => renamePath(project, path, newPath));
-    if (ok && selectedPath && (selectedPath === path || selectedPath.startsWith(`${path}/`))) {
-      selectedPath = newPath + selectedPath.slice(path.length);
+    let row = findTreeRow(path);
+    if (!row) {
+      expandWithAncestors(folder ? path : folderForPath(path));
       renderTree();
+      row = findTreeRow(path);
     }
+    const label = row?.querySelector(".tree-label");
+    if (!label) return;
+    const currentName = path.split("/").pop();
+    startInlineEdit({
+      target: label,
+      initialValue: currentName,
+      ariaLabel: folder ? "Rename folder" : "Rename file",
+      selectStem: !folder,
+      onCommit: async (rawName) => {
+        const name = rawName.replace(/^\/+|\/+$/g, "");
+        if (!name || name === currentName) return false;
+        const parent = folderForPath(path);
+        const newPath = parent ? `${parent}/${name}` : name;
+        const error = validatePath(newPath);
+        if (error) {
+          consolePanel?.add("Problems", error, "error");
+          window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: error }));
+          return false;
+        }
+        const ok = await commit("Renamed", () => renamePath(project, path, newPath));
+        if (ok) {
+          if (selectedPath && (selectedPath === path || selectedPath.startsWith(`${path}/`))) {
+            selectedPath = newPath + selectedPath.slice(path.length);
+          }
+          renderTree();
+          findTreeRow(newPath)?.focus();
+        }
+        return ok;
+      },
+    });
   }
 
   async function deleteTarget(path, folder) {
