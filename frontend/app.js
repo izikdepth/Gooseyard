@@ -18,7 +18,7 @@ function renderTabLimitGuard(target, guard, onContinue) {
 }
 
 function renderMobileUnavailable(target) {
-  target.innerHTML = `<main class="empty-page mobile-guard-page" role="alert"><span class="empty-icon" aria-hidden="true">⚠</span><h1>Not available on mobile</h1><p>Gooseyard’s smart contract workspace, test runner, and Adena wallet deployment are not available on mobile devices. Open this workspace on a desktop browser.</p><div class="tab-guard-actions"><a class="button button-primary" href="#/">Return home</a></div></main>`;
+  target.innerHTML = `<main class="empty-page mobile-guard-page" role="alert"><span class="empty-icon" aria-hidden="true">⚠</span><h1>Not available on mobile</h1><div class="tab-guard-actions"><a class="button button-primary" href="#/">Return home</a></div></main>`;
 }
 
 function showToastElement(toast, durationMs) {
