@@ -1,4 +1,4 @@
-import { openMainnetConfirmation } from '../ui/wallet-header.js?v=20261205-v15';
+import { openMainnetConfirmation } from '../ui/wallet-header.js?v=20261207-v30';
 import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import { icon } from '../icons.js';

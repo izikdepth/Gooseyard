@@ -16,10 +16,10 @@ import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
 import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
 import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
-import { openSettingsDrawer } from "./settings.js?v=20261205-v15";
 
 const sourceStateModule = { sourceHash };
 
@@ -44,11 +44,12 @@ export async function renderCreate(container, project) {
         <button data-view="test" class="view-rail-button" title="Tests" aria-label="Tests"></button>
         <button data-view="audit" class="view-rail-button" title="Audit" aria-label="Audit"></button>
         <button data-view="deploy" class="view-rail-button" title="Deploy" aria-label="Deploy"></button>
-        <button data-view="settings" class="view-rail-button view-rail-bottom" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-drawer"></button>
+        <div class="pane-resize-handle vertical right" data-resize="rail-width" role="separator" aria-orientation="vertical" aria-label="Resize workspace view rail" tabindex="0" title="Drag to resize; double-click to reset"></div>
       </aside>
       <aside id="explorer-panel" class="explorer-panel" aria-label="File explorer">
         <div class="panel-heading"><strong>Explorer</strong><button id="explorer-collapse" class="icon-button" aria-label="Collapse explorer">‹</button></div>
         <div id="explorer-host"></div>
+        <div class="pane-resize-handle vertical right" data-resize="explorer-width" role="separator" aria-orientation="vertical" aria-label="Resize file explorer panel" tabindex="0" title="Drag to resize; double-click to reset"></div>
       </aside>
       <main class="code-center">
         <div class="breadcrumb-bar" id="breadcrumb-bar"></div>
@@ -70,7 +71,7 @@ export async function renderCreate(container, project) {
     import("../files/model.js?v=20261205-v12"),
     import("../files/explorer.js?v=20261207-v18"),
     import("../files/editor.js?v=20261207-v18"),
-    import("../files/console.js?v=20261205-v14"),
+    import("../files/console.js?v=20261207-v29"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),
     import("../storage.js"),
@@ -82,14 +83,72 @@ export async function renderCreate(container, project) {
   } else if (!(project.tree.openTabs || []).length) {
     breadcrumb.textContent = "Select a file from the Explorer or press Ctrl/Cmd+P";
   }
-  const consolePanel = new consoleModule.WorkspaceConsole(
-    container.querySelector("#workspace-console"),
-  );
+  const consoleEl = container.querySelector("#workspace-console");
+  const consolePanel = new consoleModule.WorkspaceConsole(consoleEl);
   consolePanel.mount();
+  const consoleResize = document.createElement("div");
+  consoleResize.className = "pane-resize-handle horizontal top";
+  consoleResize.dataset.resize = "console-height";
+  consoleResize.setAttribute("role", "separator");
+  consoleResize.setAttribute("aria-orientation", "horizontal");
+  consoleResize.setAttribute("aria-label", "Resize workspace console");
+  consoleResize.tabIndex = 0;
+  consoleResize.title = "Drag to resize; double-click to reset";
+  consoleEl.prepend(consoleResize);
+
+  const codeWorkspace = container.querySelector("#code-workspace");
+  const codeCenter = container.querySelector(".code-center");
+  const viewRail = container.querySelector(".view-rail");
+  const explorerPanel = container.querySelector("#explorer-panel");
+  let activeEditor = null;
+  bindResizableHandles({
+    root: codeWorkspace,
+    storageKey: "create.layout",
+    initialState: { railWidth: null, explorerWidth: null, consoleHeight: null },
+    signal: listenerSignal,
+    captureSnapshot: () => ({
+      workspaceWidth: codeWorkspace.clientWidth,
+      centerHeight: codeCenter.clientHeight,
+      railWidth: viewRail.getBoundingClientRect().width,
+      explorerWidth: explorerPanel.getBoundingClientRect().width,
+      consoleHeight: consoleEl.getBoundingClientRect().height,
+    }),
+    applyState: (state) => {
+      setCssPx(codeWorkspace, "--code-rail-width", state.railWidth);
+      setCssPx(codeWorkspace, "--code-explorer-width", state.explorerWidth);
+      setCssPx(codeCenter, "--code-console-height", state.consoleHeight);
+      activeEditor?.editor?.layout?.();
+      activeEditor?.diffEditor?.layout?.();
+    },
+    specs: {
+      "rail-width": {
+        axis: "x",
+        reset: (state) => { state.railWidth = null; },
+        update: (state, snap, dx) => {
+          state.railWidth = clampSize(snap.railWidth + dx, 38, Math.min(120, Math.max(48, snap.workspaceWidth - 520)));
+        },
+      },
+      "explorer-width": {
+        axis: "x",
+        reset: (state) => { state.explorerWidth = null; },
+        update: (state, snap, dx) => {
+          state.explorerWidth = clampSize(snap.explorerWidth + dx, 170, Math.max(240, snap.workspaceWidth - 380));
+        },
+      },
+      "console-height": {
+        axis: "y",
+        reset: (state) => { state.consoleHeight = null; },
+        update: (state, snap, _dx, dy) => {
+          state.consoleHeight = clampSize(snap.consoleHeight - dy, 68, Math.max(180, snap.centerHeight - 160));
+        },
+      },
+    },
+  });
   const editor = new editorModule.ProjectEditor(
     container.querySelector(".code-center"),
     project,
   );
+  activeEditor = editor;
   listenerSignal.addEventListener("abort", () => editor.dispose(), { once: true });
   await editor.mount();
   const explorer = await explorerModule.renderExplorer(
@@ -142,10 +201,6 @@ export async function renderCreate(container, project) {
   container.querySelectorAll("[data-view]").forEach((button) =>
     button.addEventListener("click", () => {
       const view = button.dataset.view;
-      if (view === "settings") {
-        openSettingsDrawer({ trigger: button, toggle: true });
-        return;
-      }
       container
         .querySelectorAll("[data-view]")
         .forEach((item) => item.classList.toggle("active", item === button));
@@ -527,7 +582,7 @@ export async function renderCreate(container, project) {
         : "No files yet — use the AI prompt or create a file",
     }),
   );
-  const railIcons={files:"files",search:"search",test:"test",audit:"audit",deploy:"deploy",settings:"settings"};
+  const railIcons={files:"files",search:"search",test:"test",audit:"audit",deploy:"deploy"};
   container.querySelectorAll("[data-view]").forEach(button=>button.append(icon(railIcons[button.dataset.view]||"files",18)));
   return;
 }

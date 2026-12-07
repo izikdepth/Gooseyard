@@ -15,21 +15,177 @@ function truncateAddress(address) {
 
 export function mountWalletHeader(container) {
   container.innerHTML = `
-    <button id="wallet-network-pill" class="wallet-network-pill" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+    <button id="wallet-network-pill" class="wallet-network-pill" type="button" aria-haspopup="menu" aria-expanded="false" commandfor="wallet-chain-menu" command="toggle-popover"></button>
+    <div id="wallet-chain-menu" class="wallet-chain-menu" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="wallet-network-pill">
+        <div role="group" aria-label="Switch chain">
+          <div class="wallet-chain-menu-title" aria-hidden="true">Switch chain</div>
+          <button type="button" class="wallet-menu-item wallet-chain-option" data-network="testnet" role="menuitemradio" aria-checked="true">
+            <span class="network-light" aria-hidden="true"></span>
+            <span class="chain-option-text">
+              <strong class="chain-option-name">Onyx testnet</strong>
+              <small class="chain-option-id">onyx-1</small>
+            </span>
+          </button>
+          <button type="button" class="wallet-menu-item wallet-chain-option" data-network="mainnet" role="menuitemradio" aria-checked="false">
+            <span class="network-light mainnet" aria-hidden="true"></span>
+            <span class="chain-option-text">
+              <strong class="chain-option-name">Gno mainnet</strong>
+              <small class="chain-option-id">gnoland-1</small>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
     <button id="wallet-main-button" class="wallet-main-button" type="button"></button>
   `;
 
   const networkButton = container.querySelector('#wallet-network-pill');
+  const chainMenu = container.querySelector('#wallet-chain-menu');
+  const chainFocusgroup = chainMenu.querySelector('[focusgroup]');
+  const chainItems = [...chainMenu.querySelectorAll('.wallet-chain-option')];
   const mainButton = container.querySelector('#wallet-main-button');
 
-  networkButton.addEventListener('click', () => {
-    const state = wallet.getState();
-    const next = state.selectedNetwork === 'testnet' ? 'mainnet' : 'testnet';
-    if (next === 'mainnet') {
-      openMainnetConfirmation(() => switchNetwork(next));
-    } else {
-      switchNetwork(next);
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+  const supportsCommand = 'command' in HTMLButtonElement.prototype;
+  const supportsFocusgroup = 'focusGroup' in HTMLElement.prototype;
+  let openViaKeyboard = false;
+  let lastTriggerPointer = false;
+
+  if (!supportsPopover) {
+    chainMenu.hidden = true;
+  } else if (!supportsCommand) {
+    networkButton.setAttribute('popovertarget', 'wallet-chain-menu');
+  }
+
+  function isChainMenuOpen() {
+    return supportsPopover ? chainMenu.matches(':popover-open') : chainMenu.classList.contains('is-open');
+  }
+
+  function positionChainMenuFallback() {
+    if (typeof CSS !== 'undefined' && CSS.supports?.('position-area', 'block-end')) return;
+    if (window.innerWidth <= 760) {
+      chainMenu.style.position = '';
+      chainMenu.style.right = '';
+      chainMenu.style.top = '';
+      return;
     }
+    const rect = networkButton.getBoundingClientRect();
+    chainMenu.style.position = 'fixed';
+    chainMenu.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+    chainMenu.style.top = `${rect.bottom + 6}px`;
+  }
+
+  function syncChainMenuState(isOpen) {
+    networkButton.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    if (isOpen) {
+      positionChainMenuFallback();
+      if (openViaKeyboard && !lastTriggerPointer) {
+        const current = chainItems.find((item) => item.getAttribute('aria-checked') === 'true') || chainItems[0];
+        current?.focus({ preventScroll: true });
+      }
+      openViaKeyboard = false;
+      lastTriggerPointer = false;
+    }
+  }
+
+  function closeChainMenu(restoreFocus = false) {
+    if (!isChainMenuOpen()) return;
+    if (supportsPopover) {
+      chainMenu.hidePopover();
+    } else {
+      chainMenu.classList.remove('is-open');
+      chainMenu.hidden = true;
+      syncChainMenuState(false);
+    }
+    if (restoreFocus) networkButton.focus({ preventScroll: true });
+  }
+
+  if (supportsPopover) {
+    chainMenu.addEventListener('toggle', (event) => {
+      syncChainMenuState(event.newState === 'open');
+    });
+  } else {
+    networkButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const opening = !isChainMenuOpen();
+      chainMenu.hidden = !opening;
+      chainMenu.classList.toggle('is-open', opening);
+      syncChainMenuState(opening);
+    });
+    document.addEventListener('pointerdown', (event) => {
+      if (isChainMenuOpen() && !chainMenu.contains(event.target) && !networkButton.contains(event.target)) {
+        closeChainMenu(false);
+      }
+    });
+  }
+
+  networkButton.addEventListener('pointerdown', () => {
+    lastTriggerPointer = true;
+    openViaKeyboard = false;
+  });
+
+  networkButton.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      openViaKeyboard = true;
+      lastTriggerPointer = false;
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      openViaKeyboard = true;
+      lastTriggerPointer = false;
+      if (isChainMenuOpen()) {
+        (chainItems.find((item) => item.getAttribute('aria-checked') === 'true') || chainItems[0])?.focus({ preventScroll: true });
+        openViaKeyboard = false;
+      } else if (supportsPopover) {
+        try {
+          chainMenu.showPopover({ source: networkButton });
+        } catch (_error) {
+          chainMenu.showPopover();
+        }
+      } else {
+        networkButton.click();
+      }
+    }
+  });
+
+  if (!supportsFocusgroup && chainFocusgroup) {
+    chainFocusgroup.setAttribute('role', 'menu');
+    chainFocusgroup.addEventListener('keydown', (event) => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const current = chainItems.indexOf(document.activeElement);
+      const next = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? chainItems.length - 1
+          : ((current < 0 ? 0 : current) + (event.key === 'ArrowUp' ? -1 : 1) + chainItems.length) % chainItems.length;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      chainItems[next]?.focus({ preventScroll: true });
+    }, true);
+  }
+
+  chainMenu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeChainMenu(true);
+    } else if (event.key === 'Tab') {
+      closeChainMenu(false);
+    }
+  });
+
+  chainItems.forEach((item) => {
+    item.addEventListener('click', () => {
+      const next = item.dataset.network;
+      const usedPointer = lastTriggerPointer;
+      closeChainMenu(!usedPointer);
+      if (next && next !== wallet.getState().selectedNetwork) {
+        switchNetwork(next);
+      }
+    });
+    item.addEventListener('pointerdown', () => {
+      lastTriggerPointer = true;
+    });
   });
 
   mainButton.addEventListener('click', async () => {
@@ -71,28 +227,32 @@ function renderWalletHeader(container, state) {
   const label = document.createElement('span');
   label.textContent = network.label;
   networkButton.append(dot, label);
-  networkButton.setAttribute('aria-label', `Current network: ${network.label}. Change network`);
+  networkButton.setAttribute('aria-label', `Switch chain. Current chain: ${network.label}`);
 
-  if (!state.installed) {
-    mainButton.disabled = false;
-    mainButton.className = 'wallet-main-button';
-    mainButton.textContent = 'Install Adena';
-    mainButton.title = 'Adena is not installed. Open the official Adena website.';
-  } else if (state.status === 'connecting') {
+  container.querySelectorAll('.wallet-chain-option').forEach((item) => {
+    item.setAttribute('aria-checked', item.dataset.network === state.selectedNetwork ? 'true' : 'false');
+  });
+
+  if (state.status === 'connecting') {
     mainButton.disabled = true;
     mainButton.className = 'wallet-main-button connecting';
     mainButton.innerHTML = '<span class="wallet-spinner" aria-hidden="true"></span><span>Check Adena popup…</span>';
-  } else if (state.connected) {
+  } else if (state.connected && state.address) {
     mainButton.disabled = false;
     mainButton.className = 'wallet-main-button connected';
     mainButton.textContent = '';
     const dotConnected = document.createElement('span');
-    dotConnected.className = 'wallet_account_dot';
+    dotConnected.className = 'wallet-account-dot';
     const address = document.createElement('span');
     address.textContent = truncateAddress(state.address);
     mainButton.append(dotConnected, address);
     mainButton.setAttribute('aria-haspopup', 'menu');
     mainButton.setAttribute('aria-expanded', dropdown ? 'true' : 'false');
+  } else if (!state.installed) {
+    mainButton.disabled = false;
+    mainButton.className = 'wallet-main-button';
+    mainButton.textContent = 'Install Adena';
+    mainButton.title = 'Adena is not installed. Open the official Adena website.';
   } else {
     mainButton.disabled = false;
     mainButton.className = 'wallet-main-button';
@@ -103,18 +263,21 @@ function renderWalletHeader(container, state) {
   updateMainnetBanner(state.selectedNetwork);
 }
 
+let lastMainnetWarningState = null;
+
 function updateMainnetBanner(selectedNetwork) {
-  let banner = document.querySelector('#mainnet-banner');
   if (selectedNetwork !== 'mainnet') {
-    banner?.remove();
+    lastMainnetWarningState = selectedNetwork;
+    window.dispatchEvent(new CustomEvent('gooseyard:mainnet-warning', { detail: false }));
     return;
   }
-  if (banner) return;
-  banner = document.createElement('div');
-  banner.id = 'mainnet-banner';
-  banner.className = 'mainnet-banner';
-  banner.textContent = 'You are on Mainnet. Transactions use real funds.';
-  document.querySelector('.workspace-shell')?.prepend(banner);
+  if (lastMainnetWarningState === 'mainnet') return;
+  lastMainnetWarningState = 'mainnet';
+  window.dispatchEvent(
+    new CustomEvent('gooseyard:mainnet-warning', {
+      detail: 'You are on Mainnet. Transactions use real funds.',
+    }),
+  );
 }
 
 function openWalletDropdown(anchor) {

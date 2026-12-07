@@ -4,11 +4,59 @@ import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
 import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
 import {
   getAddressExplorerUrl,
   getNetwork,
   getTransactionExplorerUrl,
 } from "../config/networks.js";
+
+export function formatGnoBalance(payload, fallbackCoins = "") {
+  let raw = "";
+  let hasEmptyResponse = false;
+  if (typeof payload === "string") {
+    raw = payload;
+  } else if (payload && typeof payload === "object") {
+    const respBase =
+      payload.balance?.response?.ResponseBase ||
+      payload.balance?.result?.response?.ResponseBase;
+    if (typeof payload.balance === "string") {
+      raw = payload.balance;
+    } else if (typeof respBase?.Data === "string") {
+      raw = respBase.Data;
+    } else if (respBase && respBase.Data == null && !respBase.Error) {
+      hasEmptyResponse = true;
+    } else if (typeof payload.balance?.response?.value === "string") {
+      raw = payload.balance.response.value;
+    }
+  }
+
+  raw = String(raw || "").trim();
+  if (!raw && fallbackCoins) raw = String(fallbackCoins).trim();
+  if (!raw) return hasEmptyResponse ? "0 GNOT" : "";
+
+  if (!/^\d+[a-zA-Z/]+$/.test(raw) && /^[A-Za-z0-9+/=]+$/.test(raw) && raw.length % 4 === 0) {
+    try {
+      const decoded = globalThis.atob(raw).trim();
+      if (decoded) raw = decoded;
+    } catch (_error) {}
+  }
+
+  raw = raw.replace(/^"+|"+$/g, "").trim();
+  if (!raw) return hasEmptyResponse ? "0 GNOT" : "";
+
+  const ugnotMatch = raw.match(/^(\d+)ugnot$/i);
+  if (ugnotMatch) {
+    const amount = Number(ugnotMatch[1]);
+    if (!Number.isFinite(amount) || amount === 0) return "0 GNOT";
+    if (amount >= 1000) {
+      const gnot = amount / 1_000_000;
+      return `${gnot.toLocaleString("en-US", { maximumFractionDigits: 6 })} GNOT`;
+    }
+    return `${amount} ugnot`;
+  }
+  return raw;
+}
 
 export function renderDeploy(container, project) {
   ensureTree(project);
@@ -31,48 +79,162 @@ export function renderDeploy(container, project) {
     project.name,
   );
 
+  const initialNetwork = wallet.getState().selectedNetwork || "testnet";
   container.innerHTML = `
     <div class="deploy-layout">
       <section class="deploy-main">
         <div class="deploy-heading"><div><div class="eyebrow"><span></span> Deploy</div><h2>Deploy contract</h2></div><span id="deploy-status-pill" class="status-pill neutral">Ready</span></div>
 
         <div class="deploy-card">
-          <div class="deploy-field"><label for="deploy-network">Network</label><div class="network-options"><button class="network-option active" type="button" data-network="testnet"><span class="network-light"></span><div><strong>Onyx testnet</strong><small>onyx-1 · recommended</small></div><span class="network-selected">Selected</span></button><button class="network-option" type="button" data-network="mainnet"><span class="network-light mainnet"></span><div><strong>Gno mainnet</strong><small>Real funds · explicit confirmation</small></div><span class="network-selected">Mainnet</span></button></div></div>
-
-          <div class="deploy-grid">
-            <div class="deploy-field"><label for="package-path">Package path</label><input id="package-path" type="text" value="${defaultPackagePath}" /><small class="field-note">Deploy under your wallet namespace (<code>gno.land/r/&lt;your-address&gt;/&lt;realm&gt;</code>) unless you registered an on-chain username.</small></div>
-            <div class="deploy-field"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" placeholder="Connect Adena or enter g1…" /><button id="deploy-connect-wallet" class="wallet-inline-button" type="button">Connect Adena</button></div>
+          <div class="deploy-field">
+            <label for="deploy-network">Switch chain</label>
+            <select id="deploy-network" class="chain-select" name="network">
+              <button><selectedcontent></selectedcontent></button>
+              <option value="testnet"${initialNetwork !== "mainnet" ? " selected" : ""}>
+                <span class="network-light" aria-hidden="true"></span>
+                <span class="chain-option-text">
+                  <strong class="chain-option-name">Onyx testnet</strong>
+                  <span class="sr-only"> (</span><small class="chain-option-id">onyx-1</small><span class="sr-only">)</span>
+                </span>
+              </option>
+              <option value="mainnet"${initialNetwork === "mainnet" ? " selected" : ""}>
+                <span class="network-light mainnet" aria-hidden="true"></span>
+                <span class="chain-option-text">
+                  <strong class="chain-option-name">Gno mainnet</strong>
+                  <span class="sr-only"> (</span><small class="chain-option-id">gnoland-1</small><span class="sr-only">)</span>
+                </span>
+              </option>
+            </select>
           </div>
 
           <div class="deploy-grid">
-            <div class="deploy-field"><label for="gas-wanted">Gas wanted</label><input id="gas-wanted" type="text" value="2000000" /></div>
-            <div class="deploy-field"><label for="gas-fee">Gas fee</label><input id="gas-fee" type="text" value="1000000ugnot" /></div>
+            <div class="deploy-field deploy-grid-col"><div class="deploy-label-row"><label for="package-path">Package path</label><button id="package-path-info-btn" class="info-icon-button" type="button" aria-expanded="false" aria-controls="package-path-hint" aria-label="Package path namespace info" title="About package path namespaces">i</button></div><input id="package-path" type="text" value="${defaultPackagePath}" /><small id="package-path-hint" class="field-note" hidden>Deploy under your wallet namespace (<code>gno.land/r/&lt;your-address&gt;/&lt;realm&gt;</code>) unless you registered an on-chain username.</small><div class="pane-resize-handle vertical right" data-resize="grid-split" role="separator" aria-orientation="vertical" aria-label="Resize package path and sender columns" tabindex="0" title="Drag to resize; double-click to reset"></div></div>
+            <div class="deploy-field deploy-grid-col"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" value="${initialWalletAddress}" placeholder="Connect Adena in header or enter g1…" /></div>
           </div>
 
           <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Gooseyard deployment" /></div>
 
-          <div class="deploy-warning"><span>i</span><p>The backend prepares an unsigned transaction and estimates the fee. Adena signs and broadcasts it; your keys never leave the wallet.</p></div>
-
-          <button id="deploy-button" class="button button-primary deploy-button" type="button">Deploy to Testnet (Onyx) <span aria-hidden="true">→</span></button>
+          <div class="deploy-actions"><button id="deploy-button" class="button button-primary deploy-button" type="button">${initialNetwork === "mainnet" ? "Deploy to Mainnet" : "Deploy to Testnet (Onyx)"} <span aria-hidden="true">→</span></button></div>
+          <div class="pane-resize-handle vertical right" data-resize="card-width" role="separator" aria-orientation="vertical" aria-label="Resize deploy card width" tabindex="0" title="Drag to resize; double-click to reset"></div>
+          <div class="pane-resize-handle horizontal bottom" data-resize="card-height" role="separator" aria-orientation="horizontal" aria-label="Resize deploy card height" tabindex="0" title="Drag to resize; double-click to reset"></div>
         </div>
       </section>
 
-      <aside class="deploy-status-pane" aria-label="Deployment status"><div class="deploy-status-heading"><span>Pre-flight</span><span id="job-status-dot" class="status-dot"></span></div><div class="preflight-panel"><dl class="preflight-checks"><div><dt>Tests passed</dt><dd id="preflight-tests" class="preflight-neutral">Not run</dd></div><div><dt>No critical audit findings</dt><dd id="preflight-audit" class="preflight-neutral">Not run</dd></div><div><dt>Code unchanged since checks</dt><dd id="preflight-stale" class="preflight-neutral">Unknown</dd></div><div><dt>Wallet network</dt><dd id="preflight-wallet" class="preflight-neutral">Checking</dd></div></dl><div class="fee-note"><strong>Estimated fee</strong><span>Unavailable — the backend/RPC does not return a fee estimate.</span></div><div class="deploy-history"><h3>Deploy history</h3><div id="deploy-history-list"></div></div></div><div id="deploy-result" class="deploy-result empty-state"><div class="empty-icon">↑</div><h3>No deployment yet</h3><p>Configure the target and queue a deployment request.</p></div></aside>
+      <aside class="deploy-status-pane" aria-label="Deployment status"><div class="pane-resize-handle vertical left" data-resize="status-width" role="separator" aria-orientation="vertical" aria-label="Resize pre-flight and deployment status panel" tabindex="0" title="Drag to resize; double-click to reset"></div><div class="deploy-status-heading"><span>Pre-flight</span><span id="job-status-dot" class="status-dot"></span></div><div class="preflight-panel"><dl class="preflight-checks"><div><dt>Tests passed</dt><dd id="preflight-tests" class="preflight-neutral">Not run</dd></div><div><dt>No critical audit findings</dt><dd id="preflight-audit" class="preflight-neutral">Not run</dd></div><div><dt>Code unchanged since checks</dt><dd id="preflight-stale" class="preflight-neutral">Unknown</dd></div><div><dt>Wallet network</dt><dd id="preflight-wallet" class="preflight-neutral">Checking</dd></div></dl><div class="fee-note"><strong>Estimated fee</strong><span>Unavailable — the backend/RPC does not return a fee estimate.</span></div><div class="deploy-history"><h3>Deploy history</h3><div id="deploy-history-list"></div></div><div class="pane-resize-handle horizontal bottom" data-resize="preflight-height" role="separator" aria-orientation="horizontal" aria-label="Resize pre-flight section" tabindex="0" title="Drag to resize; double-click to reset"></div></div><div id="deploy-result" class="deploy-result empty-state"><div class="empty-icon">↑</div><h3>No deployment yet</h3><p>Configure the target and queue a deployment request.</p></div></aside>
     </div>
-
-    <div id="mainnet-confirm" class="confirm-backdrop" hidden><div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><div class="eyebrow"><span></span> Mainnet confirmation</div><h2 id="confirm-title">Deploy to Gno mainnet?</h2><p>Mainnet deployments use real chain funds and cannot be treated as a test.</p><div class="confirm-actions"><button id="cancel-mainnet" class="button button-secondary" type="button">Cancel</button><button id="confirm-mainnet" class="button button-danger" type="button">Confirm mainnet</button></div></div></div>
-
-    <div id="deploy-wallet-gate" class="deploy-wallet-gate" role="status"></div>
   `;
 
-  let selectedNetwork = wallet.getState().selectedNetwork;
-  const networkButtons = container.querySelectorAll(".network-option");
+  const deployLayout = container.querySelector(".deploy-layout");
+  const deployMain = container.querySelector(".deploy-main");
+  const deployCard = container.querySelector(".deploy-card");
+  const deployGrid = container.querySelector(".deploy-grid");
+  const statusPane = container.querySelector(".deploy-status-pane");
+  const preflightPanel = container.querySelector(".preflight-panel");
+  bindResizableHandles({
+    root: deployLayout,
+    storageKey: "deploy.layout",
+    initialState: { statusWidth: null, cardWidth: null, cardHeight: null, gridCols: null, preflightHeight: null },
+    captureSnapshot: () => {
+      const styles = window.getComputedStyle(deployMain);
+      const padX = (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0);
+      const cols = [...deployGrid.querySelectorAll(".deploy-grid-col")].map((el) => el.getBoundingClientRect().width);
+      return {
+        layoutWidth: deployLayout.clientWidth,
+        mainWidth: Math.max(300, deployMain.clientWidth - padX),
+        statusWidth: statusPane.getBoundingClientRect().width,
+        statusHeight: statusPane.clientHeight,
+        cardWidth: deployCard.getBoundingClientRect().width,
+        cardHeight: deployCard.getBoundingClientRect().height,
+        gridCols: cols,
+        preflightHeight: preflightPanel.getBoundingClientRect().height,
+      };
+    },
+    applyState: (state) => {
+      setCssPx(deployLayout, "--deploy-status-width", state.statusWidth);
+      setCssPx(deployCard, "--deploy-card-width", state.cardWidth);
+      setCssPx(deployCard, "--deploy-card-height", state.cardHeight);
+      if (Array.isArray(state.gridCols) && state.gridCols.length === 2) {
+        deployGrid.style.setProperty("--deploy-grid-c1", `${state.gridCols[0].toFixed(3)}fr`);
+        deployGrid.style.setProperty("--deploy-grid-c2", `${state.gridCols[1].toFixed(3)}fr`);
+      } else {
+        deployGrid.style.removeProperty("--deploy-grid-c1");
+        deployGrid.style.removeProperty("--deploy-grid-c2");
+      }
+      setCssPx(preflightPanel, "--deploy-preflight-height", state.preflightHeight);
+    },
+    specs: {
+      "status-width": {
+        axis: "x",
+        reset: (state) => { state.statusWidth = null; },
+        update: (state, snap, dx) => {
+          state.statusWidth = clampSize(snap.statusWidth - dx, 240, Math.max(280, snap.layoutWidth - 400));
+        },
+      },
+      "card-width": {
+        axis: "x",
+        reset: (state) => { state.cardWidth = null; },
+        update: (state, snap, dx) => {
+          state.cardWidth = clampSize(snap.cardWidth + dx, 300, snap.mainWidth);
+        },
+      },
+      "card-height": {
+        axis: "y",
+        reset: (state) => { state.cardHeight = null; },
+        update: (state, snap, _dx, dy) => {
+          state.cardHeight = clampSize(snap.cardHeight + dy, 260, 820);
+        },
+      },
+      "grid-split": {
+        axis: "x",
+        reset: (state) => { state.gridCols = null; },
+        update: (state, snap, dx) => {
+          const [w1, w2] = snap.gridCols;
+          const total = w1 + w2;
+          if (total < 240) return;
+          const next1 = clampSize(w1 + dx, 120, total - 120);
+          state.gridCols = [next1, total - next1];
+        },
+      },
+      "preflight-height": {
+        axis: "y",
+        reset: (state) => { state.preflightHeight = null; },
+        update: (state, snap, _dx, dy) => {
+          state.preflightHeight = clampSize(snap.preflightHeight + dy, 96, Math.max(160, snap.statusHeight - 180));
+        },
+      },
+    },
+  });
+
+  let selectedNetwork = initialNetwork;
+  let deployingInFlight = false;
+  const networkSelect = container.querySelector("#deploy-network");
   const deployButton = container.querySelector("#deploy-button");
   const senderInput = container.querySelector("#deploy-sender");
   const result = container.querySelector("#deploy-result");
   const statusPill = container.querySelector("#deploy-status-pill");
-  const confirmDialog = container.querySelector("#mainnet-confirm");
-  const walletGate = container.querySelector("#deploy-wallet-gate");
+  const pathInfoButton = container.querySelector("#package-path-info-btn");
+  const pathHint = container.querySelector("#package-path-hint");
+
+  pathInfoButton?.addEventListener("click", () => {
+    if (!pathHint) return;
+    const nextHidden = !pathHint.hidden;
+    pathHint.hidden = nextHidden;
+    pathInfoButton.setAttribute("aria-expanded", String(!nextHidden));
+  });
+
+  function syncNetworkUI(networkKey) {
+    selectedNetwork = networkKey === "mainnet" ? "mainnet" : "testnet";
+    if (networkSelect && networkSelect.value !== selectedNetwork) {
+      networkSelect.value = selectedNetwork;
+    }
+    if (!deployingInFlight) {
+      deployButton.disabled = false;
+      deployButton.innerHTML =
+        selectedNetwork === "mainnet"
+          ? 'Deploy to Mainnet <span aria-hidden="true">→</span>'
+          : 'Deploy to Testnet (Onyx) <span aria-hidden="true">→</span>';
+    }
+  }
 
   const testCheck = container.querySelector("#preflight-tests");
   if (project.testResults) {
@@ -155,79 +317,29 @@ export function renderDeploy(container, project) {
           ? "preflight-success"
           : "preflight-warning";
     }
-    if (!walletGate) return;
-    if (!state.installed) {
-      walletGate.textContent =
-        "Connect Adena or install Adena before deploying.";
-      deployButton.disabled = true;
-      deployButton.title = "Connect your wallet";
+    deployButton.disabled = deployingInFlight;
+    if (!state.installed && !state.connected) {
+      deployButton.title = "Install or connect Adena wallet to deploy";
     } else if (!state.connected) {
-      walletGate.textContent = "Connect Adena before deploying.";
-      deployButton.disabled = true;
-      deployButton.title = "Connect your wallet";
+      deployButton.title = `Connect Adena and deploy on ${getNetwork(state.selectedNetwork).label}`;
     } else {
       const selected = getNetwork(state.selectedNetwork);
-      if (state.walletChainId !== selected.chainId) {
-        walletGate.textContent = "Wallet is on the wrong network.";
-        deployButton.disabled = true;
-        deployButton.title = "Wallet is on the wrong network";
-      } else {
-        walletGate.textContent = `Ready to deploy on ${selected.label}.`;
-        deployButton.disabled = false;
-        deployButton.title = `Deploy on ${selected.label}`;
-      }
+      deployButton.title = state.walletChainId !== selected.chainId
+        ? `Switch Adena to ${selected.label} and deploy`
+        : `Deploy on ${selected.label}`;
     }
   }
 
-  networkButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      networkButtons.forEach((item) => item.classList.remove("active"));
-      button.classList.add("active");
-      selectedNetwork = button.dataset.network;
-      deployButton.innerHTML =
-        selectedNetwork === "mainnet"
-          ? 'Review mainnet deployment <span aria-hidden="true">→</span>'
-          : 'Deploy to Testnet (Onyx) <span aria-hidden="true">→</span>';
-      refreshPreparedDeploy();
-    });
+  networkSelect?.addEventListener("change", async () => {
+    const next = networkSelect.value === "mainnet" ? "mainnet" : "testnet";
+    syncNetworkUI(next);
+    await wallet.switchNetwork(next);
+    refreshBalance();
+    refreshPreparedDeploy();
   });
-
-  container
-    .querySelector("#deploy-connect-wallet")
-    .addEventListener("click", async () => {
-      try {
-        const response = await wallet.connect();
-        if (!response.ok) throw new Error(response.error);
-        senderInput.value = response.address;
-        window.dispatchEvent(
-          new CustomEvent("gooseyard:toast", { detail: "Adena wallet connected" }),
-        );
-      } catch (error) {
-      if (isBackendFailure(error)) showBackendFailure(container, error);
-        result.className = "deploy-result error-state";
-        result.innerHTML = "<h3>Wallet connection failed</h3>";
-        const detail = document.createElement("p");
-        detail.textContent = error.message;
-        result.appendChild(detail);
-      }
-    });
 
   deployButton.addEventListener("click", () => {
     try { assertSavedCode(project, "Deployment"); } catch (error) { result.className = "deploy-result error-state"; result.textContent = error.message; return; }
-    if (selectedNetwork === "mainnet") {
-      confirmDialog.hidden = false;
-      container.querySelector("#cancel-mainnet").focus();
-    } else {
-      queueDeployment();
-    }
-  });
-
-  container.querySelector("#cancel-mainnet").addEventListener("click", () => {
-    confirmDialog.hidden = true;
-    deployButton.focus();
-  });
-  container.querySelector("#confirm-mainnet").addEventListener("click", () => {
-    confirmDialog.hidden = true;
     queueDeployment();
   });
 
@@ -282,7 +394,11 @@ export function renderDeploy(container, project) {
     }
   }
 
-  window.setInterval(() => {
+  const feeAgeTimer = window.setInterval(() => {
+    if (!container.isConnected) {
+      window.clearInterval(feeAgeTimer);
+      return;
+    }
     if (!feeCalculatedAt || document.visibilityState === "hidden") return;
     if (Date.now() - feeCalculatedAt > 60_000) {
       const feeNote = container.querySelector(".fee-note");
@@ -305,45 +421,96 @@ export function renderDeploy(container, project) {
     if (!state.connected || !state.address) return;
     const network =
       state.selectedNetwork === "mainnet" ? "gnoland-1" : "onyx-1";
+    const preflight = container.querySelector("#preflight-wallet");
     try {
       const balance = await getBalance(network, state.address);
-      const value = String(
-        balance.balance?.result?.response?.ResponseBase?.Data ||
-          balance.balance ||
-          "",
-      );
-      const preflight = container.querySelector("#preflight-wallet");
-      if (preflight)
+      const value = formatGnoBalance(balance, state.coins);
+      if (preflight) {
+        const rightNet = state.walletChainId === getNetwork(state.selectedNetwork).chainId;
         preflight.textContent = value
-          ? `Balance: ${value}`
-          : "Balance unavailable";
+          ? rightNet
+            ? `Balance: ${value}`
+            : `Wrong network · ${value}`
+          : rightNet
+            ? "Right network · Balance unavailable"
+            : "Wrong network";
+      }
     } catch (_error) {
-      // Balance unavailability is non-destructive; testnet may still deploy with a warning.
+      const fallback = formatGnoBalance(null, state.coins);
+      if (preflight && fallback) {
+        preflight.textContent = `Balance: ${fallback}`;
+      }
     }
   }
-  wallet.subscribe((state) => {
+  const unsubscribeWallet = wallet.subscribe((state) => {
+    if (!container.isConnected) {
+      unsubscribeWallet();
+      return;
+    }
+    syncNetworkUI(state.selectedNetwork);
     updateDeployWalletGate(state);
     refreshBalance();
     refreshPreparedDeploy();
   });
 
-  async function queueDeployment() {
-    const walletState = wallet.getState();
-    const selected = getNetwork(walletState.selectedNetwork);
-    if (!walletState.installed) {
-      showDeployError("Adena is not installed.");
-      return;
-    }
-    if (!walletState.connected) {
-      showDeployError("Connect your wallet.");
-      return;
-    }
-    if (walletState.walletChainId !== selected.chainId) {
-      showDeployError("Wallet is on the wrong network.");
-      return;
+  async function ensureWalletReadyForDeploy() {
+    let walletState = wallet.getState();
+    const installed =
+      Boolean(window.adena) || walletState.installed || (await wallet.detect());
+    if (!installed) {
+      showInstallAdenaPrompt();
+      return null;
     }
 
-    const packagePath = container.querySelector("#package-path").value.trim();
+    if (!walletState.connected || !walletState.address) {
+      deployButton.disabled = true;
+      deployButton.textContent = "Connecting wallet…";
+      const conn = await wallet.connect();
+      if (!conn.ok) {
+        showDeployError(conn.error || "Connect your Adena wallet to deploy.");
+        return null;
+      }
+      walletState = wallet.getState();
+      if (walletState.address && senderInput) {
+        senderInput.value = walletState.address;
+      }
+      const pkgInput = container.querySelector("#package-path");
+      if (pkgInput && walletState.address) {
+        pkgInput.value = resolveDeployPackagePath(
+          pkgInput.value,
+          walletState.address,
+          project.name,
+        );
+      }
+    }
+
+    const selected = getNetwork(selectedNetwork || walletState.selectedNetwork);
+    if (walletState.walletChainId !== selected.chainId) {
+      deployButton.disabled = true;
+      deployButton.textContent = "Switching chain…";
+      const switched = await wallet.switchNetwork(selected.key);
+      walletState = wallet.getState();
+      if (!switched.ok || walletState.walletChainId !== selected.chainId) {
+        showDeployError(
+          switched.error ||
+            `Switch Adena to ${selected.label} (${selected.chainId}) to deploy.`,
+        );
+        return null;
+      }
+    }
+
+    return { walletState, selected };
+  }
+
+  async function queueDeployment() {
+    if (deployingInFlight) return;
+    deployingInFlight = true;
+    try {
+      const ready = await ensureWalletReadyForDeploy();
+      if (!ready) return;
+      const { walletState, selected } = ready;
+
+      const packagePath = container.querySelector("#package-path").value.trim();
     const sender = senderInput.value.trim() || walletState.address || "";
     if (!sender) {
       showDeployError("Sender address is required. Connect Adena or enter your g1 address.");
@@ -417,7 +584,6 @@ export function renderDeploy(container, project) {
     deployButton.textContent = "Preparing…";
     renderTimeline(["Waiting for signature"]);
 
-    try {
       const prepared = await prepareDeploy({
         network,
         package_path: packagePath,
@@ -505,11 +671,9 @@ export function renderDeploy(container, project) {
         ? "Can't reach the backend. Please try again in a moment."
         : error.message);
     } finally {
+      deployingInFlight = false;
       deployButton.disabled = false;
-      deployButton.innerHTML =
-        selectedNetwork === "mainnet"
-          ? 'Review mainnet deployment <span aria-hidden="true">→</span>'
-          : 'Deploy to Testnet (Onyx) <span aria-hidden="true">→</span>';
+      syncNetworkUI(selectedNetwork);
     }
   }
 
@@ -587,6 +751,46 @@ export function renderDeploy(container, project) {
     });
     result.append(heading, detail, fixButton);
     container.querySelector("#package-path")?.focus();
+  }
+
+  function showInstallAdenaPrompt() {
+    result.className = "deploy-result error-state";
+    result.replaceChildren();
+    const heading = document.createElement("h3");
+    heading.textContent = "Install Adena wallet";
+    const detail = document.createElement("p");
+    detail.textContent =
+      "Install the Adena browser extension to connect your wallet and deploy contracts to Gno.";
+    const actions = document.createElement("div");
+    actions.className = "wallet-confirm-actions";
+    const installLink = document.createElement("a");
+    installLink.className = "button button-primary button-small";
+    installLink.href = "https://adena.app/";
+    installLink.target = "_blank";
+    installLink.rel = "noopener noreferrer";
+    installLink.textContent = "Install Adena →";
+    actions.appendChild(installLink);
+    result.append(heading, detail, actions);
+
+    document.querySelector("#adena-install-dialog")?.remove();
+    const dialog = document.createElement("dialog");
+    dialog.id = "adena-install-dialog";
+    dialog.className = "settings-dialog wallet-confirm-dialog";
+    dialog.setAttribute("aria-labelledby", "adena-install-title");
+    dialog.setAttribute("closedby", "any");
+    dialog.innerHTML = `
+      <div class="eyebrow"><span></span> Wallet required</div>
+      <h2 id="adena-install-title">Install Adena Wallet</h2>
+      <p>To deploy contracts on Gno, please install the Adena browser wallet extension and create or import an account.</p>
+      <div class="wallet-confirm-actions">
+        <button type="button" class="button button-secondary" data-action="close">Cancel</button>
+        <a class="button button-primary" href="https://adena.app/" target="_blank" rel="noopener noreferrer">Install Adena →</a>
+      </div>
+    `;
+    dialog.querySelector('[data-action="close"]').addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    if (typeof dialog.showModal === "function") dialog.showModal();
   }
 
   function showDeployError(message) {

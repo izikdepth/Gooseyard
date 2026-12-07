@@ -1,13 +1,39 @@
 import { icon } from "../icons.js";
 
+async function writeToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_error) {}
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch (_error) {
+    copied = false;
+  }
+  textarea.remove();
+  return copied;
+}
+
 export class WorkspaceConsole {
   constructor(container) {
     this.container = container;
     this.entries = [];
     this.active = "Console";
+    this.copyTimer = null;
   }
   mount() {
-    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button data-console="Console">Console</button><button data-console="Tests">Tests</button><button data-console="Problems">Problems</button></div><div><button id="console-copy" aria-label="Copy console">Copy</button><button id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel" tabindex="0" aria-label="Console output"></div>`;
+    this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button type="button" data-console="Console">Console</button><button type="button" data-console="Tests">Tests</button><button type="button" data-console="Problems">Problems</button></div><div><button type="button" id="console-copy" aria-label="Copy console">Copy</button><button type="button" id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel" tabindex="0" aria-label="Console output"></div>`;
     const toggle = this.container.querySelector("#console-toggle");
     toggle.append(icon("chevron", 14));
     toggle.addEventListener("click", () => {
@@ -23,10 +49,31 @@ export class WorkspaceConsole {
           this.render();
         }),
     );
-    this.container.querySelector("#console-copy").onclick = () =>
-      navigator.clipboard?.writeText(
-        this.entries.map((e) => `${e.time} ${e.tab}: ${e.message}`).join("\n"),
+    const copyButton = this.container.querySelector("#console-copy");
+    copyButton.onclick = async () => {
+      const visible = this.entries.filter(
+        (e) => this.active === "Console" || e.tab === this.active,
       );
+      const list = visible.length ? visible : this.entries;
+      const text = list
+        .map((e) => `${e.time} ${e.tab}: ${e.fileLine ? `${e.fileLine}: ` : ""}${e.message}`)
+        .join("\n");
+      if (!text) {
+        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Nothing to copy" }));
+        return;
+      }
+      const ok = await writeToClipboard(text);
+      window.clearTimeout(this.copyTimer);
+      copyButton.textContent = ok ? "Copied" : "Failed";
+      window.dispatchEvent(
+        new CustomEvent("gooseyard:toast", {
+          detail: ok ? "Console output copied" : "Could not copy console output",
+        }),
+      );
+      this.copyTimer = window.setTimeout(() => {
+        if (copyButton.isConnected) copyButton.textContent = "Copy";
+      }, 1600);
+    };
     this.render();
   }
   add(tab, message, kind = "info", fileLine = null) {

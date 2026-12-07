@@ -3,7 +3,7 @@ import * as storage from "./storage.js";
 import * as providers from "./providers.js?v=20261205-v12";
 import { icon, shortcutLabel } from "./icons.js";
 import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261205-v12";
-import { openSettingsDrawer } from "./views/settings.js?v=20261205-v15";
+import { openSettingsDrawer } from "./views/settings.js?v=20261207-v19";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
