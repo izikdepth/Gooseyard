@@ -1300,3 +1300,71 @@ func TestServeFrontendIndexAssetsAndHealth(t *testing.T) {
 		t.Fatalf("expected static asset at /frontend/js/app.js, got %d: %s", prefixedRec.Code, prefixedRec.Body.String())
 	}
 }
+
+func TestUnrelatedPromptSkipsUnrelatedCosmicBullFallbackAndPrunesUnusedImports(t *testing.T) {
+	counterQuery := "Create a Gno counter realm with increment, decrement, and read methods."
+	matches := SearchCosmicBullCatalog(counterQuery, "onyx-1", "package", 4)
+	if len(matches) != 0 {
+		t.Fatalf("expected no unrelated finance packages for counter prompt, got %#v", matches)
+	}
+	ctxText := FormatCosmicBullDiscoveryContext("onyx-1", counterQuery, 12000, true)
+	if strings.Contains(ctxText, "/aging") {
+		t.Fatalf("counter prompt discovery context must not inject unrelated /aging package:\n%s", ctxText)
+	}
+
+	contractSrc := `package counter
+
+import (
+	"gno.land/p/g1ut6uspuh73e02yauxpmyt8g3wwddaq8utagvm3/aging"
+	"gno.land/p/nt/avl/v0"
+	"gno.land/p/nt/ufmt/v0"
+	"strings"
+)
+
+var tree *avl.Tree
+
+func Render(path string) string {
+	return ufmt.Sprintf("count=%s", path)
+}
+`
+	testSrc := `package counter
+
+import (
+	"gno.land/p/nt/uassert/v0"
+	"strings"
+	"testing"
+)
+
+func TestCounter(t *testing.T) {
+	uassert.Equal(t, 1, 1)
+}
+`
+	normalized, warnings, _ := normalizeGeneratedPackageFiles("gno.land/r/demo/counter", []GenerationOperation{
+		{Op: "create", Path: "counter/counter.gno", Content: contractSrc, Reason: "counter"},
+		{Op: "create", Path: "tests/counter_test.gno", Content: testSrc, Reason: "tests"},
+	})
+
+	var gotContract, gotTest string
+	for _, op := range normalized {
+		if op.Path == "counter/counter.gno" {
+			gotContract = op.Content
+		} else if op.Path == "tests/counter_test.gno" {
+			gotTest = op.Content
+		}
+	}
+	if strings.Contains(gotContract, "/aging") || strings.Contains(gotContract, `"strings"`) {
+		t.Fatalf("expected unused imports pruned from counter.gno, got:\n%s", gotContract)
+	}
+	if !strings.Contains(gotContract, `"gno.land/p/nt/avl/v0"`) || !strings.Contains(gotContract, `"gno.land/p/nt/ufmt/v0"`) {
+		t.Fatalf("expected used /v0 imports kept in counter.gno, got:\n%s", gotContract)
+	}
+	if strings.Contains(gotTest, `"strings"`) {
+		t.Fatalf("expected unused import pruned from tests/counter_test.gno, got:\n%s", gotTest)
+	}
+	if !strings.Contains(gotTest, `"gno.land/p/nt/uassert/v0"`) || !strings.Contains(gotTest, `"testing"`) {
+		t.Fatalf("expected used test imports kept, got:\n%s", gotTest)
+	}
+	if !strings.Contains(strings.Join(warnings, "\n"), "Removed unused import") {
+		t.Fatalf("expected unused-import pruning warning, got %#v", warnings)
+	}
+}

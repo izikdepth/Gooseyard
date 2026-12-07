@@ -118,6 +118,16 @@ var domainSynonyms = map[string][]string{
 	"vault":        {"deposits", "coinio", "feeledger", "duebook", "timelock_guardian"},
 }
 
+var catalogQueryStopWords = map[string]struct{}{
+	"and": {}, "basic": {}, "build": {}, "contract": {}, "contracts": {},
+	"create": {}, "for": {}, "from": {}, "function": {}, "functions": {},
+	"gno": {}, "gnoland": {}, "into": {}, "mainnet": {}, "make": {},
+	"method": {}, "methods": {}, "new": {}, "onyx": {}, "package": {},
+	"packages": {}, "read": {}, "realm": {}, "realms": {}, "simple": {},
+	"smart": {}, "testnet": {}, "that": {}, "the": {}, "this": {},
+	"using": {}, "with": {}, "write": {},
+}
+
 func tokenizeCatalogQuery(query string) []string {
 	cleaned := strings.ToLower(strings.TrimSpace(query))
 	if cleaned == "" {
@@ -130,6 +140,9 @@ func tokenizeCatalogQuery(query string) []string {
 	out := make([]string, 0, len(parts)*2)
 	for _, part := range parts {
 		if len(part) < 2 {
+			continue
+		}
+		if _, isStop := catalogQueryStopWords[part]; isStop {
 			continue
 		}
 		if _, ok := seen[part]; !ok {
@@ -148,14 +161,39 @@ func tokenizeCatalogQuery(query string) []string {
 	return out
 }
 
+func catalogWords(text string) map[string]struct{} {
+	words := make(map[string]struct{})
+	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_')
+	}) {
+		if w != "" {
+			words[w] = struct{}{}
+		}
+	}
+	return words
+}
+
+func wordSetMatches(words map[string]struct{}, token string) bool {
+	if _, ok := words[token]; ok {
+		return true
+	}
+	if _, ok := words[token+"s"]; ok {
+		return true
+	}
+	if _, ok := words[token+"es"]; ok {
+		return true
+	}
+	return false
+}
+
 func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int {
 	nameLower := strings.ToLower(asset.Name)
-	haystack := strings.ToLower(strings.Join([]string{
+	purposeWords := catalogWords(asset.Purpose + " " + asset.Category)
+	haystackWords := catalogWords(strings.Join([]string{
 		asset.Name,
 		asset.Category,
 		asset.Purpose,
 		asset.Summary,
-		asset.ImportPath,
 		strings.Join(asset.Signatures, " "),
 		strings.Join(asset.Dependencies, " "),
 	}, " "))
@@ -168,11 +206,14 @@ func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int
 	}
 
 	if len(tokens) == 0 {
+		if strings.TrimSpace(rawQuery) != "" {
+			return 0
+		}
 		return 10 + pkgBoost
 	}
 
-	rawLower := strings.ToLower(strings.TrimSpace(rawQuery))
-	if rawLower != "" && strings.Contains(rawLower, nameLower) {
+	rawWords := catalogWords(rawQuery)
+	if _, exactName := rawWords[nameLower]; exactName {
 		score += 35
 	}
 
@@ -185,10 +226,10 @@ func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int
 		case strings.Contains(nameLower, token):
 			score += 18
 			matched++
-		case strings.Contains(strings.ToLower(asset.Purpose+" "+asset.Category), token):
+		case wordSetMatches(purposeWords, token):
 			score += 10
 			matched++
-		case strings.Contains(haystack, token):
+		case wordSetMatches(haystackWords, token):
 			score += 5
 			matched++
 		}
@@ -337,12 +378,15 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	}
 
 	pkgs := SearchCosmicBullCatalog(query, normNet, "package", 4)
-	if len(pkgs) == 0 {
-		// Fall back to core primitives on this network so AI always knows what's available.
+	if len(pkgs) == 0 && strings.TrimSpace(query) == "" {
+		// Fall back to core primitives only for unfiltered browsing (empty query).
 		pkgs = SearchCosmicBullCatalog("", normNet, "package", 4)
 	}
 	realms := SearchCosmicBullCatalog(query, normNet, "realm", 3)
 	incompatible := FindIncompatibleCosmicBullAssets(query, normNet, 3)
+	if len(pkgs) == 0 && len(realms) == 0 && len(incompatible) == 0 {
+		return ""
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "TARGET NETWORK: %s\n", normNet)
@@ -366,7 +410,7 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	if len(pkgs) > 0 {
 		b.WriteString("REUSABLE COSMIC BULL /p/ PACKAGES ON ")
 		b.WriteString(normNet)
-		b.WriteString(" (prefer importing these before writing custom equivalents):\n")
+		b.WriteString(" (import ONLY if relevant to the request and actually called in code):\n")
 		for idx, asset := range pkgs {
 			fmt.Fprintf(&b, "\n[%d] %s (%s)\n", idx+1, asset.Name, asset.ImportPath)
 			fmt.Fprintf(&b, "Purpose: %s\n", asset.Purpose)

@@ -345,13 +345,130 @@ func isTestOnlyImportPath(importPath string) bool {
 	return false
 }
 
-func importLocalIdentifier(spec *ast.ImportSpec) string {
+var importVersionSegmentPattern = regexp.MustCompile(`^v[0-9]+$`)
+
+func importCandidateIdentifiers(spec *ast.ImportSpec) []string {
 	if spec.Name != nil && spec.Name.Name != "" {
-		return spec.Name.Name
+		return []string{spec.Name.Name}
 	}
 	trimmed := strings.Trim(spec.Path.Value, `"`)
 	parts := strings.Split(trimmed, "/")
-	return parts[len(parts)-1]
+	last := parts[len(parts)-1]
+	if importVersionSegmentPattern.MatchString(last) && len(parts) >= 2 {
+		return []string{parts[len(parts)-2], last}
+	}
+	return []string{last}
+}
+
+func importLocalIdentifier(spec *ast.ImportSpec) string {
+	candidates := importCandidateIdentifiers(spec)
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	return ""
+}
+
+func specUsedInSource(src string, spec *ast.ImportSpec) bool {
+	for _, ident := range importCandidateIdentifiers(spec) {
+		if bodyUsesIdent(src, ident) {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneGnoImports parses content and drops unused imports (plus test-only
+// imports when stripTestOnly is true). If nothing changes or parsing fails, it
+// returns the original content untouched.
+func pruneGnoImports(content, fallbackClause string, stripTestOnly bool) (string, bool, []string) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "source.gno", content, parser.ParseComments)
+	if err != nil || file == nil || len(file.Imports) == 0 {
+		return content, false, nil
+	}
+
+	noImportSrc := content
+	for i := len(file.Decls) - 1; i >= 0; i-- {
+		gen, ok := file.Decls[i].(*ast.GenDecl)
+		if !ok || gen.Tok != token.IMPORT {
+			continue
+		}
+		s := fset.Position(gen.Pos()).Offset
+		e := fset.Position(gen.End()).Offset
+		if s >= 0 && e <= len(noImportSrc) && e > s {
+			noImportSrc = noImportSrc[:s] + noImportSrc[e:]
+		}
+	}
+
+	keptSpecs := make([]string, 0, len(file.Imports))
+	removed := make([]string, 0)
+	for _, imp := range file.Imports {
+		if stripTestOnly && isTestOnlyImportPath(imp.Path.Value) {
+			removed = append(removed, strings.Trim(imp.Path.Value, `"`))
+			continue
+		}
+		if specUsedInSource(noImportSrc, imp) {
+			if imp.Name != nil {
+				keptSpecs = append(keptSpecs, imp.Name.Name+" "+imp.Path.Value)
+			} else {
+				keptSpecs = append(keptSpecs, imp.Path.Value)
+			}
+			continue
+		}
+		removed = append(removed, strings.Trim(imp.Path.Value, `"`))
+	}
+	if len(removed) == 0 {
+		return content, false, nil
+	}
+
+	pkgName := file.Name.Name
+	if pkgName == "" {
+		pkgName = fallbackClause
+	}
+	pkgEnd := fset.Position(file.Name.End()).Offset
+	afterPkg := ""
+	if pkgEnd >= 0 && pkgEnd <= len(content) {
+		tail := content[pkgEnd:]
+		for i := len(file.Decls) - 1; i >= 0; i-- {
+			gen, ok := file.Decls[i].(*ast.GenDecl)
+			if !ok || gen.Tok != token.IMPORT {
+				continue
+			}
+			s := fset.Position(gen.Pos()).Offset - pkgEnd
+			e := fset.Position(gen.End()).Offset - pkgEnd
+			if s >= 0 && e <= len(tail) && e > s {
+				tail = tail[:s] + tail[e:]
+			}
+		}
+		afterPkg = strings.TrimSpace(tail)
+	}
+	var cb strings.Builder
+	cb.WriteString("package ")
+	cb.WriteString(pkgName)
+	cb.WriteString("\n")
+	if len(keptSpecs) == 1 {
+		cb.WriteString("\nimport ")
+		cb.WriteString(keptSpecs[0])
+		cb.WriteString("\n")
+	} else if len(keptSpecs) > 1 {
+		cb.WriteString("\nimport (\n")
+		for _, spec := range keptSpecs {
+			cb.WriteString("\t")
+			cb.WriteString(spec)
+			cb.WriteString("\n")
+		}
+		cb.WriteString(")\n")
+	}
+	if afterPkg != "" {
+		cb.WriteString("\n")
+		cb.WriteString(afterPkg)
+		cb.WriteString("\n")
+	}
+	candidate := cb.String()
+	if formatted, fmtErr := format.Source([]byte(candidate)); fmtErr == nil {
+		return string(formatted), true, removed
+	}
+	return candidate, true, removed
 }
 
 func bodyUsesIdent(src, ident string) bool {
@@ -410,87 +527,9 @@ func extractMixedTestsFromGno(content, fallbackClause string) (cleanContract str
 		remaining = remaining[:sp.start] + remaining[sp.end:]
 	}
 
-	// Re-parse remaining contract code to prune unused / test-only imports cleanly.
-	remFset := token.NewFileSet()
-	if remFile, remErr := parser.ParseFile(remFset, "contract.gno", remaining, parser.ParseComments); remErr == nil && remFile != nil {
-		// Build contract source without import decls first to test identifier usage.
-		noImportSrc := remaining
-		for i := len(remFile.Decls) - 1; i >= 0; i-- {
-			gen, ok := remFile.Decls[i].(*ast.GenDecl)
-			if !ok || gen.Tok != token.IMPORT {
-				continue
-			}
-			s := remFset.Position(gen.Pos()).Offset
-			e := remFset.Position(gen.End()).Offset
-			if s >= 0 && e <= len(noImportSrc) && e > s {
-				noImportSrc = noImportSrc[:s] + noImportSrc[e:]
-			}
-		}
-		keptSpecs := make([]string, 0, len(remFile.Imports))
-		for _, imp := range remFile.Imports {
-			if isTestOnlyImportPath(imp.Path.Value) {
-				continue
-			}
-			local := importLocalIdentifier(imp)
-			if bodyUsesIdent(noImportSrc, local) {
-				if imp.Name != nil {
-					keptSpecs = append(keptSpecs, imp.Name.Name+" "+imp.Path.Value)
-				} else {
-					keptSpecs = append(keptSpecs, imp.Path.Value)
-				}
-			}
-		}
-		pkgName := remFile.Name.Name
-		if pkgName == "" {
-			pkgName = fallbackClause
-		}
-		pkgEnd := remFset.Position(remFile.Name.End()).Offset
-		afterPkg := ""
-		if pkgEnd >= 0 && pkgEnd <= len(remaining) {
-			// Strip original import declarations from afterPkg.
-			tail := remaining[pkgEnd:]
-			for i := len(remFile.Decls) - 1; i >= 0; i-- {
-				gen, ok := remFile.Decls[i].(*ast.GenDecl)
-				if !ok || gen.Tok != token.IMPORT {
-					continue
-				}
-				s := remFset.Position(gen.Pos()).Offset - pkgEnd
-				e := remFset.Position(gen.End()).Offset - pkgEnd
-				if s >= 0 && e <= len(tail) && e > s {
-					tail = tail[:s] + tail[e:]
-				}
-			}
-			afterPkg = strings.TrimSpace(tail)
-		}
-		var cb strings.Builder
-		cb.WriteString("package ")
-		cb.WriteString(pkgName)
-		cb.WriteString("\n")
-		if len(keptSpecs) == 1 {
-			cb.WriteString("\nimport ")
-			cb.WriteString(keptSpecs[0])
-			cb.WriteString("\n")
-		} else if len(keptSpecs) > 1 {
-			cb.WriteString("\nimport (\n")
-			for _, spec := range keptSpecs {
-				cb.WriteString("\t")
-				cb.WriteString(spec)
-				cb.WriteString("\n")
-			}
-			cb.WriteString(")\n")
-		}
-		if afterPkg != "" {
-			cb.WriteString("\n")
-			cb.WriteString(afterPkg)
-			cb.WriteString("\n")
-		}
-		contractCandidate := cb.String()
-		if formatted, fmtErr := format.Source([]byte(contractCandidate)); fmtErr == nil {
-			cleanContract = string(formatted)
-		} else {
-			cleanContract = contractCandidate
-		}
-	} else {
+	// Prune unused / test-only imports from remaining contract code cleanly.
+	cleanContract, _, _ = pruneGnoImports(remaining, fallbackClause, true)
+	if cleanContract == "" {
 		cleanContract = strings.TrimSpace(remaining) + "\n"
 	}
 
@@ -664,12 +703,24 @@ func normalizeGeneratedPackageFiles(packagePath string, operations []GenerationO
 					}
 				}
 			}
+			if strings.HasSuffix(lower, ".gno") {
+				stripTestOnly := !isTestGnoPath(op.Path)
+				if cleaned, pruned, removedImports := pruneGnoImports(op.Content, clause, stripTestOnly); pruned {
+					op.Content = cleaned
+					warnings = append(warnings, "Removed unused import(s) ("+strings.Join(removedImports, ", ")+") from "+op.Path+".")
+				}
+			}
 		}
 		normalized = append(normalized, op)
 	}
 
 	for _, key := range pendingTestOrder {
-		normalized = append(normalized, pendingTests[key])
+		testOp := pendingTests[key]
+		if cleaned, pruned, removedImports := pruneGnoImports(testOp.Content, clause, false); pruned {
+			testOp.Content = cleaned
+			warnings = append(warnings, "Removed unused import(s) ("+strings.Join(removedImports, ", ")+") from "+testOp.Path+".")
+		}
+		normalized = append(normalized, testOp)
 	}
 
 	if finalName != "" {

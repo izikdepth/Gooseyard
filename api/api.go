@@ -333,6 +333,7 @@ Before writing any new package or contract code, inspect the Cosmic Bull catalog
 Hard rules:
 - check existing Cosmic Bull assets and package references before inventing a new implementation
 - reuse a package before creating a new one whenever a Cosmic Bull asset already covers the need (import its canonical %s /p/ path and match its exact exported signatures and dependencies)
+- ONLY import packages whose symbols your code actually calls or references; NEVER leave an unused import (Gno fails to compile with "imported and not used")
 - The package clause in every .gno file must be a valid identifier matching the final package-path component, with any '-' replaced by '_' (e.g. path .../cosmic-vault → package cosmic_vault).
 - write valid Gno smart contract source code for %s WITHOUT any test imports or Test* functions inside contract files
 - write matching test code in a separate file under tests/<package>_test.gno
@@ -1700,7 +1701,7 @@ func buildDiscoveryContext(ctx context.Context, network, userPrompt string, clie
 
 	if client != nil {
 		topAssets := SearchCosmicBullCatalog(userPrompt, normNet, "package", 2)
-		if len(topAssets) == 0 {
+		if len(topAssets) == 0 && strings.TrimSpace(userPrompt) == "" {
 			topAssets = SearchCosmicBullCatalog("", normNet, "package", 2)
 		}
 		for _, asset := range topAssets {
@@ -1879,7 +1880,8 @@ func compactAuthoringPromptWithContext(userPrompt, plan, packagePath, network, c
 	return fmt.Sprintf(`You are an expert Gno contract author for %s. Write valid Gno code and matching tests for the request, reusing matching Cosmic Bull /p/ packages listed below whenever possible.%s
 
 Hard rules:
-- import matching Cosmic Bull /p/ packages using their exact %s import path and exact exported signatures
+- import matching Cosmic Bull /p/ packages ONLY when directly needed by the request, using their exact %s import path and exact exported signatures
+- ONLY import packages that your code actually calls or references; NEVER leave an unused import (Gno fails to compile with "imported and not used")
 - do NOT import /r/ realms as libraries
 - STRICT SEPARATION: never put import "testing" or func Test* inside smart contract .gno files! Smart contract implementation goes in <name>/<name>.gno and unit tests MUST go in a separate file at tests/<name>_test.gno
 - gnomod.toml is managed by the server; do not emit it

@@ -1,6 +1,6 @@
 import { getRoute, routePattern } from './js/router.js';
 import { renderLanding } from './js/views/landing.js?v=20261207-v17';
-import { acquireTabGuard, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261205-v12';
+import { acquireTabGuard, isMobileDevice, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261207-v35';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
@@ -15,6 +15,10 @@ function renderTabLimitGuard(target, guard, onContinue) {
     guard.forceTakeOver();
     onContinue();
   });
+}
+
+function renderMobileUnavailable(target) {
+  target.innerHTML = `<main class="empty-page mobile-guard-page" role="alert"><span class="empty-icon" aria-hidden="true">⚠</span><h1>Not available on mobile</h1><p>Gooseyard’s smart contract workspace, test runner, and Adena wallet deployment are not available on mobile devices. Open this workspace on a desktop browser.</p><div class="tab-guard-actions"><a class="button button-primary" href="#/">Return home</a></div></main>`;
 }
 
 function showToastElement(toast, durationMs) {
@@ -89,6 +93,11 @@ async function renderRoute() {
     activeWorkspaceGuard = null;
     document.title = 'Gooseyard — Build Gno smart contracts with AI';
     renderLanding(app);
+  } else if ((pattern === 'app' || pattern === 'project' || pattern === 'settings') && isMobileDevice()) {
+    activeWorkspaceGuard?.release();
+    activeWorkspaceGuard = null;
+    document.title = 'Gooseyard — Not available on mobile';
+    renderMobileUnavailable(app);
   } else if (pattern === 'app' || pattern === 'project') {
     if (!activeWorkspaceGuard) {
       activeWorkspaceGuard = acquireTabGuard();
@@ -133,6 +142,15 @@ async function renderRoute() {
 }
 
 window.addEventListener('hashchange', renderRoute);
+if (typeof window.matchMedia === 'function') {
+  const mobileMedia = window.matchMedia('(max-width: 768px)');
+  mobileMedia.addEventListener?.('change', () => {
+    const pattern = routePattern(getRoute());
+    if (pattern === 'app' || pattern === 'project' || pattern === 'settings') {
+      renderRoute();
+    }
+  });
+}
 window.addEventListener('gooseyard:toast', (event) => {
   const toast = document.createElement('div');
   toast.className = 'toast';
