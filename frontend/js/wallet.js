@@ -8,6 +8,8 @@ import * as storage from "./storage.js";
 
 const STORAGE_NETWORK = "settings.network";
 const STORAGE_CONNECTED = "wallet.wasConnected";
+const STORAGE_CACHED_ADDRESS = "wallet.wasConnectedAddress";
+const STORAGE_CACHED_CHAIN = "wallet.wasConnectedChainId";
 
 async function safeGet(key, fallback) {
   return storage.get(key, fallback);
@@ -61,14 +63,30 @@ const state = {
   connected: false,
   address: "",
   walletChainId: "",
+  coins: "",
   selectedNetwork: DEFAULT_NETWORK_KEY,
   status: "idle",
   error: "",
 };
 
-safeGet(STORAGE_NETWORK, DEFAULT_NETWORK_KEY).then((storedNetwork) => {
-  if (NETWORKS[storedNetwork]) setState({ selectedNetwork: storedNetwork });
-});
+const readyPromise = (async () => {
+  const [storedNetwork, wasConnected, cachedAddress, cachedChain] = await Promise.all([
+    safeGet(STORAGE_NETWORK, DEFAULT_NETWORK_KEY),
+    safeGet(STORAGE_CONNECTED, ""),
+    safeGet(STORAGE_CACHED_ADDRESS, ""),
+    safeGet(STORAGE_CACHED_CHAIN, ""),
+  ]);
+  const patch = {};
+  if (NETWORKS[storedNetwork]) patch.selectedNetwork = storedNetwork;
+  if (wasConnected === "1" && cachedAddress) {
+    patch.connected = true;
+    patch.address = cachedAddress;
+    patch.walletChainId = cachedChain || getNetwork(patch.selectedNetwork || state.selectedNetwork).chainId;
+    patch.status = "connected";
+    patch.error = "";
+  }
+  if (Object.keys(patch).length) setState(patch);
+})();
 
 const subscribers = new Set();
 let eventHandlersInstalled = false;
@@ -90,6 +108,7 @@ function setState(patch) {
 }
 
 export async function detect() {
+  if (typeof window === "undefined") return false;
   if (window.adena) {
     setState({
       installed: true,
@@ -102,6 +121,7 @@ export async function detect() {
   const deadline = Date.now() + 2000;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));
+    if (typeof window === "undefined") return false;
     if (window.adena) {
       setState({
         installed: true,
@@ -260,13 +280,17 @@ export async function connect() {
       }
     }
 
-    await safeSet(STORAGE_CONNECTED, "1");
-
+    await Promise.all([
+      safeSet(STORAGE_CONNECTED, "1"),
+      safeSet(STORAGE_CACHED_ADDRESS, account.address),
+      safeSet(STORAGE_CACHED_CHAIN, chainId),
+    ]);
 
     setState({
       connected: true,
       address: account.address,
       walletChainId: chainId,
+      coins: account.coins || "",
       status: "connected",
       error: "",
     });
@@ -279,11 +303,16 @@ export async function connect() {
 }
 
 export async function disconnect() {
-  await safeRemove(STORAGE_CONNECTED);
+  await Promise.all([
+    safeRemove(STORAGE_CONNECTED),
+    safeRemove(STORAGE_CACHED_ADDRESS),
+    safeRemove(STORAGE_CACHED_CHAIN),
+  ]);
   setState({
     connected: false,
     address: "",
     walletChainId: "",
+    coins: "",
     status: "disconnected",
     error: "Disconnected from Adena.",
   });
@@ -372,15 +401,21 @@ export function subscribe(callback) {
 }
 
 export async function recheckWasConnected() {
+  await readyPromise;
+  if (typeof window === "undefined") return;
   if ((await safeGet(STORAGE_CONNECTED, "")) !== "1") return;
+  const cachedAddress = await safeGet(STORAGE_CACHED_ADDRESS, "");
   if (!(await detect())) return;
   try {
     const accountResponse = await window.adena.GetAccount();
     if (accountResponse?.status === "failure") {
+      // Keep cached connected state if Adena hasn't re-established this page load yet.
+      if (cachedAddress) return;
       setState({
         connected: false,
         address: "",
         walletChainId: "",
+        coins: "",
         status: "disconnected",
         error: "",
       });
@@ -388,16 +423,22 @@ export async function recheckWasConnected() {
     }
     const account = readAccount(accountResponse);
     if (account?.address) {
+      await Promise.all([
+        safeSet(STORAGE_CACHED_ADDRESS, account.address),
+        safeSet(STORAGE_CACHED_CHAIN, account.chainId || state.walletChainId),
+      ]);
       setState({
         connected: true,
         address: account.address,
-        walletChainId: account.chainId,
+        walletChainId: account.chainId || state.walletChainId,
+        coins: account.coins || "",
         status: "connected",
         error: "",
       });
       installEvents();
     }
   } catch (error) {
+    if (cachedAddress) return;
     setState({
       connected: false,
       status: "disconnected",
@@ -409,13 +450,19 @@ export async function recheckWasConnected() {
 export async function signAndBroadcast(messages, opts = {}) {
   const expectedChainId =
     opts.chainId || getNetwork(state.selectedNetwork).chainId;
-  const account = await window.adena?.GetAccount?.();
-  const current = readAccount(account);
-
-  if (!state.installed)
+  if (!(await detect()))
     return { ok: false, txHash: "", error: "Adena is not installed." };
   if (!state.connected || !state.address)
     return { ok: false, txHash: "", error: "Connect your wallet." };
+  let account = await window.adena?.GetAccount?.();
+  let current = readAccount(account);
+  if ((!current?.address || account?.status === "failure") && typeof window.adena?.AddEstablish === "function") {
+    try {
+      await window.adena.AddEstablish("Gooseyard");
+      account = await window.adena?.GetAccount?.();
+      current = readAccount(account);
+    } catch (_error) {}
+  }
   if (!current?.chainId || current.chainId !== expectedChainId) {
     const actual = current?.chainId || "";
     setState({
@@ -478,4 +525,6 @@ export async function signAndBroadcast(messages, opts = {}) {
 }
 
 // Initialize detection and silent reconnection once, with no wallet popup.
-detect().then(() => recheckWasConnected());
+if (typeof window !== "undefined") {
+  readyPromise.then(() => detect()).then(() => recheckWasConnected());
+}

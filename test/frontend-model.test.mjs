@@ -474,6 +474,9 @@ test('workspace console output panel is vertically scrollable with custom scroll
   assert.ok(cssSource.includes('@supports not (scrollbar-color:auto){#console-content{scrollbar-width:auto}#console-content::-webkit-scrollbar'));
   assert.match(consoleSource, /id="console-content"[^>]*tabindex="0"/);
   assert.match(consoleSource, /host\.scrollTop = host\.scrollHeight/);
+  assert.match(consoleSource, /writeToClipboard/);
+  assert.match(consoleSource, /execCommand\("copy"\)/);
+  assert.match(consoleSource, /copyButton\.textContent = ok \? "Copied" : "Failed"/);
 });
 
 test('workspace settings open in a top-layer side panel while keeping dedicated #/settings route', () => {
@@ -495,7 +498,7 @@ test('workspace settings open in a top-layer side panel while keeping dedicated 
   assert.match(workspaceSource, /openSettingsDrawer\(/);
   assert.equal(workspaceSource.includes('<a class="sidebar-link" href="#/settings"'), false);
   assert.equal(createSource.includes('location.hash = "#/settings"'), false);
-  assert.match(createSource, /openSettingsDrawer\(/);
+  assert.equal(createSource.includes('openSettingsDrawer('), false);
   assert.equal(promptSource.includes('href="#/settings"'), false);
   assert.match(promptSource, /openSettingsDrawer\(\{ section: "providers" \}\)/);
 
@@ -533,4 +536,120 @@ test('file, folder, and project names use IME-safe inline editing instead of win
   assert.equal(workspaceSource.includes('window.prompt'), false);
   assert.match(workspaceSource, /startInlineEdit\(/);
   assert.match(workspaceSource, /className = "project-more"/);
+  assert.equal(workspaceSource.includes('id="project-menu"'), false);
+  assert.equal(workspaceSource.includes('id="project-actions-menu"'), false);
+  assert.match(workspaceSource, /id = "sidebar-project-menu"[\s\S]*Undo last AI change[\s\S]*Rename project[\s\S]*Delete project/);
+});
+
+test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, header Deploy button, and decodes RPC balance safely', async () => {
+  const deploySource = fs.readFileSync(new URL('../frontend/js/views/deploy.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const walletSource = fs.readFileSync(new URL('../frontend/js/wallet.js', import.meta.url), 'utf8');
+  const walletHeaderSource = fs.readFileSync(new URL('../frontend/js/ui/wallet-header.js', import.meta.url), 'utf8');
+  const appSource = fs.readFileSync(new URL('../frontend/app.js', import.meta.url), 'utf8');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+
+  assert.equal(walletHeaderSource.includes('id = \'mainnet-banner\''), false);
+  assert.equal(workspaceCss.includes('.mainnet-banner'), false);
+  assert.match(walletHeaderSource, /gooseyard:mainnet-warning/);
+  assert.match(appSource, /id = 'mainnet-warning-popup'/);
+  assert.match(appSource, /showToastElement\(toast, 5000\)/);
+  assert.match(appSource, /toast-dismiss/);
+
+  assert.equal(deploySource.includes('id="deploy-connect-wallet"'), false);
+  assert.equal(deploySource.includes('id="deploy-wallet-gate"'), false);
+  assert.equal(deploySource.includes('Real funds · explicit confirmation'), false);
+  assert.equal(deploySource.includes('Review mainnet deployment'), false);
+  assert.equal(deploySource.includes('id="mainnet-confirm"'), false);
+  assert.equal(deploySource.includes('id="gas-wanted"'), false);
+  assert.equal(deploySource.includes('id="gas-fee"'), false);
+  assert.equal(deploySource.includes('deploy-warning'), false);
+  assert.equal(deploySource.includes('class="network-options"'), false);
+  assert.match(deploySource, /<label for="deploy-network">Switch chain<\/label>/);
+  assert.match(deploySource, /<select id="deploy-network" class="chain-select" name="network">/);
+  assert.match(workspaceCss, /appearance:\s*base-select/);
+  assert.match(walletHeaderSource, /id="wallet-chain-menu" class="wallet-chain-menu" popover="auto"/);
+  assert.match(walletHeaderSource, /data-network="testnet"[\s\S]*Onyx testnet/);
+  assert.match(walletHeaderSource, /data-network="mainnet"[\s\S]*Gno mainnet/);
+  assert.match(workspaceSource, /if \(stage === "deploy"\)\s*\{\s*primaryHost\.innerHTML = "";/);
+  assert.match(deploySource, /id="package-path-info-btn"/);
+  assert.match(deploySource, /id="package-path-hint"[^>]*hidden/);
+  assert.match(deploySource, /ensureWalletReadyForDeploy/);
+  assert.match(deploySource, /showInstallAdenaPrompt/);
+  assert.match(deploySource, /await wallet\.connect\(\)/);
+  assert.match(deploySource, /deployButton\.disabled = deployingInFlight/);
+  assert.match(workspaceCss, /\.deploy-button\s*\{\s*width:auto/);
+
+  // Wallet caches connected address and chain across refreshes.
+  assert.match(walletSource, /STORAGE_CACHED_ADDRESS/);
+  assert.match(walletSource, /STORAGE_CACHED_CHAIN/);
+
+  // formatGnoBalance decodes base64 abci_query Data and never returns [object Object].
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+  globalThis.window = { localStorage: globalThis.localStorage, addEventListener() {}, dispatchEvent() {} };
+  try {
+    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js?v=20261207-v19');
+    const encoded = Buffer.from('"1250000ugnot"', 'utf8').toString('base64');
+    assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: encoded } } } }), '1.25 GNOT');
+    assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: null, Error: null } } } }), '0 GNOT');
+    assert.equal(formatGnoBalance({ balance: { unexpected: true } }), '');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+  }
+});
+
+test('all workspace panels, dividers, and boxes expose adjustable resize handles via shared resizable helper', async () => {
+  const { clampSize } = await import('../frontend/js/ui/resizable.js');
+  assert.equal(clampSize(10, 100, 300), 100);
+  assert.equal(clampSize(500, 100, 300), 300);
+  assert.equal(clampSize(220, 100, 300), 220);
+
+  const resizableSource = fs.readFileSync(new URL('../frontend/js/ui/resizable.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const testSource = fs.readFileSync(new URL('../frontend/js/views/test.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const deploySource = fs.readFileSync(new URL('../frontend/js/views/deploy.js', import.meta.url), 'utf8');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+
+  assert.match(resizableSource, /export function bindResizableHandles/);
+  assert.match(workspaceSource, /data-resize="sidebar-width"/);
+  assert.match(workspaceSource, /id="results-dock-resize-width"/);
+  assert.match(createSource, /data-resize="rail-width"/);
+  assert.equal(createSource.includes('data-view="settings"'), false);
+  assert.match(createSource, /data-resize="explorer-width"/);
+  assert.match(createSource, /consoleResize\.dataset\.resize = "console-height"/);
+  assert.match(auditSource, /data-resize="findings-width"/);
+  assert.match(auditSource, /data-resize="provider-height"/);
+  for (const id of ['status-width', 'card-width', 'card-height', 'grid-split', 'preflight-height']) {
+    assert.ok(deploySource.includes(`data-resize="${id}"`), `Missing deploy handle ${id}`);
+  }
+  for (const id of [
+    'summary-col-1',
+    'summary-col-2',
+    'summary-width',
+    'summary-height',
+    'results-top',
+    'results-height',
+    'results-left',
+    'results-width',
+    'log-width',
+  ]) {
+    assert.ok(testSource.includes(`data-resize="${id}"`), `Missing test handle ${id}`);
+  }
+  for (const src of [workspaceSource, createSource, testSource, auditSource, deploySource]) {
+    assert.match(src, /bindResizableHandles/);
+  }
+  assert.match(workspaceCss, /--workspace-sidebar-width/);
+  assert.match(workspaceCss, /--code-explorer-width/);
+  assert.match(workspaceCss, /--code-console-height/);
+  assert.match(workspaceCss, /--audit-findings-width/);
+  assert.match(workspaceCss, /--deploy-status-width/);
+  assert.match(workspaceCss, /\.pane-resize-handle\.vertical/);
+  assert.match(workspaceCss, /\.pane-resize-handle\.horizontal/);
+  assert.match(workspaceCss, /\.test-results-wrap/);
 });

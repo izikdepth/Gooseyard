@@ -3,12 +3,12 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js?v=20261205-v13";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261205-v15";
-import { renderTest } from "./test.js?v=20261205-v12";
-import { renderAudit } from "./audit.js?v=20261205-v12";
-import { renderDeploy } from "./deploy.js?v=20261205-v12";
-import { mountWalletHeader } from "../ui/wallet-header.js?v=20261205-v15";
-import { openSettingsDrawer } from "./settings.js?v=20261205-v15";
+import { renderCreate } from "./create.js?v=20261207-v29";
+import { renderTest } from "./test.js?v=20261207-v26";
+import { renderAudit } from "./audit.js?v=20261207-v26";
+import { renderDeploy } from "./deploy.js?v=20261207-v31";
+import { mountWalletHeader } from "../ui/wallet-header.js?v=20261207-v30";
+import { openSettingsDrawer } from "./settings.js?v=20261207-v19";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
@@ -25,6 +25,7 @@ import {
 } from "../files/ai-ops.js?v=20261205-v12";
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
 import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js?v=20261205-v12";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
@@ -65,16 +66,16 @@ export async function renderWorkspace(app, projectId) {
         <div class="sidebar-section-title"><span>Projects <span id="project-count">${projects.length}</span></span><button id="new-project" class="button-icon new-project-button" type="button" aria-label="New project" title="New project (Ctrl/Cmd+N)"></button></div>
         <nav id="project-list" class="project-list" aria-label="Projects"></nav>
         <div class="sidebar-bottom"><button id="command-menu" class="sidebar-link" type="button" aria-label="Open command palette"><span aria-hidden="true">⌘</span><span>Command menu</span><kbd>⌘⇧P</kbd></button><button id="workspace-settings" class="sidebar-link" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-drawer"><span aria-hidden="true">⚙</span><span>Settings</span></button><button id="toggle-sidebar" class="sidebar-link" type="button" aria-label="Collapse sidebar"><span aria-hidden="true">«</span><span>Collapse</span></button></div>
+        <div class="pane-resize-handle vertical right" data-resize="sidebar-width" role="separator" aria-orientation="vertical" aria-label="Resize projects sidebar" tabindex="0" title="Drag to resize; double-click to reset"></div>
       </aside>
       <main class="workspace-main">
-        <header class="workspace-header"><button id="open-sidebar" class="icon-button mobile-only" type="button" aria-label="Open sidebar">☰</button><div class="project-heading"><div><span class="project-breadcrumb">Projects /</span><h1 id="project-title"></h1></div></div><div class="workspace-actions"><div id="mode-primary-action"></div><div id="wallet-header-controls" class="wallet-header-controls"></div><button id="project-menu" class="icon-button" type="button" aria-label="Project menu" title="Project actions">•••</button></div></header>
+        <header class="workspace-header"><button id="open-sidebar" class="icon-button mobile-only" type="button" aria-label="Open sidebar">☰</button><div class="project-heading"><div><span class="project-breadcrumb">Projects /</span><h1 id="project-title"></h1></div></div><div class="workspace-actions"><div id="mode-primary-action"></div><div id="wallet-header-controls" class="wallet-header-controls"></div></div></header>
         <nav class="stage-tabs" aria-label="Contract modes"><button class="stage-tab active" data-stage="create" type="button" title="Code (Ctrl/Cmd+1)">Code</button><button class="stage-tab" data-stage="test" type="button" title="Test (Ctrl/Cmd+2)">Test <span id="test-badge" class="mode-badge" hidden></span><span id="test-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="audit" type="button" title="Audit (Ctrl/Cmd+3)">Audit <span id="audit-badge" class="mode-badge" hidden></span><span id="audit-stale" class="mode-badge stale" hidden>stale</span></button><button class="stage-tab" data-stage="deploy" type="button" title="Deploy (Ctrl/Cmd+4)">Deploy <span id="deploy-badge" class="deploy-muted">not deployed</span></button></nav>
         <section id="stage-content" class="stage-content" aria-live="polite"></section>
         <footer id="workspace-statusbar" class="workspace-statusbar" aria-label="Workspace status"><span id="status-network">Testnet</span><span id="status-wallet">Wallet not connected</span><span id="save-status">Saved locally</span><span id="status-backend">Backend checking…</span></footer>
       </main>
     </div>
-    <aside id="results-dock" class="results-dock right" hidden aria-label="Results panel"><div id="results-dock-resize" class="results-dock-resize" title="Drag to resize; double-click to reset"></div><div id="results-dock-content" class="results-dock-content"></div></aside>
-    <div id="project-actions-menu" class="context-menu" hidden><button type="button" data-action="undo-ai">Undo last AI change</button><button type="button" data-action="rename">Rename project</button><button class="danger" type="button" data-action="delete">Delete project</button></div>
+    <aside id="results-dock" class="results-dock right" hidden aria-label="Results panel"><div id="results-dock-resize" class="results-dock-resize" title="Drag to resize; double-click to reset"></div><div id="results-dock-resize-width" class="pane-resize-handle vertical left" role="separator" aria-orientation="vertical" aria-label="Resize results dock width" tabindex="0" title="Drag to resize width; double-click to reset"></div><div id="results-dock-content" class="results-dock-content"></div></aside>
   `;
 
   mountWalletHeader(document.querySelector("#wallet-header-controls"));
@@ -84,6 +85,27 @@ export async function renderWorkspace(app, projectId) {
   document.title = `${project.name} — Gooseyard`;
 
   renderProjectList(projects, project.id, {
+    onUndoAI: async (target) => {
+      const createActive =
+        target.id === project.id &&
+        document
+          .querySelector('.stage-tab[data-stage="create"]')
+          ?.classList.contains("active");
+      if (createActive) {
+        window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
+        return;
+      }
+      const reverted = await undoLastAI(target);
+      window.dispatchEvent(
+        new CustomEvent("gooseyard:toast", {
+          detail: reverted ? "Last AI change undone" : "No AI change to undo",
+        }),
+      );
+      if (reverted && target.id === project.id) {
+        const activeTab = document.querySelector(".stage-tab.active");
+        if (activeTab?.dataset.stage) setActiveStage(activeTab.dataset.stage);
+      }
+    },
     onRename: (target, nameEl) => renameProject(target, nameEl),
     onDelete: (target) => deleteProject(target),
   });
@@ -119,41 +141,6 @@ export async function renderWorkspace(app, projectId) {
     });
   });
   document.querySelector("#new-project")?.append(icon("plus", 16));
-
-  const projectMenuBtn = document.querySelector("#project-menu");
-  const projectMenu = document.querySelector("#project-actions-menu");
-  projectMenuBtn.addEventListener("click", (event) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    projectMenu.style.top = `${rect.bottom + 6}px`;
-    projectMenu.style.right = "18px";
-    projectMenu.hidden = !projectMenu.hidden;
-  });
-  document.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!projectMenu.hidden && !projectMenu.contains(event.target) && !projectMenuBtn.contains(event.target)) {
-        projectMenu.hidden = true;
-      }
-    },
-    { signal: listenerSignal },
-  );
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key === "Escape" && !projectMenu.hidden) projectMenu.hidden = true;
-    },
-    { signal: listenerSignal },
-  );
-
-  projectMenu.addEventListener("click", (event) => {
-    const action = event.target.dataset.action;
-    if (!action) return;
-    event.currentTarget.hidden = true;
-    if (action === "rename") renameProject(project, title);
-    if (action === "delete") deleteProject(project);
-    if (action === "undo-ai")
-      window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
-  });
 
   document.querySelectorAll(".stage-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -417,8 +404,34 @@ export async function renderWorkspace(app, projectId) {
     { signal: listenerSignal },
   );
 
+  const shell = document.querySelector("#workspace-shell");
+  const sidebarEl = document.querySelector("#workspace-sidebar");
+  bindResizableHandles({
+    root: shell,
+    storageKey: "workspace.layout",
+    initialState: { sidebarWidth: null },
+    signal: listenerSignal,
+    captureSnapshot: () => ({
+      shellWidth: shell.clientWidth,
+      sidebarWidth: sidebarEl.getBoundingClientRect().width,
+    }),
+    applyState: (layoutState) => {
+      setCssPx(shell, "--workspace-sidebar-width", layoutState.sidebarWidth);
+    },
+    specs: {
+      "sidebar-width": {
+        axis: "x",
+        reset: (layoutState) => { layoutState.sidebarWidth = null; },
+        update: (layoutState, snap, dx) => {
+          layoutState.sidebarWidth = clampSize(snap.sidebarWidth + dx, 170, Math.max(220, snap.shellWidth - 480));
+        },
+      },
+    },
+  });
+
   const resultsDock = document.querySelector("#results-dock");
   const resizeHandle = document.querySelector("#results-dock-resize");
+  const resizeWidthHandle = document.querySelector("#results-dock-resize-width");
   storage
     .get("workspace.resultsDock", {
       position: "right",
@@ -434,15 +447,19 @@ export async function renderWorkspace(app, projectId) {
       resultsDock.style.width = `${config.width || 360}px`;
       resultsDock.style.height = `${config.height || 280}px`;
     });
-  resizeHandle.addEventListener("dblclick", async () => {
+  const saveDockConfig = () =>
+    storage.set("workspace.resultsDock", {
+      position: resultsDock.classList.contains("bottom") ? "bottom" : "right",
+      width: resultsDock.offsetWidth,
+      height: resultsDock.offsetHeight,
+    });
+  const resetDockSize = async () => {
     resultsDock.style.width = "360px";
     resultsDock.style.height = "280px";
-    await storage.set("workspace.resultsDock", {
-      position: "right",
-      width: 360,
-      height: 280,
-    });
-  });
+    await saveDockConfig();
+  };
+  resizeHandle.addEventListener("dblclick", resetDockSize);
+  resizeWidthHandle?.addEventListener("dblclick", resetDockSize);
   let resizing = false;
   resizeHandle.addEventListener("pointerdown", (event) => {
     resizing = true;
@@ -450,23 +467,41 @@ export async function renderWorkspace(app, projectId) {
   });
   resizeHandle.addEventListener("pointermove", (event) => {
     if (!resizing) return;
-    resultsDock.style.height = `${Math.max(180, window.innerHeight - event.clientY - 38)}px`;
+    resultsDock.style.height = `${clampSize(window.innerHeight - event.clientY - 38, 160, window.innerHeight - 100)}px`;
   });
   resizeHandle.addEventListener("pointerup", async (event) => {
     if (!resizing) return;
     resizing = false;
     resizeHandle.releasePointerCapture(event.pointerId);
-    await storage.set("workspace.resultsDock", {
-      position: "right",
-      width: resultsDock.offsetWidth,
-      height: resultsDock.offsetHeight,
-    });
+    await saveDockConfig();
+  });
+  let resizingWidth = false;
+  let dockStartX = 0;
+  let dockStartW = 360;
+  resizeWidthHandle?.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizingWidth = true;
+    dockStartX = event.clientX;
+    dockStartW = resultsDock.getBoundingClientRect().width || 360;
+    resizeWidthHandle.classList.add("is-active");
+    resizeWidthHandle.setPointerCapture(event.pointerId);
+  });
+  resizeWidthHandle?.addEventListener("pointermove", (event) => {
+    if (!resizingWidth) return;
+    resultsDock.style.width = `${clampSize(dockStartW - (event.clientX - dockStartX), 240, window.innerWidth - 260)}px`;
+  });
+  resizeWidthHandle?.addEventListener("pointerup", async (event) => {
+    if (!resizingWidth) return;
+    resizingWidth = false;
+    resizeWidthHandle.classList.remove("is-active");
+    try { resizeWidthHandle.releasePointerCapture(event.pointerId); } catch (_error) {}
+    await saveDockConfig();
   });
 
   setActiveStage(project.stage || "create");
   storage.set("activity.lastProjectId", project.id);
 
-  const shell = document.querySelector("#workspace-shell");
   storage.get("workspace.sidebarCollapsed", false).then((collapsed) => {
     shell.classList.toggle("sidebar-collapsed", Boolean(collapsed));
   });
@@ -570,30 +605,25 @@ export async function renderWorkspace(app, projectId) {
       );
     const stageContent = document.querySelector("#stage-content");
     const primaryHost = document.querySelector("#mode-primary-action");
-    const primaryText =
-      stage === "create"
-        ? "Generate"
-        : stage === "test"
-          ? "Run tests"
-          : stage === "audit"
-            ? "Run audit"
-            : wallet.getState().selectedNetwork === "mainnet"
-              ? "Deploy to Mainnet"
-              : "Deploy";
-    primaryHost.innerHTML = `<button id="mode-primary" class="button button-primary mode-primary-action-button" type="button">${primaryText}</button>`;
-    primaryHost.querySelector("#mode-primary").addEventListener("click", () => {
-      if (stage === "create") {
-        openGenerateModal();
-        return;
-      }
-      const targetId =
-        stage === "test"
-          ? "run-tests"
-          : stage === "audit"
-            ? "run-audit"
-            : "deploy-button";
-      document.querySelector(`#${targetId}`)?.click();
-    });
+    if (stage === "deploy") {
+      primaryHost.innerHTML = "";
+    } else {
+      const primaryText =
+        stage === "create"
+          ? "Generate"
+          : stage === "test"
+            ? "Run tests"
+            : "Run audit";
+      primaryHost.innerHTML = `<button id="mode-primary" class="button button-primary mode-primary-action-button" type="button">${primaryText}</button>`;
+      primaryHost.querySelector("#mode-primary").addEventListener("click", () => {
+        if (stage === "create") {
+          openGenerateModal();
+          return;
+        }
+        const targetId = stage === "test" ? "run-tests" : "run-audit";
+        document.querySelector(`#${targetId}`)?.click();
+      });
+    }
     if (stage === "create") {
       await renderCreate(stageContent, project);
       return;
@@ -634,10 +664,19 @@ function renderProjectList(projects, activeId, handlers = {}) {
     menu.className = "context-menu";
     menu.setAttribute("role", "menu");
 
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.setAttribute("role", "menuitem");
+    undoBtn.textContent = "Undo last AI change";
+    undoBtn.addEventListener("click", () => {
+      closeSidebarProjectMenu();
+      handlers.onUndoAI?.(project);
+    });
+
     const renameBtn = document.createElement("button");
     renameBtn.type = "button";
     renameBtn.setAttribute("role", "menuitem");
-    renameBtn.textContent = "Rename";
+    renameBtn.textContent = "Rename project";
     renameBtn.addEventListener("click", () => {
       closeSidebarProjectMenu();
       handlers.onRename?.(project, nameEl);
@@ -647,17 +686,17 @@ function renderProjectList(projects, activeId, handlers = {}) {
     deleteBtn.type = "button";
     deleteBtn.setAttribute("role", "menuitem");
     deleteBtn.className = "danger";
-    deleteBtn.textContent = "Delete";
+    deleteBtn.textContent = "Delete project";
     deleteBtn.addEventListener("click", () => {
       closeSidebarProjectMenu();
       handlers.onDelete?.(project);
     });
 
-    menu.append(renameBtn, deleteBtn);
+    menu.append(undoBtn, renameBtn, deleteBtn);
     document.body.append(menu);
     const rect = event.currentTarget.getBoundingClientRect();
     menu.style.left = `${Math.min(rect.right, window.innerWidth - 180)}px`;
-    menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 120)}px`;
+    menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 160)}px`;
 
     window.setTimeout(() => {
       if (!menu.isConnected) return;

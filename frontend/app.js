@@ -19,7 +19,7 @@ function renderTabLimitGuard(target, guard, onContinue) {
 
 function showToastElement(toast, durationMs) {
   const toastRegion = document.querySelector('#toast-region');
-  if (!toastRegion) return;
+  if (!toastRegion) return () => {};
   toastRegion.appendChild(toast);
   if (typeof toastRegion.showPopover === 'function') {
     try {
@@ -27,15 +27,40 @@ function showToastElement(toast, durationMs) {
       toastRegion.showPopover();
     } catch (_error) {}
   }
-  window.setTimeout(() => {
+  const dismiss = () => {
+    window.clearTimeout(timer);
     toast.remove();
     if (!toastRegion.children.length && typeof toastRegion.hidePopover === 'function') {
       try {
         if (toastRegion.matches(':popover-open')) toastRegion.hidePopover();
       } catch (_error) {}
     }
-  }, durationMs);
+  };
+  const timer = window.setTimeout(dismiss, durationMs);
+  return dismiss;
 }
+
+window.addEventListener('gooseyard:mainnet-warning', (event) => {
+  const existing = document.querySelector('#mainnet-warning-popup');
+  existing?.remove();
+  if (event.detail === false) return;
+  const toast = document.createElement('div');
+  toast.id = 'mainnet-warning-popup';
+  toast.className = 'toast mainnet-warning-toast';
+  toast.setAttribute('role', 'status');
+  const message = document.createElement('span');
+  message.textContent = typeof event.detail === 'string' && event.detail
+    ? event.detail
+    : 'You are on Mainnet. Transactions use real funds.';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'toast-dismiss';
+  cancelBtn.setAttribute('aria-label', 'Dismiss mainnet warning');
+  cancelBtn.textContent = '×';
+  toast.append(message, cancelBtn);
+  const dismiss = showToastElement(toast, 5000);
+  cancelBtn.addEventListener('click', dismiss);
+});
 
 window.addEventListener('gooseyard:storage-warning', (event) => {
   const toast = document.createElement('div');
@@ -70,10 +95,10 @@ async function renderRoute() {
     }
     const openWorkspace = () => {
       if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261207-v18').then(({ renderWorkspace }) => renderWorkspace(app));
+        import('./js/views/workspace.js?v=20261207-v31').then(({ renderWorkspace }) => renderWorkspace(app));
       } else {
         const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261207-v18').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
+        import('./js/views/workspace.js?v=20261207-v31').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
       }
     };
     if (!activeWorkspaceGuard.allowed) {
@@ -88,7 +113,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261205-v15').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261207-v19').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }

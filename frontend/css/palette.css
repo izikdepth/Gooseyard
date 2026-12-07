@@ -91,8 +91,6 @@
   background: var(--color-danger);
 }
 
-.network-option.active,
-.network-option.active .network-selected,
 .status-pill.running,
 .status-text.running,
 .inline-status.running,
@@ -105,8 +103,7 @@
 .wallet-network-pill.mainnet,
 .network-light.mainnet,
 .deploy-warning,
-.confirm-dialog .button-warning,
-.mainnet-banner {
+.confirm-dialog .button-warning {
   color: var(--color-warning);
   border-color: var(--color-warning);
   background: var(--color-warning-soft);
