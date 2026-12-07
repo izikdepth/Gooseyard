@@ -698,3 +698,19 @@ test('editor tabs pack left-to-right and clicking an already-opened file switche
   assert.equal(editor.activeFile, f2);
   assert.equal(projectTreeActive(project, f2.path), true);
 });
+
+test('workspace and settings routes are blocked on mobile devices and narrow viewports', async () => {
+  const { isMobileDevice } = await import('../frontend/js/tab-guard.js?v=20261207-v35');
+  const appSource = fs.readFileSync(new URL('../frontend/app.js', import.meta.url), 'utf8');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }, innerWidth: 1280 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgentData: { mobile: true } }, innerWidth: 1280 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, innerWidth: 390 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, innerWidth: 1440 }), false);
+
+  assert.match(appSource, /isMobileDevice\(\)/);
+  assert.match(appSource, /renderMobileUnavailable\(app\)/);
+  assert.match(appSource, /Not available on mobile/);
+  assert.match(workspaceCss, /\.mobile-guard-page/);
+});
