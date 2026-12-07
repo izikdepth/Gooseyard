@@ -3,7 +3,7 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js?v=20261205-v13";
 import { createProject } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261207-v29";
+import { renderCreate } from "./create.js?v=20261207-v34";
 import { renderTest } from "./test.js?v=20261207-v26";
 import { renderAudit } from "./audit.js?v=20261207-v26";
 import { renderDeploy } from "./deploy.js?v=20261207-v33";

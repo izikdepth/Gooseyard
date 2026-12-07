@@ -226,6 +226,19 @@ export async function renderExplorer(container, project, editor, consolePanel) {
     );
   }
 
+  const onActiveFile = (event) => {
+    if (!tree.isConnected) {
+      window.removeEventListener("gooseyard:active-file", onActiveFile);
+      return;
+    }
+    const nextPath = event.detail?.path;
+    if (!nextPath || (selectedPath === nextPath && !selectedIsFolder)) return;
+    selectedPath = nextPath;
+    selectedIsFolder = false;
+    syncSelectionInPlace(nextPath, false);
+  };
+  window.addEventListener("gooseyard:active-file", onActiveFile);
+
   function syncSelectionInPlace(targetPath, isFolder) {
     tree.querySelectorAll("[data-path]").forEach((row) => {
       const rowIsFolder = row.classList.contains("tree-folder");
