@@ -69,8 +69,8 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261207-v18"),
-    import("../files/editor.js?v=20261207-v18"),
+    import("../files/explorer.js?v=20261207-v34"),
+    import("../files/editor.js?v=20261207-v34"),
     import("../files/console.js?v=20261207-v29"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),
@@ -435,7 +435,7 @@ export async function renderCreate(container, project) {
             (entry) => entry.path === op.path,
           );
           if (file) {
-            editor.openFile(project, file, true);
+            editor.openFile(project, file, true, { show: false });
             if (!firstOpenedContract) firstOpenedContract = file;
           }
         }

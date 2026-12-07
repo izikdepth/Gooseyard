@@ -657,3 +657,44 @@ test('all workspace panels, dividers, and boxes expose adjustable resize handles
   assert.match(workspaceCss, /\.pane-resize-handle\.horizontal/);
   assert.match(workspaceCss, /\.test-results-wrap/);
 });
+
+test('editor tabs pack left-to-right and clicking an already-opened file switches active view', async () => {
+  const { ProjectEditor, projectTreeActive } = await import('../frontend/js/files/editor.js?v=20261207-v34');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+  const editorSource = fs.readFileSync(new URL('../frontend/js/files/editor.js', import.meta.url), 'utf8');
+
+  assert.equal(workspaceCss.includes('.editor-tabs { display: flex; align-items: center; justify-content: space-between;'), false);
+  assert.match(workspaceCss, /\.editor-tabs\{display:flex;align-items:stretch;justify-content:flex-start/);
+  assert.equal(editorSource.includes('<button class="editor-tab'), false);
+
+  const f1 = { path: 'goose/gnomod.toml', content: 'gno = "0.9"\n' };
+  const f2 = { path: 'goose/counter.gno', content: 'package counter\n' };
+  const project = {
+    tree: {
+      files: [f1, f2],
+      folders: ['goose'],
+      expandedFolders: ['goose'],
+      openTabs: [],
+    },
+  };
+  const editor = new ProjectEditor({ querySelector: () => null }, project);
+  editor.openFile(project, f1, true);
+  assert.equal(editor.activeFile, f1);
+  assert.equal(projectTreeActive(project, f1.path), true);
+
+  editor.openFile(project, f2, true);
+  assert.equal(editor.activeFile, f2);
+  assert.equal(projectTreeActive(project, f1.path), false);
+  assert.equal(projectTreeActive(project, f2.path), true);
+
+  // Clicking the already-opened f1 must switch activeFile & tab highlight back to f1.
+  editor.openFile(project, f1, false);
+  assert.equal(editor.activeFile, f1);
+  assert.equal(projectTreeActive(project, f1.path), true);
+  assert.equal(projectTreeActive(project, f2.path), false);
+
+  // Closing the active tab switches view to the adjacent open tab.
+  editor.closeFile(project, f1.path);
+  assert.equal(editor.activeFile, f2);
+  assert.equal(projectTreeActive(project, f2.path), true);
+});

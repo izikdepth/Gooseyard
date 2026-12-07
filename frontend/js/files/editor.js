@@ -16,21 +16,39 @@ export class ProjectEditor {
     if (!window.monaco) await loadMonaco();
     this.monaco = window.monaco;
   }
-  openFile(project, file, pinned = false) {
+  openFile(project, file, pinned = false, { show = true } = {}) {
     if (!file) return;
     project.tree.openTabs ||= [];
     let tab = project.tree.openTabs.find((t) => t.path === file.path);
     if (!tab) {
-      tab = { path: file.path, pinned, preview: !pinned };
+      tab = { path: file.path, pinned, preview: !pinned, active: false };
       project.tree.openTabs.push(tab);
     } else if (pinned) tab.pinned = true;
     this.project = project;
-    this.renderTabs();
+    if (show) {
+      this.showFile(file);
+    } else {
+      this.renderTabs();
+    }
   }
   closeFile(project, path) {
-    project.tree.openTabs = (project.tree.openTabs || []).filter(
-      (t) => t.path !== path,
-    );
+    const prevTabs = project.tree.openTabs || [];
+    const closedIndex = prevTabs.findIndex((t) => t.path === path);
+    const wasActive = this.activeFile?.path === path || prevTabs[closedIndex]?.active === true;
+    project.tree.openTabs = prevTabs.filter((t) => t.path !== path);
+    if (wasActive) {
+      const nextTab =
+        project.tree.openTabs[Math.min(closedIndex, project.tree.openTabs.length - 1)] ||
+        project.tree.openTabs[0];
+      const nextFile = nextTab && project.tree.files.find((f) => f.path === nextTab.path);
+      if (nextFile) {
+        this.showFile(nextFile);
+        return;
+      }
+      this.activeFile = null;
+      this.syncAfterTreeChange();
+      return;
+    }
     this.renderTabs();
   }
   // Re-resolve the active file after files were deleted/renamed/replaced so the
@@ -74,74 +92,114 @@ export class ProjectEditor {
     for (const tab of this.project.tree.openTabs || []) {
       const file = this.project.tree.files.find((f) => f.path === tab.path);
       if (!file) continue;
-      const button = document.createElement("button");
-      button.className = `editor-tab${projectTreeActive(this.project, tab.path) ? " active" : ""}${tab.preview ? " preview-tab" : ""}`;
-      button.role = "tab";
-      button.dataset.path = tab.path;
-      button.innerHTML = "";
+      const isActive = projectTreeActive(this.project, tab.path);
+      const tabEl = document.createElement("div");
+      tabEl.className = `editor-tab${isActive ? " active" : ""}${tab.preview ? " preview-tab" : ""}`;
+      tabEl.setAttribute("role", "tab");
+      tabEl.setAttribute("aria-selected", String(isActive));
+      tabEl.tabIndex = 0;
+      tabEl.dataset.path = tab.path;
+      tabEl.title = file.path;
       const name = document.createElement("span");
+      name.className = `editor-tab-label${file.modified ? " modified-name" : ""}`;
       name.textContent = file.path.split("/").pop();
-      if (file.modified) name.className = "modified-name";
       const close = document.createElement("button");
+      close.type = "button";
       close.className = "editor-tab-close";
-      close.textContent = ""; close.setAttribute("title","Close tab"); close.setAttribute("data-close-icon","true");
+      close.setAttribute("title", "Close tab");
+      close.setAttribute("data-close-icon", "true");
       close.setAttribute("aria-label", `Close ${file.path}`);
       close.append(icon("close", 14));
       close.onclick = (e) => {
         e.stopPropagation();
         this.closeFile(this.project, tab.path);
       };
-      button.append(name, close);
-      button.ondblclick = () => (tab.pinned = true);
-      button.onauxclick = (e) => {
+      tabEl.append(name, close);
+      tabEl.ondblclick = () => {
+        tab.pinned = true;
+        tab.preview = false;
+        this.renderTabs();
+      };
+      tabEl.onauxclick = (e) => {
         if (e.button === 1) this.closeFile(this.project, tab.path);
       };
-      button.onclick = () => this.showFile(file);
-      bar.append(button);
+      tabEl.onclick = (e) => {
+        if (e.target.closest(".editor-tab-close")) return;
+        this.showFile(file);
+      };
+      tabEl.onkeydown = (e) => {
+        if ((e.key === "Enter" || e.key === " ") && !e.target.closest(".editor-tab-close")) {
+          e.preventDefault();
+          this.showFile(file);
+        }
+      };
+      bar.append(tabEl);
     }
   }
   showFile(file) {
+    if (!file) return;
+    if (this.diffEditor) {
+      this.diffEditor.dispose();
+      this.diffEditor = null;
+    }
+    const alreadyShowing =
+      !this.isPreviewing &&
+      this.activeFile === file &&
+      this.editor &&
+      this.editor.getModel()?.getValue?.() === (file.content || "");
     this.isPreviewing = false;
     this.activeFile = file;
     for (const tab of this.project.tree.openTabs || [])
       tab.active = tab.path === file.path;
     const breadcrumb = this.container.querySelector("#breadcrumb-bar");
     if (breadcrumb) breadcrumb.textContent = file.path;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("gooseyard:active-file", { detail: { path: file.path } }));
+    }
     const host = this.container.querySelector(".monaco-host");
-    if (!host) return;
-    if (!this.editor) {
-      host.replaceChildren();
-      this.editor = this.monaco.editor.create(host, {
-        value: file.content || "",
-        language: file.language || languageFor(file.path),
-        theme: "vs-dark",
-        minimap: { enabled: false },
-        tabSize: 4,
-        insertSpaces: false,
-        wordWrap: "off",
-        fontSize: 12,
-        readOnly: false,
-        automaticLayout: true,
-      });
-      this.editor.onDidChangeModelContent(() => {
-        if (this.isPreviewing || !this.activeFile) return;
-        this.activeFile.content = this.editor.getValue();
-        this.activeFile.modified = true;
-        this.activeFile.updatedAt = Date.now();
-        this.project.updatedAt = Date.now();
-        window.dispatchEvent(
-          new CustomEvent("gooseyard:file-edited", {
-            detail: { project: this.project, file: this.activeFile },
-          }),
+    if (!host || !this.monaco) {
+      this.renderTabs();
+      return;
+    }
+    if (!alreadyShowing) {
+      if (!this.editor) {
+        host.replaceChildren();
+        this.editor = this.monaco.editor.create(host, {
+          value: file.content || "",
+          language: file.language || languageFor(file.path),
+          theme: "vs-dark",
+          minimap: { enabled: false },
+          tabSize: 4,
+          insertSpaces: false,
+          wordWrap: "off",
+          fontSize: 12,
+          readOnly: false,
+          automaticLayout: true,
+        });
+        this.editor.onDidChangeModelContent(() => {
+          if (this.isPreviewing || !this.activeFile) return;
+          this.activeFile.content = this.editor.getValue();
+          this.activeFile.modified = true;
+          this.activeFile.updatedAt = Date.now();
+          this.project.updatedAt = Date.now();
+          window.dispatchEvent(
+            new CustomEvent("gooseyard:file-edited", {
+              detail: { project: this.project, file: this.activeFile },
+            }),
+          );
+        });
+      } else {
+        this.editor.updateOptions({ readOnly: false });
+        const prevModel = this.editor.getModel();
+        const model = this.monaco.editor.createModel(
+          file.content || "",
+          languageFor(file.path),
         );
-      });
-    } else {
-      this.editor.updateOptions({ readOnly: false });
-      const model = this.monaco.editor.createModel(
-        file.content || "",
-        languageFor(file.path),
-      );
-      this.editor.setModel(model);
+        this.editor.setModel(model);
+        if (prevModel && prevModel !== model) {
+          prevModel.dispose();
+        }
+      }
     }
     this.renderTabs();
   }
@@ -298,9 +356,9 @@ export class ProjectEditor {
     this.activeFile = null;
   }
 }
-function projectTreeActive(project, path) {
+export function projectTreeActive(project, path) {
   return (
-    (project.tree.openTabs || []).find((t) => t.path === path)?.active !== false
+    (project.tree.openTabs || []).find((t) => t.path === path)?.active === true
   );
 }
 function languageFor(path) {
