@@ -579,6 +579,8 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   assert.match(deploySource, /await wallet\.connect\(\)/);
   assert.match(deploySource, /deployButton\.disabled = deployingInFlight/);
   assert.match(workspaceCss, /\.deploy-button\s*\{\s*width:auto/);
+  assert.match(workspaceCss, /\.deploy-result\s*\{\s*flex:0 0 auto/);
+  assert.match(workspaceCss, /\.deploy-result\.error-state\s*\{[^}]*border-radius:8px/);
 
   // Wallet caches connected address and chain across refreshes.
   assert.match(walletSource, /STORAGE_CACHED_ADDRESS/);
