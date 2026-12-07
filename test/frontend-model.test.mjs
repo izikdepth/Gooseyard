@@ -575,6 +575,8 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   assert.match(deploySource, /id="package-path-info-btn"/);
   assert.match(deploySource, /id="package-path-hint"[^>]*hidden/);
   assert.match(deploySource, /ensureWalletReadyForDeploy/);
+  assert.match(deploySource, /id="deploy-memo"[^>]*value="gooseyard"/);
+  assert.match(deploySource, /value\.trim\(\) \|\| "gooseyard"/);
   assert.match(deploySource, /showInstallAdenaPrompt/);
   assert.match(deploySource, /await wallet\.connect\(\)/);
   assert.match(deploySource, /deployButton\.disabled = deployingInFlight/);

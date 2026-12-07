@@ -6,7 +6,7 @@ import { navigate } from "../router.js";
 import { renderCreate } from "./create.js?v=20261207-v29";
 import { renderTest } from "./test.js?v=20261207-v26";
 import { renderAudit } from "./audit.js?v=20261207-v26";
-import { renderDeploy } from "./deploy.js?v=20261207-v31";
+import { renderDeploy } from "./deploy.js?v=20261207-v33";
 import { mountWalletHeader } from "../ui/wallet-header.js?v=20261207-v30";
 import { openSettingsDrawer } from "./settings.js?v=20261207-v19";
 import * as storage from "../storage.js";

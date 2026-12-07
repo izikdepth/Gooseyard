@@ -112,7 +112,7 @@ export function renderDeploy(container, project) {
             <div class="deploy-field deploy-grid-col"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" value="${initialWalletAddress}" placeholder="Connect Adena in header or enter g1…" /></div>
           </div>
 
-          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Gooseyard deployment" /></div>
+          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" value="gooseyard" placeholder="gooseyard" /></div>
 
           <div class="deploy-actions"><button id="deploy-button" class="button button-primary deploy-button" type="button">${initialNetwork === "mainnet" ? "Deploy to Mainnet" : "Deploy to Testnet (Onyx)"} <span aria-hidden="true">→</span></button></div>
           <div class="pane-resize-handle vertical right" data-resize="card-width" role="separator" aria-orientation="vertical" aria-label="Resize deploy card width" tabindex="0" title="Drag to resize; double-click to reset"></div>
@@ -362,7 +362,7 @@ export function renderDeploy(container, project) {
       name: directory ? file.path.slice(directory.length + 1) : file.path,
       body: file.content,
     }));
-    const memo = container.querySelector("#deploy-memo")?.value.trim() || "";
+    const memo = container.querySelector("#deploy-memo")?.value.trim() || "gooseyard";
     try {
       preparedDeploy = await prepareDeploy({
         network,
@@ -568,7 +568,7 @@ export function renderDeploy(container, project) {
     }
 
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
-    const memo = container.querySelector("#deploy-memo").value.trim();
+    const memo = container.querySelector("#deploy-memo")?.value.trim() || "gooseyard";
     const pkgDirs = packageDirectories(project);
     const directory =
       project.selectedPackage && pkgDirs.includes(project.selectedPackage)
