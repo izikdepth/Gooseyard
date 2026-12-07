@@ -2,7 +2,7 @@
 
 # GOOSEYARD
 
-**Build Gno smart contracts with AI.** Gooseyard is a web platform where you can create, test, review, and deploy contracts using your own AI API key.
+**Build Gno smart contracts with AI.** Gooseyard is a web IDE for creating, testing, reviewing ("auditing") gno smart contracts using just an AI provider api key and deploying your contract to the mainnet or testnet.
 
 **Describe → Build → Test → Audit → Deploy**
 
