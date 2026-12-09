@@ -21,8 +21,41 @@ function base64ToBytes(text) {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
+async function encryptWithPassphrase(passphrase, plaintext) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(passphrase, salt);
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
+  return { salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(ciphertext)) };
+}
+
+async function decryptWithPassphrase(passphrase, entry) {
+  const key = await deriveKey(passphrase, base64ToBytes(entry.salt));
+  const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(entry.iv) }, key, base64ToBytes(entry.ciphertext));
+  return new TextDecoder().decode(plaintext);
+}
+
 export async function enable(passphrase) {
   if (!passphrase) throw new Error('A passphrase is required.');
+  const vault = await storage.get(VAULT_KEY, {});
+  const nextVault = {};
+  if (sessionUnlocked && passphraseForSession && passphraseForSession !== passphrase) {
+    for (const [id, entry] of Object.entries(vault)) {
+      try {
+        const plain = await decryptWithPassphrase(passphraseForSession, entry);
+        nextVault[id] = await encryptWithPassphrase(passphrase, plain);
+      } catch {}
+    }
+    await storage.set(VAULT_KEY, nextVault);
+  } else if (!sessionUnlocked) {
+    for (const [id, entry] of Object.entries(vault)) {
+      try {
+        await decryptWithPassphrase(passphrase, entry);
+        nextVault[id] = entry;
+      } catch {}
+    }
+    await storage.set(VAULT_KEY, nextVault);
+  }
   passphraseForSession = passphrase;
   sessionUnlocked = true;
   await storage.set('providers.protection', 'passphrase');
@@ -30,12 +63,8 @@ export async function enable(passphrase) {
 
 export async function saveEncryptedKey(providerId, apiKey) {
   if (!sessionUnlocked || !passphraseForSession) throw new Error('Unlock the key vault first.');
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphraseForSession, salt);
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(apiKey));
   const vault = await storage.get(VAULT_KEY, {});
-  vault[providerId] = { salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(ciphertext)) };
+  vault[providerId] = await encryptWithPassphrase(passphraseForSession, apiKey);
   await storage.set(VAULT_KEY, vault);
 }
 
@@ -44,9 +73,7 @@ export async function loadEncryptedKey(providerId) {
   const vault = await storage.get(VAULT_KEY, {});
   const entry = vault[providerId];
   if (!entry) return '';
-  const key = await deriveKey(passphraseForSession, base64ToBytes(entry.salt));
-  const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(entry.iv) }, key, base64ToBytes(entry.ciphertext));
-  return new TextDecoder().decode(plaintext);
+  return decryptWithPassphrase(passphraseForSession, entry);
 }
 
 export async function unlock(passphrase) {
@@ -57,9 +84,9 @@ export async function unlock(passphrase) {
     sessionUnlocked = true;
     return true;
   }
-  const entry = entries[0];
-  const key = await deriveKey(passphrase, base64ToBytes(entry.salt));
-  await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(entry.iv) }, key, base64ToBytes(entry.ciphertext));
+  for (const entry of entries) {
+    await decryptWithPassphrase(passphrase, entry);
+  }
   passphraseForSession = passphrase;
   sessionUnlocked = true;
   return true;

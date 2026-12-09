@@ -1,9 +1,9 @@
 // Accessible AI prompt dialog. Provider data comes only from Settings storage.
 import * as storage from "./storage.js";
-import * as providers from "./providers.js?v=20261205-v12";
+import * as providers from "./providers.js?v=20261209-v41";
 import { icon, shortcutLabel } from "./icons.js";
-import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261205-v12";
-import { openSettingsDrawer } from "./views/settings.js?v=20261207-v19";
+import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261209-v42";
+import { openSettingsDrawer } from "./views/settings.js?v=20261209-v43";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;

@@ -1,6 +1,22 @@
 // Creates, validates, and restores Gooseyard JSON backups.
 import * as storage from './storage.js';
-import * as providers from './providers.js?v=20261205-v12';
+import * as providers from './providers.js?v=20261209-v41';
+import { openConfirmDialog } from './ui/confirm-dialog.js?v=20261209-v43';
+
+function validateImportedBackendUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return { url: '', external: false };
+  try {
+    const url = new URL(raw.trim());
+    const local = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+    if (url.username || url.password) return { url: '', external: false };
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return { url: '', external: false };
+    const normalized = url.toString().replace(/\/+$/, '');
+    const sameOrigin = typeof window !== 'undefined' && window.location?.origin && url.origin === window.location.origin;
+    return { url: normalized, external: !local && !sameOrigin };
+  } catch {
+    return { url: '', external: false };
+  }
+}
 
 export async function createBackup(includeKeys) {
   const providerItems = await storage.get('providers.list', []);
@@ -74,7 +90,17 @@ export async function importBackup(backup, mode) {
   }
   await storage.set('providers.list', existingProviders);
   if (backup.settings?.network === 'testnet' || backup.settings?.network === 'mainnet') await storage.set('settings.network', backup.settings.network);
-  if (backup.settings?.backendUrl) await storage.set('settings.backendUrl', backup.settings.backendUrl);
+  const importedBackend = validateImportedBackendUrl(backup.settings?.backendUrl);
+  if (importedBackend.url) {
+    const allow = !importedBackend.external || await openConfirmDialog({
+      title: 'Trust custom backend URL?',
+      message: `This backup specifies an external backend URL (${importedBackend.url}), which will receive your API requests and keys. Keep it?`,
+      confirmLabel: 'Use this backend',
+      cancelLabel: 'Keep current backend',
+      tone: 'danger',
+    });
+    if (allow) await storage.set('settings.backendUrl', importedBackend.url);
+  }
   if (backup.settings?.editorPreferences) await storage.set('settings.editorPreferences', backup.settings.editorPreferences);
   if (backup.settings?.layout) await storage.set('settings.layout', backup.settings.layout);
   await storage.set('backup.lastBackupAt', new Date().toISOString());

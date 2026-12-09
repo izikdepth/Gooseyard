@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -575,6 +576,24 @@ func TestFixEndpointRejectsMissingSource(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_request") {
 		t.Fatalf("missing source shape wrong: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestFixEndpointPassesCustomInstruction(t *testing.T) {
+	var seenPrompt string
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		seenPrompt = req.Prompt
+		return Response{Message: `{"summary":"Removed unused import","operations":[{"op":"update","path":"counter/counter.gno","content":"package counter\nfunc Inc() {}","reason":"pruned unused import"}]}`}, nil
+	})
+	payload := `{"path":"counter/counter.gno","source":"package counter\nimport \"std\"\nfunc Inc() {}","provider":"openai","model":"gpt-4o","api_key":"fake","test_failure":"counter.gno:2:8: imported and not used","instruction":"Keep Inc signature untouched and remove only unused std import."}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(seenPrompt, "Keep Inc signature untouched") || !strings.Contains(seenPrompt, "counter.gno:2:8") {
+		t.Fatalf("fix prompt missing instruction or test_failure: %s", seenPrompt)
 	}
 }
 
@@ -1366,5 +1385,100 @@ func TestCounter(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(warnings, "\n"), "Removed unused import") {
 		t.Fatalf("expected unused-import pruning warning, got %#v", warnings)
+	}
+}
+
+func TestGenerationRateLimiterStripsEphemeralPort(t *testing.T) {
+	t.Setenv("GOOSEYARD_GENERATE_RATE_LIMIT", "1")
+	t.Setenv("GOOSEYARD_GENERATE_RATE_WINDOW_SECONDS", "60")
+	t.Setenv("TRUST_PROXY", "0")
+
+	server := New(nil)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
+	req1.RemoteAddr = "203.0.113.5:41001"
+	if !server.allowGenerationRequest(req1) {
+		t.Fatal("first generation request should be allowed")
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
+	req2.RemoteAddr = "203.0.113.5:41002"
+	if server.allowGenerationRequest(req2) {
+		t.Fatal("second request from same IP with different source port must be rate-limited")
+	}
+
+	t.Setenv("TRUST_PROXY", "1")
+	proxyReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	proxyReq.Header.Set("X-Forwarded-For", "198.51.100.99, 192.0.2.44")
+	if got := server.clientIP(proxyReq); got != "192.0.2.44" {
+		t.Fatalf("expected rightmost proxy hop 192.0.2.44, got %q", got)
+	}
+}
+
+func TestSecurityHeadersAndAllowedHostCheck(t *testing.T) {
+	t.Setenv("ALLOWED_HOSTS", "gooseyard.up.railway.app")
+	server := New(nil)
+
+	okReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	okReq.Host = "gooseyard.up.railway.app"
+	okReq.Header.Set("Origin", "https://gooseyard.up.railway.app")
+	okRec := httptest.NewRecorder()
+	server.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected allowed host 200, got %d", okRec.Code)
+	}
+	if got := okRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("missing nosniff header: %q", got)
+	}
+	if got := okRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("missing X-Frame-Options DENY header: %q", got)
+	}
+	if !strings.Contains(okRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing frame-ancestors 'none' header: %q", okRec.Header().Get("Content-Security-Policy"))
+	}
+
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	spoofReq.Host = "evil.example.com"
+	spoofReq.Header.Set("Origin", "https://evil.example.com")
+	spoofRec := httptest.NewRecorder()
+	server.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("expected spoofed Host CORS request to return 403, got %d", spoofRec.Code)
+	}
+}
+
+func TestServeFrontendAssetGzipAndImmutableCache(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("export const item = 'gooseyard';\n", 40)
+	if err := os.WriteFile(filepath.Join(dir, "js", "bundle.js"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	server := New(nil)
+	server.FrontendDir = dir
+
+	req := httptest.NewRequest(http.MethodGet, "/js/bundle.js?v=20261209-v43", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("expected gzip Content-Encoding, got %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Fatalf("expected immutable Cache-Control on versioned asset, got %q", got)
+	}
+	gz, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed: %v", err)
+	}
+	defer gz.Close()
+	raw, err := io.ReadAll(gz)
+	if err != nil || string(raw) != payload {
+		t.Fatalf("decoded gzip payload mismatch: err=%v len=%d", err, len(raw))
 	}
 }

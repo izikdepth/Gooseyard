@@ -1,4 +1,4 @@
-import { generateContract, generateContractStream } from "../api.js";
+import { generateContractStream } from "../api.js?v=20261209-v41";
 import {
   beginGeneration,
   appendDraft,
@@ -9,9 +9,10 @@ import {
   reconcileStaleGeneration,
   updateActiveGenerationController,
   clearActiveGeneration,
-} from "../generation-stream.js?v=20261205-v12";
+  buildContinuationPrompt,
+} from "../generation-stream.js?v=20261209-v42";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261205-v12";
+import * as providers from "../providers.js?v=20261209-v41";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
@@ -31,6 +32,11 @@ function escapeText(value) {
 
 // Re-render cleanup for the stage's window listeners.
 let createController = null;
+
+export function disposeCreate() {
+  createController?.abort();
+  createController = null;
+}
 
 export async function renderCreate(container, project) {
   createController?.abort();
@@ -69,9 +75,9 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261207-v34"),
-    import("../files/editor.js?v=20261207-v34"),
-    import("../files/console.js?v=20261207-v29"),
+    import("../files/explorer.js?v=20261209-v40"),
+    import("../files/editor.js?v=20261209-v42"),
+    import("../files/console.js?v=20261209-v42"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),
     import("../storage.js"),
@@ -150,7 +156,7 @@ export async function renderCreate(container, project) {
   );
   activeEditor = editor;
   listenerSignal.addEventListener("abort", () => editor.dispose(), { once: true });
-  await editor.mount();
+  const mountPromise = editor.mount().catch(() => {});
   const explorer = await explorerModule.renderExplorer(
     container.querySelector("#explorer-host"),
     project,
@@ -196,6 +202,20 @@ export async function renderCreate(container, project) {
   if (firstFile) {
     editor.openFile(project, firstFile, true);
     editor.showFile(firstFile);
+    if (!window.monaco) {
+      const host = container.querySelector(".monaco-host");
+      if (host) {
+        const pre = document.createElement("pre");
+        pre.className = "editor-boot-preview";
+        pre.textContent = firstFile.content || "";
+        host.replaceChildren(pre);
+      }
+      mountPromise.then(() => {
+        if (!listenerSignal.aborted && editor.activeFile) {
+          editor.showFile(editor.activeFile);
+        }
+      });
+    }
   }
 
   container.querySelectorAll("[data-view]").forEach((button) =>
@@ -221,36 +241,34 @@ export async function renderCreate(container, project) {
         .classList.toggle("explorer-collapsed"),
     );
 
-  window.addEventListener(
-    "gooseyard:generate-from-prompt",
-    async (event) => {
-      reconcileStaleGeneration(project);
-      if (isGenerationActive(project)) {
-        consolePanel.add("AI", "Generation is already running — wait for completion or cancel before starting another prompt.", "warning");
-        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Generation already running; cancel it before starting a new prompt." }));
-        return;
-      }
-      let requestId = "";
-      try {
-        const [{ generateContract }, providers] = await Promise.all([
-          import("../api.js"),
-          import("../providers.js?v=20261205-v12"),
-        ]);
+  async function runStreamGeneration(detail = {}, { isContinuation = false } = {}) {
+    reconcileStaleGeneration(project);
+    if (isGenerationActive(project)) {
+      consolePanel.add("AI", "Generation is already running — wait for completion or cancel before starting another prompt.", "warning");
+      window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Generation already running; cancel it before starting a new prompt." }));
+      return;
+    }
+    let requestId = "";
+    try {
       const allProviders = await providers.list();
       const active =
-        (event.detail?.providerId && allProviders.find((p) => p.id === event.detail.providerId)) ||
-        (event.detail?.provider && allProviders.find((p) => p.kind === event.detail.provider)) ||
+        (detail.providerId && allProviders.find((p) => p.id === detail.providerId)) ||
+        (detail.provider && allProviders.find((p) => p.kind === detail.provider)) ||
         (await providers.getActive());
-      const selectedKind = event.detail?.provider || active?.kind || "claude";
-      const selectedModel = event.detail?.model || active?.modelId || "";
+      const selectedKind = detail.provider || active?.kind || "claude";
+      const selectedModel = detail.model || active?.modelId || "";
       const apiKey =
-        event.detail?.apiKey ||
+        detail.apiKey ||
         (active ? await providers.getKey(active.id) : "");
       if (!apiKey && !providers.isKeyOptionalProvider(selectedKind))
         throw new Error(
           "Enter an API key in AI provider settings for this request.",
         );
-      consolePanel.add("AI", "Waiting for the AI provider…", "running");
+      consolePanel.add(
+        "AI",
+        isContinuation ? `Continuing interrupted task with ${selectedKind}…` : "Waiting for the AI provider…",
+        "running",
+      );
 
       const networkKey = await storage.get("settings.network", "testnet");
       const packagePath = resolveDeployPackagePath(
@@ -258,41 +276,46 @@ export async function renderCreate(container, project) {
         wallet.getState().address,
         project.name,
       );
-      const hasFiles = project.tree.files.length > 0;
 
-      // v2 edit context: the client explicitly supplies the files it has.
-      const contextFiles = project.tree.files
-        .filter((file) => /\.(gno|md|toml|json|txt)$/i.test(file.path))
+      // Build context from saved files, overlaying partial draft files when continuing.
+      const contextMap = new Map();
+      for (const file of project.tree.files) {
+        if (/\.(gno|md|toml|json|txt)$/i.test(file.path)) {
+          contextMap.set(file.path, file.content);
+        }
+      }
+      if (isContinuation && detail.partialFiles && typeof detail.partialFiles === "object") {
+        for (const [path, content] of Object.entries(detail.partialFiles)) {
+          if (path && typeof content === "string" && content.trim()) {
+            contextMap.set(path, content);
+          }
+        }
+      }
+      const contextFiles = [...contextMap.entries()]
         .slice(0, 50)
-        .map((file) => ({ path: file.path, content: file.content }));
-      const context = contextFiles.length ? { files: contextFiles } : undefined;
+        .map(([path, content]) => ({ path, content }));
+      const hasFiles = contextFiles.length > 0;
+      const context = hasFiles ? { files: contextFiles } : undefined;
 
-      // Selected code from the active editor tab (optional chip in the modal).
-      let selection = null;
-      const activeTab = (project.tree.openTabs || []).find(
-        (tab) => tab.active,
-      );
+      const activeTab = (project.tree.openTabs || []).find((tab) => tab.active);
       const activeFile = activeTab
         ? project.tree.files.find((file) => file.path === activeTab.path)
         : null;
-      if (event.detail?.selectedCode && editor.editor && activeFile) {
+      if (detail.selectedCode && editor.editor && activeFile) {
         const monacoSelection = editor.editor.getSelection();
         const model = editor.editor.getModel();
         if (monacoSelection && model && !monacoSelection.isEmpty()) {
-          selection = {
+          const selection = {
             path: activeFile.path,
             startLine: monacoSelection.startLineNumber,
             endLine: monacoSelection.endLineNumber,
             text: model.getValueInRange(monacoSelection),
           };
+          if (context) context.selection = selection;
         }
       }
-      if (selection && context) {
-        context.selection = selection;
-      }
 
-      // Audit findings from the Audit stage (optional chip in the modal).
-      if (event.detail?.auditFindings && project.auditFindings?.length && context) {
+      if (detail.auditFindings && project.auditFindings?.length && context) {
         context.findings = project.auditFindings.slice(0, 50).map((finding, index) => ({
           id: finding.id || `finding-${index}`,
           severity: String(finding.severity || "info"),
@@ -303,8 +326,24 @@ export async function renderCreate(container, project) {
         }));
       }
 
+      const originalGoal = detail.prompt || project.prompt || "";
+      if (detail.prompt && !isContinuation) project.prompt = detail.prompt;
+      const effectivePrompt = isContinuation
+        ? buildContinuationPrompt({
+            prompt: originalGoal,
+            partialFiles: detail.partialFiles,
+            activeFile: detail.activeFile,
+            rawTail: detail.rawTail,
+          })
+        : originalGoal;
+
       requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-      beginGeneration(project, requestId);
+      beginGeneration(project, requestId, {
+        prompt: originalGoal,
+        providerId: active?.id || detail.providerId || "",
+        provider: selectedKind,
+        model: selectedModel,
+      });
       window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
       let finalResult = null;
       let streamError = null;
@@ -328,7 +367,7 @@ export async function renderCreate(container, project) {
         name: project.name,
         package_path: packagePath,
         mode: hasFiles ? "edit" : "create",
-        prompt: event.detail?.prompt || project.prompt,
+        prompt: effectivePrompt,
         provider: selectedKind,
         api_key: apiKey,
         model: selectedModel,
@@ -353,7 +392,6 @@ export async function renderCreate(container, project) {
           if (!previewTimer) {
             previewTimer = window.setTimeout(flushLivePreview, 60);
           }
-          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         },
         onDone: (result) => {
           if (previewTimer) {
@@ -464,7 +502,7 @@ export async function renderCreate(container, project) {
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261205-v12");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261209-v37");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -495,7 +533,7 @@ export async function renderCreate(container, project) {
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261205-v12");
+      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261209-v37");
       await runAutoAudit({
         project,
         consolePanel,
@@ -532,7 +570,16 @@ export async function renderCreate(container, project) {
         }
       }
     }
-  },
+  }
+
+  window.addEventListener(
+    "gooseyard:generate-from-prompt",
+    (event) => runStreamGeneration(event.detail, { isContinuation: false }),
+    { signal: listenerSignal },
+  );
+  window.addEventListener(
+    "gooseyard:continue-generation",
+    (event) => runStreamGeneration(event.detail, { isContinuation: true }),
     { signal: listenerSignal },
   );
 
@@ -545,6 +592,12 @@ export async function renderCreate(container, project) {
       if (file) {
         editor.openFile(project, file, true);
         editor.showFile(file);
+        const line = Number(event.detail.line || 0);
+        if (line > 0 && editor.editor) {
+          editor.editor.revealLineInCenter?.(line);
+          editor.editor.setPosition?.({ lineNumber: line, column: 1 });
+          editor.editor.focus?.();
+        }
       }
     },
     { signal: listenerSignal },

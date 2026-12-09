@@ -1,6 +1,8 @@
 import { icon } from "../icons.js";
 import * as storage from "../storage.js";
 
+let monacoLoadPromise = null;
+
 export class ProjectEditor {
   constructor(container, project) {
     this.container = container;
@@ -15,6 +17,45 @@ export class ProjectEditor {
   async mount() {
     if (!window.monaco) await loadMonaco();
     this.monaco = window.monaco;
+  }
+  _ensureEditor(host, value, language, readOnly) {
+    if (this.editor) {
+      this.editor.updateOptions({ readOnly });
+      return false;
+    }
+    host.replaceChildren();
+    this.editor = this.monaco.editor.create(host, {
+      value,
+      language,
+      theme: "vs-dark",
+      minimap: { enabled: false },
+      tabSize: 4,
+      insertSpaces: false,
+      wordWrap: "off",
+      fontSize: 12,
+      readOnly,
+      automaticLayout: true,
+    });
+    this.editor.onDidChangeModelContent(() => {
+      if (this.isPreviewing || !this.activeFile) return;
+      this.activeFile.content = this.editor.getValue();
+      this.activeFile.modified = true;
+      this.activeFile.updatedAt = Date.now();
+      this.project.updatedAt = Date.now();
+      window.dispatchEvent(
+        new CustomEvent("gooseyard:file-edited", {
+          detail: { project: this.project, file: this.activeFile },
+        }),
+      );
+    });
+    return true;
+  }
+  _replaceModel(value, language) {
+    if (!this.editor || !this.monaco) return;
+    const prevModel = this.editor.getModel();
+    const model = this.monaco.editor.createModel(value, language);
+    this.editor.setModel(model);
+    if (prevModel && prevModel !== model) prevModel.dispose();
   }
   openFile(project, file, pinned = false, { show = true } = {}) {
     if (!file) return;
@@ -80,7 +121,7 @@ export class ProjectEditor {
         : "";
     }
     if (this.editor) {
-      this.editor.setModel(this.monaco.editor.createModel("", "plaintext"));
+      this._replaceModel("", "plaintext");
       this.editor.updateOptions({ readOnly: true });
     }
     this.renderTabs();
@@ -88,7 +129,7 @@ export class ProjectEditor {
   renderTabs() {
     let bar = this.container.querySelector(".editor-tabs");
     if (!bar) return;
-    bar.replaceChildren();
+    const frag = document.createDocumentFragment();
     for (const tab of this.project.tree.openTabs || []) {
       const file = this.project.tree.files.find((f) => f.path === tab.path);
       if (!file) continue;
@@ -133,15 +174,13 @@ export class ProjectEditor {
           this.showFile(file);
         }
       };
-      bar.append(tabEl);
+      frag.append(tabEl);
     }
+    bar.replaceChildren(frag);
   }
   showFile(file) {
     if (!file) return;
-    if (this.diffEditor) {
-      this.diffEditor.dispose();
-      this.diffEditor = null;
-    }
+    this._disposeDiffEditor();
     const alreadyShowing =
       !this.isPreviewing &&
       this.activeFile === file &&
@@ -162,44 +201,8 @@ export class ProjectEditor {
       return;
     }
     if (!alreadyShowing) {
-      if (!this.editor) {
-        host.replaceChildren();
-        this.editor = this.monaco.editor.create(host, {
-          value: file.content || "",
-          language: file.language || languageFor(file.path),
-          theme: "vs-dark",
-          minimap: { enabled: false },
-          tabSize: 4,
-          insertSpaces: false,
-          wordWrap: "off",
-          fontSize: 12,
-          readOnly: false,
-          automaticLayout: true,
-        });
-        this.editor.onDidChangeModelContent(() => {
-          if (this.isPreviewing || !this.activeFile) return;
-          this.activeFile.content = this.editor.getValue();
-          this.activeFile.modified = true;
-          this.activeFile.updatedAt = Date.now();
-          this.project.updatedAt = Date.now();
-          window.dispatchEvent(
-            new CustomEvent("gooseyard:file-edited", {
-              detail: { project: this.project, file: this.activeFile },
-            }),
-          );
-        });
-      } else {
-        this.editor.updateOptions({ readOnly: false });
-        const prevModel = this.editor.getModel();
-        const model = this.monaco.editor.createModel(
-          file.content || "",
-          languageFor(file.path),
-        );
-        this.editor.setModel(model);
-        if (prevModel && prevModel !== model) {
-          prevModel.dispose();
-        }
-      }
+      const created = this._ensureEditor(host, file.content || "", file.language || languageFor(file.path), false);
+      if (!created) this._replaceModel(file.content || "", languageFor(file.path));
     }
     this.renderTabs();
   }
@@ -209,45 +212,26 @@ export class ProjectEditor {
     if (!host) return;
     this.isPreviewing = true;
     this.activeFile = null;
-    if (!this.editor) {
-      host.replaceChildren();
-      this.editor = this.monaco.editor.create(host, {
-        value: content || "",
-        language: languageFor(path),
-        theme: "vs-dark",
-        minimap: { enabled: false },
-        tabSize: 4,
-        insertSpaces: false,
-        wordWrap: "off",
-        fontSize: 12,
-        readOnly: true,
-        automaticLayout: true,
-      });
-      this.editor.onDidChangeModelContent(() => {
-        if (this.isPreviewing || !this.activeFile) return;
-        this.activeFile.content = this.editor.getValue();
-        this.activeFile.modified = true;
-        this.activeFile.updatedAt = Date.now();
-        this.project.updatedAt = Date.now();
-        window.dispatchEvent(
-          new CustomEvent("gooseyard:file-edited", {
-            detail: { project: this.project, file: this.activeFile },
-          }),
-        );
-      });
-      return;
-    }
-    this.editor.updateOptions({ readOnly: true });
-    const model = this.editor.getModel();
-    if (!model || model.getLanguageId() !== languageFor(path)) {
-      this.editor.setModel(
-        this.monaco.editor.createModel(content || "", languageFor(path)),
-      );
-    } else if (model.getValue() !== (content || "")) {
-      model.setValue(content || "");
+    const lang = languageFor(path);
+    const created = this._ensureEditor(host, content || "", lang, true);
+    if (!created) {
+      const model = this.editor.getModel();
+      if (!model || model.getLanguageId() !== lang) {
+        this._replaceModel(content || "", lang);
+      } else if (model.getValue() !== (content || "")) {
+        model.setValue(content || "");
+      }
     }
     const lineCount = this.editor.getModel()?.getLineCount?.() || 1;
     this.editor.revealLine(lineCount);
+  }
+  _disposeDiffEditor() {
+    if (!this.diffEditor) return;
+    const diffModel = this.diffEditor.getModel?.();
+    this.diffEditor.dispose();
+    diffModel?.original?.dispose?.();
+    diffModel?.modified?.dispose?.();
+    this.diffEditor = null;
   }
   // Shows an AI-proposed change and resolves with "accepted" or "rejected"
   // once the user decides, so callers can review multiple files in sequence.
@@ -259,10 +243,11 @@ export class ProjectEditor {
 
     // Detach the plain editor; the diff takes over the host until a decision.
     if (this.editor) {
+      this.editor.getModel()?.dispose?.();
       this.editor.dispose();
       this.editor = null;
     }
-    this.diffEditor?.dispose();
+    this._disposeDiffEditor();
 
     host.replaceChildren();
     const bar = document.createElement("div");
@@ -308,8 +293,7 @@ export class ProjectEditor {
     const finish = (decision) => {
       reject.disabled = true;
       accept.disabled = true;
-      this.diffEditor?.dispose();
-      this.diffEditor = null;
+      this._disposeDiffEditor();
       host.replaceChildren();
 
       const file = this.project?.tree?.files?.find(
@@ -349,10 +333,10 @@ export class ProjectEditor {
     });
   }
   dispose() {
+    this.editor?.getModel?.()?.dispose?.();
     this.editor?.dispose();
     this.editor = null;
-    this.diffEditor?.dispose();
-    this.diffEditor = null;
+    this._disposeDiffEditor();
     this.activeFile = null;
   }
 }
@@ -370,22 +354,27 @@ function languageFor(path) {
   return "plaintext";
 }
 async function loadMonaco() {
-  const script = document.createElement("script");
-  script.src =
-    "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js";
-  script.integrity =
-    "sha384-pHG02SG8pId94Np3AbPmBEJ1yPqaH0IkJGLSNGXYmuGhkazT8Lr/57WYpbkGjJtu";
-  script.crossOrigin = "anonymous";
-  document.head.append(script);
-  await new Promise((r) => {
-    script.onload = r;
-    script.onerror = r;
+  if (window.monaco) return;
+  if (monacoLoadPromise) return monacoLoadPromise;
+  monacoLoadPromise = (async () => {
+    if (!window.require) {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js";
+      script.integrity = "sha384-pHG02SG8pId94Np3AbPmBEJ1yPqaH0IkJGLSNGXYmuGhkazT8Lr/57WYpbkGjJtu";
+      script.crossOrigin = "anonymous";
+      document.head.append(script);
+      await new Promise((r) => { script.onload = r; script.onerror = r; });
+    }
+    if (!window.require) return;
+    window.require.config({
+      paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" },
+    });
+    await new Promise((resolve, reject) =>
+      window.require(["vs/editor/editor.main"], resolve, reject),
+    );
+  })().catch((err) => {
+    monacoLoadPromise = null;
+    throw err;
   });
-  if (!window.require) return;
-  window.require.config({
-    paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" },
-  });
-  await new Promise((resolve, reject) =>
-    window.require(["vs/editor/editor.main"], resolve, reject),
-  );
+  return monacoLoadPromise;
 }

@@ -1,37 +1,59 @@
-import { chat } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
+import { chat } from "../api.js?v=20261209-v41";
+import { assertSavedCode } from "../generation-stream.js?v=20261209-v42";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261205-v12";
-import { openFixReview } from "../fix-review.js";
+import * as providers from "../providers.js?v=20261209-v41";
+import { openFixReview } from "../fix-review.js?v=20261209-v43";
+import { openPromptDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
 import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261205-v12";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
 
 export function renderAudit(container, project) {
   ensureTree(project);
   syncLegacySource(project);
-  const auditedFile = primaryContractFile(project);
-  const auditedLabel = auditedFile?.path || "realm.gno";
+  const auditableFiles = [
+    ...project.tree.files.filter((f) => /\.gno$/i.test(f.path) && !isTestFile(f.path)),
+    ...project.tree.files.filter((f) => /\.gno$/i.test(f.path) && isTestFile(f.path)),
+  ];
+  let auditedFile = primaryContractFile(project) || auditableFiles[0] || null;
 
-  const providerOptions = Object.entries(providers.PROVIDER_PRESETS)
-    .map(([kind, meta]) => `<option value="${kind}">${meta.label}</option>`)
-    .join("");
   container.innerHTML = `
     <div class="audit-layout">
       <section class="audit-editor-pane">
         <div class="audit-heading"><div><div class="eyebrow"><span></span> Audit</div><h2>Security review</h2></div><button id="run-audit" class="button button-primary" type="button">Run AI audit <span aria-hidden="true">◇</span></button></div>
-        <div class="audit-tabs"><button class="editor-tab active" type="button">${auditedLabel}</button><span id="audit-source-status">${auditedFile?.content ? "Source loaded" : "No source"}</span></div>
-        <textarea id="audit-source" class="audit-source" spellcheck="false" aria-label="Contract source for audit">${escapeText(auditedFile?.content || project.source || "// Generate or paste contract source in Create first.")}</textarea>
+        <div class="audit-tabs"><select id="audit-file" class="audit-file-select" aria-label="Contract file to audit"></select><span id="audit-source-status"></span></div>
+        <textarea id="audit-source" class="audit-source" spellcheck="false" aria-label="Contract source for audit"></textarea>
       </section>
       <aside class="audit-findings-pane" aria-label="Audit findings">
         <div class="pane-resize-handle vertical left" data-resize="findings-width" role="separator" aria-orientation="vertical" aria-label="Resize audit findings panel" tabindex="0" title="Drag to resize; double-click to reset"></div>
         <div class="findings-heading"><span>Findings</span><span id="finding-count" class="finding-count">0</span></div>
         <div class="finding-filters"><label>Severity <select id="finding-severity-filter"><option value="all">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label><label>Status <select id="finding-status-filter"><option value="all">All</option><option value="open">Open</option><option value="dismissed">Dismissed</option><option value="fixed">Fixed</option></select></label></div>
-        <div class="audit-provider"><label for="audit-provider">Provider</label><select id="audit-provider">${providerOptions}</select><label for="audit-api-key">API key <span>session only</span></label><input id="audit-api-key" type="password" autocomplete="off" placeholder="Enter API key" /><div class="pane-resize-handle horizontal bottom" data-resize="provider-height" role="separator" aria-orientation="horizontal" aria-label="Resize audit provider section" tabindex="0" title="Drag to resize; double-click to reset"></div></div>
+        <div class="audit-provider"><label for="audit-provider">Provider</label><select id="audit-provider"></select><label for="audit-api-key">API key <span>session only</span></label><input id="audit-api-key" type="password" autocomplete="off" placeholder="Enter API key" /><div class="pane-resize-handle horizontal bottom" data-resize="provider-height" role="separator" aria-orientation="horizontal" aria-label="Resize audit provider section" tabindex="0" title="Drag to resize; double-click to reset"></div></div>
         <div id="audit-results" class="audit-results empty-state"><div class="empty-icon">◇</div><h3>No audit yet</h3><p>Run a review to identify security concerns.</p></div>
       </aside>
     </div>
   `;
+
+  const fileSelect = container.querySelector("#audit-file");
+  const sourceStatus = container.querySelector("#audit-source-status");
+  const auditSource = container.querySelector("#audit-source");
+  if (auditableFiles.length) {
+    auditableFiles.forEach((f) => fileSelect.append(new Option(f.path, f.path)));
+    if (auditedFile?.path) fileSelect.value = auditedFile.path;
+  } else {
+    fileSelect.append(new Option("realm.gno", "realm.gno"));
+    fileSelect.disabled = true;
+  }
+  const syncAuditSourceView = () => {
+    const text = auditedFile?.content || project.source || "";
+    auditSource.value = text || "// Generate or paste contract source in Create first.";
+    sourceStatus.textContent = text ? "Source loaded" : "No source";
+  };
+  syncAuditSourceView();
+  fileSelect.addEventListener("change", () => {
+    auditedFile = auditableFiles.find((f) => f.path === fileSelect.value) || auditedFile;
+    syncAuditSourceView();
+  });
 
   const auditLayout = container.querySelector(".audit-layout");
   const auditFindingsPane = container.querySelector(".audit-findings-pane");
@@ -95,32 +117,49 @@ export function renderAudit(container, project) {
     window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
   });
 
+  let savedProviders = [];
   const syncAuditProvider = async () => {
     if (!providerSelect.isConnected) {
       window.removeEventListener("gooseyard:providers-changed", syncAuditProvider);
       return;
     }
+    savedProviders = await providers.list();
+    if (!providerSelect.isConnected) return;
     const activeProvider = await providers.getActive();
-    if (!activeProvider) {
+    providerSelect.replaceChildren();
+    if (savedProviders.length) {
+      savedProviders.forEach((item) => {
+        const kindLabel = providers.PROVIDER_PRESETS[item.kind]?.label || item.kind;
+        const text = item.label && item.label !== kindLabel ? `${item.label} (${kindLabel})` : kindLabel;
+        const opt = new Option(text, item.id);
+        opt.dataset.kind = item.kind;
+        providerSelect.append(opt);
+      });
+      if (activeProvider) providerSelect.value = activeProvider.id;
+      const chosen = savedProviders.find((p) => p.id === providerSelect.value) || activeProvider;
+      providerKey.value = chosen ? (await providers.getKey(chosen.id)) || "" : "";
+    } else {
+      Object.entries(providers.PROVIDER_PRESETS).forEach(([kind, meta]) => {
+        const opt = new Option(meta.label, kind);
+        opt.dataset.kind = kind;
+        providerSelect.append(opt);
+      });
       providerKey.value = "";
-      return;
     }
-    providerSelect.value = activeProvider.kind;
-    providerKey.value = (await providers.getKey(activeProvider.id)) || "";
   };
   syncAuditProvider();
   window.addEventListener("gooseyard:providers-changed", syncAuditProvider);
 
   providerSelect.addEventListener("change", async () => {
-    const items = await providers.list();
-    const matching = items.find((item) => item.kind === providerSelect.value);
-    if (!matching) return;
+    const matching = savedProviders.find((item) => item.id === providerSelect.value)
+      || savedProviders.find((item) => item.kind === providerSelect.value);
+    if (!matching) { providerKey.value = ""; return; }
     await providers.setActive(matching.id);
     providerKey.value = (await providers.getKey(matching.id)) || "";
   });
 
   async function runAudit() {
-    try { assertSavedCode(project, "Review"); } catch (error) { results.className = "audit-results error-state"; results.textContent = error.message; return; }
+    try { assertSavedCode(project, "Review"); } catch (error) { renderAuditError(results, error.message); return; }
     if (
       !source.value.trim() ||
       source.value.startsWith("// Generate or paste")
@@ -132,7 +171,9 @@ export function renderAudit(container, project) {
       return;
     }
 
-    const provider = container.querySelector("#audit-provider").value;
+    const selectedOption = providerSelect.selectedOptions?.[0];
+    const selectedSaved = savedProviders.find((item) => item.id === providerSelect.value);
+    const provider = selectedSaved?.kind || selectedOption?.dataset.kind || providerSelect.value;
     const apiKey = container.querySelector("#audit-api-key").value;
     if (!apiKey && !providers.isKeyOptionalProvider(provider)) {
       container.querySelector("#audit-api-key").focus();
@@ -143,13 +184,19 @@ export function renderAudit(container, project) {
       return;
     }
 
+    const auditStarted = performance.now();
     runButton.disabled = true;
-    runButton.textContent = "Auditing…";
+    runButton.textContent = "Auditing… 0.0s";
+    const auditTimer = window.setInterval(() => {
+      if (!runButton.isConnected) { window.clearInterval(auditTimer); return; }
+      runButton.textContent = `Auditing… ${((performance.now() - auditStarted) / 1000).toFixed(1)}s`;
+    }, 100);
     count.textContent = "—";
     results.className = "audit-results loading-state";
     results.innerHTML =
       '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Checking source for security findings…</p>';
 
+    const currentPath = auditedFile?.path || "realm.gno";
     const testContext = project.tree.files
       .filter((file) => isTestFile(file.path) && /\.gno$/i.test(file.path))
       .map((file) => `// --- ${file.path} ---\n${file.content}`)
@@ -162,16 +209,13 @@ Return ONLY valid JSON in this exact shape:
 {"findings":[{"severity":"critical|high|medium|low|info","title":"short title","description":"specific explanation","line":12,"suggested_fix":"recommended fix"}]}
 Use line 0 if no line is known. Do not include markdown fences or any text outside the JSON object.
 
-Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
+Contract Source (${currentPath}):\n${source.value}${testSection}`;
 
     try {
-      const items = await providers.list();
-      const activeProvider = items.find((item) => item.kind === provider) || (await providers.getActive());
-      const model = activeProvider?.kind === provider ? activeProvider.modelId || "" : "";
+      const model = selectedSaved?.modelId || "";
       const response = await chat({ provider, api_key: apiKey, model, prompt });
       const raw = typeof response.message === "string" ? response.message : "";
       const findings = extractFindings(raw);
-      renderFindings(results, findings, source, count, project);
       const normalizedFindings = findings.map((finding, index) => ({
         ...finding,
         id:
@@ -179,6 +223,7 @@ Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
           `finding-${index}-${Number(finding.line) || 0}-${String(finding.title || "").slice(0, 20)}`,
         path: finding.path || auditedFile?.path || "",
       }));
+      renderFindings(results, normalizedFindings, source, count, project);
       project.auditFindings = normalizedFindings;
       const { sourceHash } = await import("../source-state.js");
       project.auditSourceHash = sourceHash(source.value);
@@ -193,6 +238,7 @@ Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
         ? "Can't reach the backend. Please try again in a moment."
         : error.message);
     } finally {
+      window.clearInterval(auditTimer);
       runButton.disabled = false;
       runButton.innerHTML = 'Run AI audit <span aria-hidden="true">◇</span>';
     }
@@ -228,6 +274,12 @@ Contract Source (${auditedLabel}):\n${source.value}${testSection}`;
   }
 
   runButton.addEventListener("click", runAudit);
+  container.querySelector(".audit-layout")?.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      runAudit();
+    }
+  });
 }
 
 function escapeText(value) {
@@ -355,11 +407,17 @@ function renderFindings(container, findings, source, count, project) {
         dismiss.type = "button";
         dismiss.className = "text-button";
         dismiss.textContent = "Dismiss";
-        dismiss.addEventListener("click", (event) => {
+        dismiss.addEventListener("click", async (event) => {
           event.stopPropagation();
-          const reason = window.prompt(
-            "Why dismiss this finding? A short reason is required.",
-          );
+          const reason = await openPromptDialog({
+            title: "Dismiss finding",
+            message: "Why dismiss this finding? A short reason is required.",
+            label: "Reason",
+            placeholder: "Explain why this finding is dismissed…",
+            confirmLabel: "Dismiss",
+            cancelLabel: "Cancel",
+            required: true,
+          });
           if (!reason?.trim()) return;
           setFindingStatus(project, finding, "dismissed", reason.trim());
           renderFindings(container, findings, source, count, project);
@@ -382,6 +440,16 @@ function renderAuditError(container, message) {
   const detail = document.createElement("p");
   detail.textContent = message;
   container.append(heading, detail);
+  if (/source is missing|generate source first/i.test(String(message || ""))) {
+    const goCode = document.createElement("button");
+    goCode.type = "button";
+    goCode.className = "button button-secondary button-small";
+    goCode.textContent = "Go to Code";
+    goCode.addEventListener("click", () => {
+      document.querySelector('.stage-tab[data-stage="create"]')?.click();
+    });
+    container.append(goCode);
+  }
 }
 
 function highlightLine(textarea, line) {

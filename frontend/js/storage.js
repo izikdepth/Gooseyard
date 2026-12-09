@@ -100,8 +100,14 @@ async function projectsSave(project) {
   }
 
   memory.set(`gooseyard:v1:project:${saved.id}`, saved);
-  const projects = await readProjectsFromDb().catch(() => memoryGet('gooseyard:v1:projects:list') || []);
-  memory.set('gooseyard:v1:projects:list', projects);
+  const prevList = memoryGet('gooseyard:v1:projects:list');
+  if (Array.isArray(prevList)) {
+    const idx = prevList.findIndex((item) => item?.id === saved.id);
+    const nextList = idx >= 0
+      ? prevList.map((item, i) => (i === idx ? saved : item))
+      : [...prevList, saved];
+    memory.set('gooseyard:v1:projects:list', nextList);
+  }
   broadcastChange('project-save', saved);
   return saved;
 }
@@ -119,6 +125,10 @@ async function projectsDelete(id) {
     reportStorageError(error);
   }
   memory.delete(`gooseyard:v1:project:${id}`);
+  const cachedList = memoryGet('gooseyard:v1:projects:list');
+  if (Array.isArray(cachedList)) {
+    memory.set('gooseyard:v1:projects:list', cachedList.filter((item) => item?.id !== id));
+  }
   broadcastChange('project-delete', { id });
 }
 

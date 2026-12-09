@@ -173,15 +173,28 @@ func writeFiles(name string, files []ProjectFile) (string, error) {
 			return "", err
 		}
 	}
+	pkgDirAbs, err := filepath.Abs(pkgDir)
+	if err != nil {
+		return "", err
+	}
 	for _, file := range files {
 		if file.Name == "" {
 			return "", errors.New("file name is required")
 		}
 		cleanName := filepath.Clean(file.Name)
-		if cleanName == "." || cleanName == ".." || filepath.IsAbs(cleanName) || strings.Contains(cleanName, string(filepath.Separator)+"..") {
+		if cleanName == "." || cleanName == ".." || filepath.IsAbs(cleanName) ||
+			strings.HasPrefix(cleanName, ".."+string(filepath.Separator)) ||
+			strings.Contains(cleanName, string(filepath.Separator)+"..") {
 			return "", errors.New("invalid project file name")
 		}
-		fullPath := filepath.Join(pkgDir, cleanName)
+		fullPath, absErr := filepath.Abs(filepath.Join(pkgDirAbs, cleanName))
+		if absErr != nil {
+			return "", errors.New("invalid project file name")
+		}
+		rel, relErr := filepath.Rel(pkgDirAbs, fullPath)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", errors.New("invalid project file name")
+		}
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
 			return "", err
 		}
