@@ -87,22 +87,24 @@ export function appendDraft(project, chunk) {
   const draft = project.generationDraft;
   if (!draft || draft.status !== "generating") return null;
   if (chunk?.requestId && chunk.requestId !== draft.requestId) return null;
-  draft.raw += typeof chunk?.text === "string" ? chunk.text : "";
-
-  const parsed = parseDraftFiles(draft.raw);
-  const paths = Object.keys(parsed);
-  for (const [path, content] of Object.entries(parsed)) {
-    const pathError = validatePath(path);
-    if (pathError) continue;
-    draft.files[path] = content;
-  }
-  const hinted = typeof chunk?.file === "string" && !validatePath(chunk.file) ? chunk.file : "";
-  if (hinted && draft.files[hinted] !== undefined) {
-    draft.activeFile = hinted;
-  } else if (paths.length > 0) {
-    draft.activeFile = paths[paths.length - 1];
-  } else if (hinted) {
-    draft.activeFile = hinted;
+  const delta = typeof chunk?.text === "string" ? chunk.text : "";
+  if (delta) {
+    draft.raw += delta;
+    const parsed = parseDraftFiles(draft.raw);
+    const paths = Object.keys(parsed);
+    for (const [path, content] of Object.entries(parsed)) {
+      if (!validatePath(path)) draft.files[path] = content;
+    }
+    const hinted = typeof chunk?.file === "string" && !validatePath(chunk.file) ? chunk.file : "";
+    if (hinted && draft.files[hinted] !== undefined) {
+      draft.activeFile = hinted;
+    } else if (paths.length > 0) {
+      draft.activeFile = paths[paths.length - 1];
+    } else if (hinted) {
+      draft.activeFile = hinted;
+    }
+  } else if (typeof chunk?.file === "string" && !validatePath(chunk.file)) {
+    draft.activeFile = chunk.file;
   }
   return draft;
 }

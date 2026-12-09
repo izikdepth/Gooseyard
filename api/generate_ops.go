@@ -1209,30 +1209,5 @@ func (s *Server) allowGenerationRequest(r *http.Request) bool {
 	if windowSeconds < 1 {
 		windowSeconds = 60
 	}
-	ip := s.clientIP(r)
-	s.generateMu.Lock()
-	defer s.generateMu.Unlock()
-	if s.generateHits == nil {
-		s.generateHits = make(map[string][]time.Time)
-	}
-	// Keep the map bounded; a flat cap is fine for a small instance.
-	if _, exists := s.generateHits[ip]; !exists && len(s.generateHits) >= maxRateLimitEntries {
-		for existing := range s.generateHits {
-			delete(s.generateHits, existing)
-			break
-		}
-	}
-	cutoff := time.Now().Add(-time.Duration(windowSeconds) * time.Second)
-	hits := s.generateHits[ip][:0]
-	for _, hit := range s.generateHits[ip] {
-		if hit.After(cutoff) {
-			hits = append(hits, hit)
-		}
-	}
-	if len(hits) >= limit {
-		s.generateHits[ip] = hits
-		return false
-	}
-	s.generateHits[ip] = append(hits, time.Now())
-	return true
+	return allowWindowedHit(&s.generateMu, &s.generateHits, s.clientIP(r), limit, windowSeconds)
 }

@@ -1,6 +1,7 @@
 import { getRoute, routePattern } from './js/router.js';
 import { renderLanding } from './js/views/landing.js?v=20261207-v17';
 import { acquireTabGuard, isMobileDevice, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261207-v35';
+import { showToast } from './js/ui/toast.js?v=20261209-v43';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
@@ -21,67 +22,37 @@ function renderMobileUnavailable(target) {
   target.innerHTML = `<main class="empty-page mobile-guard-page" role="alert"><span class="empty-icon" aria-hidden="true">⚠</span><h1>Not available on mobile</h1><div class="tab-guard-actions"><a class="button button-primary" href="#/">Return home</a></div></main>`;
 }
 
-function showToastElement(toast, durationMs) {
-  const toastRegion = document.querySelector('#toast-region');
-  if (!toastRegion) return () => {};
-  toastRegion.appendChild(toast);
-  if (typeof toastRegion.showPopover === 'function') {
-    try {
-      if (toastRegion.matches(':popover-open')) toastRegion.hidePopover();
-      toastRegion.showPopover();
-    } catch (_error) {}
-  }
-  const dismiss = () => {
-    window.clearTimeout(timer);
-    toast.remove();
-    if (!toastRegion.children.length && typeof toastRegion.hidePopover === 'function') {
-      try {
-        if (toastRegion.matches(':popover-open')) toastRegion.hidePopover();
-      } catch (_error) {}
-    }
-  };
-  const timer = window.setTimeout(dismiss, durationMs);
-  return dismiss;
-}
-
 window.addEventListener('gooseyard:mainnet-warning', (event) => {
   const existing = document.querySelector('#mainnet-warning-popup');
   existing?.remove();
   if (event.detail === false) return;
-  const toast = document.createElement('div');
-  toast.id = 'mainnet-warning-popup';
-  toast.className = 'toast mainnet-warning-toast';
-  toast.setAttribute('role', 'status');
-  const message = document.createElement('span');
-  message.textContent = typeof event.detail === 'string' && event.detail
-    ? event.detail
-    : 'You are on Mainnet. Transactions use real funds.';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'toast-dismiss';
-  cancelBtn.setAttribute('aria-label', 'Dismiss mainnet warning');
-  cancelBtn.textContent = '×';
-  toast.append(message, cancelBtn);
-  const dismiss = showToastElement(toast, 5000);
-  cancelBtn.addEventListener('click', dismiss);
+  showToast({
+    id: 'mainnet-warning-popup',
+    className: 'toast mainnet-warning-toast',
+    role: 'status',
+    message: typeof event.detail === 'string' && event.detail
+      ? event.detail
+      : 'You are on Mainnet. Transactions use real funds.',
+    dismissLabel: 'Dismiss mainnet warning',
+    durationMs: 5000,
+  });
 });
 
 window.addEventListener('gooseyard:storage-warning', (event) => {
-  const toast = document.createElement('div');
-  toast.className = 'toast storage-warning';
-  toast.textContent = event.detail;
-  const manageLink = document.createElement('a');
-  manageLink.href = '#/settings';
-  manageLink.textContent = ' Manage data';
-  manageLink.addEventListener('click', (clickEvent) => {
-    const pattern = routePattern(getRoute());
-    if (pattern === 'app' || pattern === 'project') {
-      clickEvent.preventDefault();
-      window.dispatchEvent(new CustomEvent('gooseyard:open-settings', { detail: { section: 'data' } }));
-    }
+  showToast({
+    className: 'toast storage-warning',
+    message: event.detail,
+    linkHref: '#/settings',
+    linkLabel: 'Manage data',
+    durationMs: 8000,
+    onLinkClick: (clickEvent) => {
+      const pattern = routePattern(getRoute());
+      if (pattern === 'app' || pattern === 'project') {
+        clickEvent.preventDefault();
+        window.dispatchEvent(new CustomEvent('gooseyard:open-settings', { detail: { section: 'data' } }));
+      }
+    },
   });
-  toast.appendChild(manageLink);
-  showToastElement(toast, 8000);
 });
 
 async function renderRoute() {
@@ -105,8 +76,8 @@ async function renderRoute() {
     const openWorkspace = () => {
       const target =
         pattern === 'app'
-          ? import('./js/views/workspace.js?v=20261209-v41').then(({ renderWorkspace }) => renderWorkspace(app))
-          : import('./js/views/workspace.js?v=20261209-v41').then(({ renderWorkspace }) => {
+          ? import('./js/views/workspace.js?v=20261209-v43').then(({ renderWorkspace }) => renderWorkspace(app))
+          : import('./js/views/workspace.js?v=20261209-v43').then(({ renderWorkspace }) => {
               const projectId = decodeURIComponent(route.split('/').pop());
               return renderWorkspace(app, projectId);
             });
@@ -127,7 +98,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261209-v41').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261209-v43').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }
@@ -157,10 +128,7 @@ if (typeof window.matchMedia === 'function') {
   });
 }
 window.addEventListener('gooseyard:toast', (event) => {
-  const toast = document.createElement('div');
-  toast.className = 'toast';
-  toast.textContent = event.detail;
-  showToastElement(toast, 2600);
+  showToast({ message: event.detail, durationMs: 2600 });
 });
 
 const mockWalletRequested = new URLSearchParams(window.location.search).get('mockwallet') === '1';

@@ -3,8 +3,8 @@ import { requestContractFix } from "./api.js?v=20261209-v41";
 import { bindProviderPicker } from "./providers.js?v=20261209-v41";
 import * as storage from "./storage.js";
 import { primaryContractFile, syncLegacySource } from "./files/model.js?v=20261205-v12";
-import { openSettingsDrawer } from "./views/settings.js?v=20261209-v41";
-import { enableLightDismiss } from "./ui/confirm-dialog.js?v=20261209-v40";
+import { openSettingsDrawer } from "./views/settings.js?v=20261209-v43";
+import { enableLightDismiss } from "./ui/confirm-dialog.js?v=20261209-v43";
 import { icon } from "./icons.js";
 
 export async function openFixReview({

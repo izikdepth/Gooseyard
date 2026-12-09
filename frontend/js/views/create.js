@@ -10,7 +10,7 @@ import {
   updateActiveGenerationController,
   clearActiveGeneration,
   buildContinuationPrompt,
-} from "../generation-stream.js?v=20261209-v37";
+} from "../generation-stream.js?v=20261209-v42";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js?v=20261209-v41";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
@@ -32,6 +32,11 @@ function escapeText(value) {
 
 // Re-render cleanup for the stage's window listeners.
 let createController = null;
+
+export function disposeCreate() {
+  createController?.abort();
+  createController = null;
+}
 
 export async function renderCreate(container, project) {
   createController?.abort();
@@ -70,9 +75,9 @@ export async function renderCreate(container, project) {
     storageModule,
   ] = await Promise.all([
     import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261209-v39"),
-    import("../files/editor.js?v=20261207-v34"),
-    import("../files/console.js?v=20261207-v29"),
+    import("../files/explorer.js?v=20261209-v40"),
+    import("../files/editor.js?v=20261209-v42"),
+    import("../files/console.js?v=20261209-v42"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js?v=20261205-v12"),
     import("../storage.js"),
@@ -151,7 +156,7 @@ export async function renderCreate(container, project) {
   );
   activeEditor = editor;
   listenerSignal.addEventListener("abort", () => editor.dispose(), { once: true });
-  await editor.mount();
+  const mountPromise = editor.mount().catch(() => {});
   const explorer = await explorerModule.renderExplorer(
     container.querySelector("#explorer-host"),
     project,
@@ -197,6 +202,20 @@ export async function renderCreate(container, project) {
   if (firstFile) {
     editor.openFile(project, firstFile, true);
     editor.showFile(firstFile);
+    if (!window.monaco) {
+      const host = container.querySelector(".monaco-host");
+      if (host) {
+        const pre = document.createElement("pre");
+        pre.className = "editor-boot-preview";
+        pre.textContent = firstFile.content || "";
+        host.replaceChildren(pre);
+      }
+      mountPromise.then(() => {
+        if (!listenerSignal.aborted && editor.activeFile) {
+          editor.showFile(editor.activeFile);
+        }
+      });
+    }
   }
 
   container.querySelectorAll("[data-view]").forEach((button) =>
@@ -373,7 +392,6 @@ export async function renderCreate(container, project) {
           if (!previewTimer) {
             previewTimer = window.setTimeout(flushLivePreview, 60);
           }
-          window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
         },
         onDone: (result) => {
           if (previewTimer) {
@@ -574,6 +592,12 @@ export async function renderCreate(container, project) {
       if (file) {
         editor.openFile(project, file, true);
         editor.showFile(file);
+        const line = Number(event.detail.line || 0);
+        if (line > 0 && editor.editor) {
+          editor.editor.revealLineInCenter?.(line);
+          editor.editor.setPosition?.({ lineNumber: line, column: 1 });
+          editor.editor.focus?.();
+        }
       }
     },
     { signal: listenerSignal },

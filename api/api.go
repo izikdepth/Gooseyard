@@ -1,11 +1,13 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -725,8 +727,45 @@ func (s *Server) tryServeFrontendAsset(w http.ResponseWriter, r *http.Request) b
 		http.ServeFile(w, r, index)
 		return true
 	}
-	http.ServeFile(w, r, fullAbs)
+	if r.URL.Query().Get("v") != "" {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	serveAssetMaybeGzip(w, r, fullAbs, info.Size())
 	return true
+}
+
+func isCompressibleAsset(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".js", ".mjs", ".css", ".html", ".json", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+func serveAssetMaybeGzip(w http.ResponseWriter, r *http.Request, fullPath string, size int64) {
+	ext := filepath.Ext(fullPath)
+	if r.Method != http.MethodGet || r.Header.Get("Range") != "" || size < 512 || !isCompressibleAsset(ext) || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	if err != nil {
+		http.ServeFile(w, r, fullPath)
+		return
+	}
+	_, _ = gz.Write(data)
+	_ = gz.Close()
 }
 
 func (s *Server) HandleHealth() http.HandlerFunc {

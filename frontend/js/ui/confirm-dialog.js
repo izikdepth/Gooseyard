@@ -70,7 +70,8 @@ function openDialog({
       }
       input = document.createElement("input");
       input.id = inputId;
-      input.type = "text";
+      input.type = prompt.password ? "password" : "text";
+      if (prompt.password) input.autocomplete = "off";
       input.className = "form-control";
       input.placeholder = prompt.placeholder || "";
       input.value = prompt.initialValue || "";
@@ -82,9 +83,12 @@ function openDialog({
       wrap.append(input, err);
       body.append(wrap);
       confirmBtn.addEventListener("click", (e) => {
-        if (prompt.required && !input.value.trim()) {
+        const val = input.value.trim();
+        if ((prompt.required && !val) || (prompt.expectedValue && input.value !== prompt.expectedValue)) {
           e.preventDefault();
-          err.textContent = "This field is required.";
+          err.textContent = prompt.expectedValue
+            ? `Type ${prompt.expectedValue} to confirm.`
+            : "This field is required.";
           err.hidden = false;
           input.focus();
         }
@@ -110,6 +114,6 @@ export function openConfirmDialog(options = {}) {
   return openDialog({ title: "Confirm action", tone: "danger", ...options, prompt: null });
 }
 
-export function openPromptDialog({ label = "", placeholder = "", initialValue = "", required = false, ...rest } = {}) {
-  return openDialog({ title: "Enter details", tone: "primary", ...rest, prompt: { label, placeholder, initialValue, required } });
+export function openPromptDialog({ label = "", placeholder = "", initialValue = "", required = false, password = false, expectedValue = "", ...rest } = {}) {
+  return openDialog({ title: "Enter details", tone: "primary", ...rest, prompt: { label, placeholder, initialValue, required, password, expectedValue } });
 }

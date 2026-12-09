@@ -1,10 +1,10 @@
 import { chat } from "../api.js?v=20261209-v41";
-import { assertSavedCode } from "../generation-stream.js?v=20261209-v37";
+import { assertSavedCode } from "../generation-stream.js?v=20261209-v42";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js?v=20261209-v41";
-import { openFixReview } from "../fix-review.js?v=20261209-v41";
-import { openPromptDialog } from "../ui/confirm-dialog.js?v=20261209-v40";
+import { openFixReview } from "../fix-review.js?v=20261209-v43";
+import { openPromptDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
 import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261205-v12";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
 
@@ -184,8 +184,13 @@ export function renderAudit(container, project) {
       return;
     }
 
+    const auditStarted = performance.now();
     runButton.disabled = true;
-    runButton.textContent = "Auditing…";
+    runButton.textContent = "Auditing… 0.0s";
+    const auditTimer = window.setInterval(() => {
+      if (!runButton.isConnected) { window.clearInterval(auditTimer); return; }
+      runButton.textContent = `Auditing… ${((performance.now() - auditStarted) / 1000).toFixed(1)}s`;
+    }, 100);
     count.textContent = "—";
     results.className = "audit-results loading-state";
     results.innerHTML =
@@ -233,6 +238,7 @@ Contract Source (${currentPath}):\n${source.value}${testSection}`;
         ? "Can't reach the backend. Please try again in a moment."
         : error.message);
     } finally {
+      window.clearInterval(auditTimer);
       runButton.disabled = false;
       runButton.innerHTML = 'Run AI audit <span aria-hidden="true">◇</span>';
     }
@@ -268,6 +274,12 @@ Contract Source (${currentPath}):\n${source.value}${testSection}`;
   }
 
   runButton.addEventListener("click", runAudit);
+  container.querySelector(".audit-layout")?.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      runAudit();
+    }
+  });
 }
 
 function escapeText(value) {

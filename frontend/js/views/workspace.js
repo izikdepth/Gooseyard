@@ -3,13 +3,14 @@ import { renderBrandLogo } from "../tab-guard.js";
 import { getBackendBaseUrl } from "../config/backend.js?v=20261209-v41";
 import { createProject, removeProjectFromList } from "../state.js?v=20261209-v39";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js?v=20261209-v41";
-import { renderTest } from "./test.js?v=20261209-v40";
-import { renderAudit } from "./audit.js?v=20261209-v41";
-import { renderDeploy } from "./deploy.js?v=20261209-v41";
-import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v40";
+import { renderCreate, disposeCreate } from "./create.js?v=20261209-v43";
+import { renderTest } from "./test.js?v=20261209-v43";
+import { renderAudit } from "./audit.js?v=20261209-v43";
+import { renderDeploy } from "./deploy.js?v=20261209-v43";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
+import { showToast } from "../ui/toast.js?v=20261209-v43";
 import { mountWalletHeader } from "../ui/wallet-header.js?v=20261207-v30";
-import { openSettingsDrawer } from "./settings.js?v=20261209-v41";
+import { openSettingsDrawer } from "./settings.js?v=20261209-v43";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
 import * as providers from "../providers.js?v=20261209-v41";
@@ -17,8 +18,8 @@ import { sourceHash, truncateAddress } from "../source-state.js";
 import { openPromptModal } from "../prompt-modal.js?v=20261209-v41";
 import { ensureTree, packageDirectories } from "../files/model.js?v=20261205-v12";
 import { renderExplorer } from "../files/explorer.js?v=20261205-v12";
-import { ProjectEditor } from "../files/editor.js?v=20261205-v12";
-import { WorkspaceConsole } from "../files/console.js";
+import { ProjectEditor } from "../files/editor.js?v=20261209-v42";
+import { WorkspaceConsole } from "../files/console.js?v=20261209-v42";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
@@ -28,7 +29,7 @@ import {
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
-import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts, getContinuationPayload } from "../generation-stream.js?v=20261209-v37";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts, getContinuationPayload } from "../generation-stream.js?v=20261209-v42";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -329,12 +330,16 @@ export async function renderWorkspace(app, projectId) {
       return;
     }
     const draft = project.generationDraft;
+    if (bar && bar.dataset.status === draft.status && draft.status === "generating") {
+      return;
+    }
     if (!bar) {
       bar = document.createElement("div");
       bar.className = "generation-status-bar";
       bar.setAttribute("role", "status");
       stageContent.prepend(bar);
     }
+    bar.dataset.status = draft.status;
     const partialEntries = Object.entries(draft.files || {}).filter(([p, c]) => p && typeof c === "string" && c.trim().length > 0);
     const errReason = draft.error?.message ? `: ${draft.error.message}` : "";
     const labels = {
@@ -531,46 +536,42 @@ export async function renderWorkspace(app, projectId) {
     resultsDock.style.height = "280px";
     await saveDockConfig();
   };
-  resizeHandle.addEventListener("dblclick", resetDockSize);
-  resizeWidthHandle?.addEventListener("dblclick", resetDockSize);
-  let resizing = false;
-  resizeHandle.addEventListener("pointerdown", (event) => {
-    resizing = true;
-    resizeHandle.setPointerCapture(event.pointerId);
-  });
-  resizeHandle.addEventListener("pointermove", (event) => {
-    if (!resizing) return;
-    resultsDock.style.height = `${clampSize(window.innerHeight - event.clientY - 38, 160, window.innerHeight - 100)}px`;
-  });
-  resizeHandle.addEventListener("pointerup", async (event) => {
-    if (!resizing) return;
-    resizing = false;
-    resizeHandle.releasePointerCapture(event.pointerId);
-    await saveDockConfig();
-  });
-  let resizingWidth = false;
-  let dockStartX = 0;
-  let dockStartW = 360;
-  resizeWidthHandle?.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    resizingWidth = true;
-    dockStartX = event.clientX;
-    dockStartW = resultsDock.getBoundingClientRect().width || 360;
-    resizeWidthHandle.classList.add("is-active");
-    resizeWidthHandle.setPointerCapture(event.pointerId);
-  });
-  resizeWidthHandle?.addEventListener("pointermove", (event) => {
-    if (!resizingWidth) return;
-    resultsDock.style.width = `${clampSize(dockStartW - (event.clientX - dockStartX), 240, window.innerWidth - 260)}px`;
-  });
-  resizeWidthHandle?.addEventListener("pointerup", async (event) => {
-    if (!resizingWidth) return;
-    resizingWidth = false;
-    resizeWidthHandle.classList.remove("is-active");
-    try { resizeWidthHandle.releasePointerCapture(event.pointerId); } catch (_error) {}
-    await saveDockConfig();
-  });
+  resizeHandle.addEventListener("dblclick", resetDockSize, { signal: listenerSignal });
+  resizeWidthHandle?.addEventListener("dblclick", resetDockSize, { signal: listenerSignal });
+  const bindDockDrag = (handle, axis) => {
+    if (!handle) return;
+    let active = false;
+    let startX = 0;
+    let startW = 360;
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      active = true;
+      startX = e.clientX;
+      startW = resultsDock.getBoundingClientRect().width || 360;
+      handle.classList.add("is-active");
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+    }, { signal: listenerSignal });
+    handle.addEventListener("pointermove", (e) => {
+      if (!active) return;
+      if (axis === "y") {
+        resultsDock.style.height = `${clampSize(window.innerHeight - e.clientY - 38, 160, window.innerHeight - 100)}px`;
+      } else {
+        resultsDock.style.width = `${clampSize(startW - (e.clientX - startX), 240, window.innerWidth - 260)}px`;
+      }
+    }, { signal: listenerSignal });
+    const stop = async (e) => {
+      if (!active) return;
+      active = false;
+      handle.classList.remove("is-active");
+      try { handle.releasePointerCapture(e.pointerId); } catch {}
+      await saveDockConfig();
+    };
+    handle.addEventListener("pointerup", stop, { signal: listenerSignal });
+    handle.addEventListener("pointercancel", stop, { signal: listenerSignal });
+  };
+  bindDockDrag(resizeHandle, "y");
+  bindDockDrag(resizeWidthHandle, "x");
 
   function renderEmptyWorkspace() {
     project = null;
@@ -697,47 +698,22 @@ export async function renderWorkspace(app, projectId) {
       renderSidebarProjects();
     }
 
-    showUndoToast(`Deleted “${target.name}”`, async () => {
-      await storage.set("workspace.empty", false);
-      await storage.projects.save(snapshot).catch(() => {});
-      if (deletedWasActive || !project) {
-        navigate(`/app/project/${encodeURIComponent(snapshot.id)}`);
-      } else {
-        if (!projects.some((item) => item.id === snapshot.id)) projects.push(snapshot);
-        renderSidebarProjects();
-      }
+    showToast({
+      className: "toast project-delete-toast",
+      message: `Deleted “${target.name}”`,
+      actionLabel: "Undo",
+      durationMs: 10000,
+      onAction: async () => {
+        await storage.set("workspace.empty", false);
+        await storage.projects.save(snapshot).catch(() => {});
+        if (deletedWasActive || !project) {
+          navigate(`/app/project/${encodeURIComponent(snapshot.id)}`);
+        } else {
+          if (!projects.some((item) => item.id === snapshot.id)) projects.push(snapshot);
+          renderSidebarProjects();
+        }
+      },
     });
-  }
-
-  function showUndoToast(message, onUndo) {
-    const toastRegion = document.querySelector("#toast-region");
-    if (!toastRegion) return;
-    let undone = false;
-    const toast = document.createElement("div");
-    toast.className = "toast project-delete-toast";
-    toast.textContent = message;
-    const undo = document.createElement("button");
-    undo.type = "button";
-    undo.textContent = "Undo";
-    const dismiss = () => {
-      window.clearTimeout(timer);
-      toast.remove();
-      if (!toastRegion.children.length && typeof toastRegion.hidePopover === "function") {
-        try { if (toastRegion.matches(":popover-open")) toastRegion.hidePopover(); } catch {}
-      }
-    };
-    undo.addEventListener("click", async () => {
-      if (undone) return;
-      undone = true;
-      dismiss();
-      await onUndo();
-    });
-    toast.appendChild(undo);
-    toastRegion.appendChild(toast);
-    if (typeof toastRegion.showPopover === "function") {
-      try { if (!toastRegion.matches(":popover-open")) toastRegion.showPopover(); } catch {}
-    }
-    const timer = window.setTimeout(dismiss, 10000);
   }
 
   // Every Generate affordance (header action, Ctrl+K, explorer empty state)
@@ -771,6 +747,16 @@ export async function renderWorkspace(app, projectId) {
   window.addEventListener("gooseyard:open-generate", () => openGenerateModal(), {
     signal: listenerSignal,
   });
+  window.addEventListener("gooseyard:open-stage-location", async (event) => {
+    if (!project) return;
+    if (!document.querySelector('.stage-tab[data-stage="create"]')?.classList.contains("active")) {
+      project.stage = "create";
+      await setActiveStage("create");
+    }
+    if (event.detail?.path) {
+      window.dispatchEvent(new CustomEvent("gooseyard:open-location", { detail: event.detail }));
+    }
+  }, { signal: listenerSignal });
 
   async function setActiveStage(stage) {
     document
@@ -791,7 +777,8 @@ export async function renderWorkspace(app, projectId) {
             : "Run audit";
       primaryHost.innerHTML = `<button id="mode-primary" class="button button-primary mode-primary-action-button" type="button">${primaryText}</button>`;
       primaryHost.querySelector("#mode-primary").addEventListener("click", () => {
-        if (stage === "create") {
+        if (stage !== "create") disposeCreate();
+    if (stage === "create") {
           openGenerateModal();
           return;
         }
@@ -799,6 +786,7 @@ export async function renderWorkspace(app, projectId) {
         document.querySelector(`#${targetId}`)?.click();
       });
     }
+    if (stage !== "create") disposeCreate();
     if (stage === "create") {
       await renderCreate(stageContent, project);
       return;

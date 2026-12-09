@@ -14,7 +14,7 @@ import {
 import { fileIcon, folderForPath } from "./tree.js?v=20261205-v12";
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
-import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v40";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);

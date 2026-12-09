@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1442,5 +1443,42 @@ func TestSecurityHeadersAndAllowedHostCheck(t *testing.T) {
 	server.ServeHTTP(spoofRec, spoofReq)
 	if spoofRec.Code != http.StatusForbidden {
 		t.Fatalf("expected spoofed Host CORS request to return 403, got %d", spoofRec.Code)
+	}
+}
+
+func TestServeFrontendAssetGzipAndImmutableCache(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("export const item = 'gooseyard';\n", 40)
+	if err := os.WriteFile(filepath.Join(dir, "js", "bundle.js"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	server := New(nil)
+	server.FrontendDir = dir
+
+	req := httptest.NewRequest(http.MethodGet, "/js/bundle.js?v=20261209-v43", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("expected gzip Content-Encoding, got %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Fatalf("expected immutable Cache-Control on versioned asset, got %q", got)
+	}
+	gz, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed: %v", err)
+	}
+	defer gz.Close()
+	raw, err := io.ReadAll(gz)
+	if err != nil || string(raw) != payload {
+		t.Fatalf("decoded gzip payload mismatch: err=%v len=%d", err, len(raw))
 	}
 }

@@ -22,7 +22,7 @@ import {
   getContinuationPayload,
   buildContinuationPrompt,
   discardDraft,
-} from '../frontend/js/generation-stream.js?v=20261209-v37';
+} from '../frontend/js/generation-stream.js?v=20261209-v42';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -282,7 +282,7 @@ import {
   resolveDeployPackagePath,
 } from '../frontend/js/files/model.js?v=20261205-v12';
 import { buildTree } from '../frontend/js/files/tree.js?v=20261205-v12';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261205-v12';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261209-v42';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -554,10 +554,11 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
 
   assert.equal(walletHeaderSource.includes('id = \'mainnet-banner\''), false);
   assert.equal(workspaceCss.includes('.mainnet-banner'), false);
+  const toastSource = fs.readFileSync(new URL('../frontend/js/ui/toast.js', import.meta.url), 'utf8');
   assert.match(walletHeaderSource, /gooseyard:mainnet-warning/);
-  assert.match(appSource, /id = 'mainnet-warning-popup'/);
-  assert.match(appSource, /showToastElement\(toast, 5000\)/);
-  assert.match(appSource, /toast-dismiss/);
+  assert.match(appSource, /id:\s*'mainnet-warning-popup'/);
+  assert.match(appSource, /durationMs:\s*5000/);
+  assert.match(toastSource, /toast-dismiss/);
 
   assert.equal(deploySource.includes('id="deploy-connect-wallet"'), false);
   assert.equal(deploySource.includes('id="deploy-wallet-gate"'), false);
@@ -662,7 +663,7 @@ test('all workspace panels, dividers, and boxes expose adjustable resize handles
 });
 
 test('editor tabs pack left-to-right and clicking an already-opened file switches active view', async () => {
-  const { ProjectEditor, projectTreeActive } = await import('../frontend/js/files/editor.js?v=20261207-v34');
+  const { ProjectEditor, projectTreeActive } = await import('../frontend/js/files/editor.js?v=20261209-v42');
   const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
   const editorSource = fs.readFileSync(new URL('../frontend/js/files/editor.js', import.meta.url), 'utf8');
 
@@ -880,4 +881,44 @@ test('security hardening: backendUrl rejects credentials, backup confirms extern
   assert.match(backupSource, /validateImportedBackendUrl/);
   assert.match(backupSource, /openConfirmDialog/);
   assert.match(keyVaultSource, /for \(const entry of entries\)/);
+});
+
+test('workspace disposes Monaco/create stage cleanly, caches loader, bounds console entries, and avoids per-token bar rebuilds', () => {
+  const editorSource = fs.readFileSync(new URL('../frontend/js/files/editor.js', import.meta.url), 'utf8');
+  const consoleSource = fs.readFileSync(new URL('../frontend/js/files/console.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+
+  assert.match(editorSource, /monacoLoadPromise/);
+  assert.match(editorSource, /_disposeDiffEditor/);
+  assert.match(editorSource, /prevModel\.dispose\(\)/);
+  assert.match(consoleSource, /MAX_CONSOLE_ENTRIES/);
+  assert.match(consoleSource, /_buildEntryRow/);
+  assert.match(createSource, /export function disposeCreate/);
+  assert.match(workspaceSource, /if \(stage !== "create"\) disposeCreate\(\)/);
+  assert.match(workspaceSource, /bar\.dataset\.status === draft\.status && draft\.status === "generating"/);
+});
+
+test('layout.css deduplicates prompt-modal blocks, storage avoids getAll on save, and UX polish/shared helpers are wired', () => {
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+  const storageSource = fs.readFileSync(new URL('../frontend/js/storage.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const testSource = fs.readFileSync(new URL('../frontend/js/views/test.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const appSource = fs.readFileSync(new URL('../frontend/app.js', import.meta.url), 'utf8');
+
+  const promptBackdropMatches = layoutCss.match(/^\.prompt-modal-backdrop\s*\{/gm) || [];
+  assert.equal(promptBackdropMatches.length, 1);
+
+  assert.equal(storageSource.includes("const projects = await readProjectsFromDb().catch(() => memoryGet('gooseyard:v1:projects:list') || []);"), false);
+  assert.match(createSource, /const mountPromise = editor\.mount\(\)/);
+  assert.match(createSource, /editor-boot-preview/);
+  assert.match(createSource, /revealLineInCenter/);
+  assert.match(testSource, /appendTextWithFileLinks/);
+  assert.match(testSource, /gooseyard:open-stage-location/);
+  assert.match(auditSource, /Auditing…/);
+  assert.match(settingsSource, /openConfirmDialog/);
+  assert.match(settingsSource, /openPromptDialog/);
+  assert.match(appSource, /showToast/);
 });
