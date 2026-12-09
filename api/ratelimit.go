@@ -21,7 +21,12 @@ func (s *Server) clientIP(r *http.Request) string {
 	}
 	if os.Getenv("TRUST_PROXY") == "1" {
 		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			return strings.TrimSpace(strings.Split(forwarded, ",")[0])
+			parts := strings.Split(forwarded, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if candidate := strings.TrimSpace(parts[i]); candidate != "" {
+					return candidate
+				}
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))

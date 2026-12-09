@@ -119,6 +119,10 @@ async function projectsDelete(id) {
     reportStorageError(error);
   }
   memory.delete(`gooseyard:v1:project:${id}`);
+  const cachedList = memoryGet('gooseyard:v1:projects:list');
+  if (Array.isArray(cachedList)) {
+    memory.set('gooseyard:v1:projects:list', cachedList.filter((item) => item?.id !== id));
+  }
   broadcastChange('project-delete', { id });
 }
 

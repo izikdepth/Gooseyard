@@ -63,7 +63,7 @@ export function reconcileStaleGeneration(project) {
   return true;
 }
 
-export function beginGeneration(project, requestId) {
+export function beginGeneration(project, requestId, meta = {}) {
   ensureTree(project);
   registerActiveGeneration(project, requestId);
   project.generationDraft = {
@@ -73,6 +73,10 @@ export function beginGeneration(project, requestId) {
     files: {},
     activeFile: "",
     baselineTree: JSON.stringify(project.tree),
+    prompt: typeof meta.prompt === "string" ? meta.prompt : (project.prompt || ""),
+    providerId: meta.providerId || "",
+    provider: meta.provider || "",
+    model: meta.model || "",
     error: null,
   };
   project.updatedAt = Date.now();
@@ -138,6 +142,47 @@ export function hasDraft(project) {
     return false;
   }
   return true;
+}
+
+export function getContinuationPayload(project) {
+  const draft = project?.generationDraft;
+  if (!draft || !["failed", "cancelled"].includes(draft.status)) return null;
+  const partialFiles = draft.files && typeof draft.files === "object" ? { ...draft.files } : {};
+  const raw = typeof draft.raw === "string" ? draft.raw : "";
+  const prompt = String(draft.prompt || project?.prompt || "").trim();
+  if (!Object.keys(partialFiles).length && !raw.trim() && !prompt) return null;
+  return {
+    requestId: draft.requestId || "",
+    status: draft.status,
+    prompt,
+    providerId: draft.providerId || "",
+    provider: draft.provider || "",
+    model: draft.model || "",
+    activeFile: draft.activeFile || "",
+    partialFiles,
+    rawTail: raw.length > 2400 ? raw.slice(-2400) : raw,
+  };
+}
+
+export function buildContinuationPrompt({ prompt = "", partialFiles = {}, activeFile = "", rawTail = "" } = {}) {
+  const entries = Object.entries(partialFiles || {}).filter(
+    ([path, content]) => path && typeof content === "string" && content.trim().length > 0,
+  );
+  const parts = [
+    "Continue and complete the previous interrupted Gno contract generation from where the prior provider stopped.",
+  ];
+  if (String(prompt || "").trim()) {
+    parts.push(`Original goal:\n${String(prompt).trim()}`);
+  }
+  if (entries.length) {
+    parts.push(
+      `Partially generated files are supplied in the edit context (${entries.map(([path]) => path).join(", ")}). Keep any complete sections intact, finish incomplete logic or files${activeFile ? ` (especially ${activeFile})` : ""}, add any missing tests or gnomod.toml, and return complete valid file contents via JSON operations.`,
+    );
+  }
+  if (String(rawTail || "").trim()) {
+    parts.push(`Previous stream stopped near:\n${String(rawTail).trim().slice(-1200)}`);
+  }
+  return parts.join("\n\n");
 }
 
 export function assertSavedCode(project, action = "Test, review, or deploy") {
@@ -236,13 +281,13 @@ function stripFence(text) {
   return text.trim().replace(/^```(?:gno|json|text)?\s*/i, "").replace(/```\s*$/i, "").trim();
 }
 
-export async function saveDraftAtomically(project, operations, requestId = null) {
+export async function saveDraftAtomically(project, operations, requestId = null, options = {}) {
   ensureTree(project);
   const draft = project.generationDraft;
   if (draft && requestId && draft.requestId && draft.requestId !== requestId) {
     throw new Error("Ignored stale generation result because a newer request is active.");
   }
-  if (draft?.status === "cancelled") {
+  if (!options?.allowPartial && draft?.status === "cancelled") {
     throw new Error("Generation was cancelled and will not overwrite saved files.");
   }
   if (!Array.isArray(operations) || operations.length === 0) {

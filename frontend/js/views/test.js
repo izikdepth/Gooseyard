@@ -1,9 +1,26 @@
-import { testContract, buildContract } from "../api.js?v=20261205-v12";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
+import { testContract, buildContract } from "../api.js?v=20261209-v41";
+import { assertSavedCode } from "../generation-stream.js?v=20261209-v37";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, syncLegacySource } from "../files/model.js?v=20261205-v12";
+import { openFixReview } from "../fix-review.js?v=20261209-v41";
+import { ensureTree, packageDirectories, contractFiles, testSuiteFiles, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261205-v12";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+
+function resolveFailingFile(project, text, directory) {
+  const files = project?.tree?.files || [];
+  if (!files.length) return null;
+  const raw = String(text || "");
+  const matches = [...raw.matchAll(/(?:^|[\s(:])([A-Za-z0-9_./-]+\.gno):(\d+)/gm)];
+  for (const match of matches) {
+    const ref = match[1].replace(/^\.\//, "");
+    const direct = directory ? `${directory}/${ref}` : ref;
+    const found =
+      files.find((f) => f.path === ref || f.path === direct) ||
+      files.find((f) => f.path.endsWith(`/${ref}`) || f.path.split("/").pop() === ref.split("/").pop());
+    if (found) return found;
+  }
+  return contractFiles(project, directory)[0] || primaryContractFile(project) || files[0];
+}
 
 function makeTextElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -241,6 +258,37 @@ export function renderTest(container, project) {
       makeTextElement("p", "", summaryText),
     );
     resultRow.append(icon, copy);
+    if (!passed) {
+      const fixButton = document.createElement("button");
+      fixButton.type = "button";
+      fixButton.className = "button button-secondary button-small test-fix-action";
+      fixButton.textContent = "Fix with AI";
+      fixButton.addEventListener("click", () => {
+        const failureSummary = [
+          isBuild ? "Gno build failure" : "Gno test failure",
+          result.command ? `Command: ${result.command}` : "",
+          result.output || "",
+          result.error || "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const targetFile = resolveFailingFile(
+          project,
+          `${result.output || ""}\n${result.error || ""}`,
+          selectedPackageDir(),
+        );
+        openFixReview({
+          project,
+          file: targetFile,
+          testFailure: failureSummary,
+          onApplied: () => {
+            statusText.textContent = "Fix applied — re-run";
+            statusText.className = "status-text neutral";
+          },
+        });
+      });
+      resultRow.append(fixButton);
+    }
     results.appendChild(resultRow);
 
     const details = document.createElement("dl");

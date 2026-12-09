@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { getBackendBaseUrl } from '../frontend/js/config/backend.js?v=20261205-v13';
+import { getBackendBaseUrl } from '../frontend/js/config/backend.js?v=20261209-v41';
 import {
   packageDirectories,
   packageFiles,
@@ -19,7 +19,10 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js?v=20261205-v12';
+  getContinuationPayload,
+  buildContinuationPrompt,
+  discardDraft,
+} from '../frontend/js/generation-stream.js?v=20261209-v37';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -30,7 +33,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261205-v12';
+} from '../frontend/js/providers.js?v=20261209-v40';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -713,4 +716,168 @@ test('workspace and settings routes are blocked on mobile devices and narrow vie
   assert.match(appSource, /renderMobileUnavailable\(app\)/);
   assert.match(appSource, /Not available on mobile/);
   assert.match(workspaceCss, /\.mobile-guard-page/);
+});
+
+test('interrupted generation retains continuation payload and supports provider switching', () => {
+  const project = {
+    id: 'cont-1',
+    name: 'Counter',
+    prompt: 'Create a counter realm with tests',
+    tree: { files: [{ path: 'counter/gnomod.toml', content: 'gno = "0.9"\n', modified: false }], folders: ['counter'], expandedFolders: ['counter'] },
+    openTabs: [],
+    history: [],
+  };
+  beginGeneration(project, 'req-a', {
+    prompt: 'Create a counter realm with tests',
+    providerId: 'prov-claude',
+    provider: 'claude',
+    model: 'claude-sonnet',
+  });
+  appendDraft(project, {
+    requestId: 'req-a',
+    text: '{"summary":"Partial","operations":[{"op":"create","path":"counter/counter.gno","content":"package counter\\nfunc Inc() {',
+  });
+  setGenerationState(project, 'failed', { code: 'timeout', message: 'Timed out' }, 'req-a');
+
+  const payload = getContinuationPayload(project);
+  assert.ok(payload);
+  assert.equal(payload.providerId, 'prov-claude');
+  assert.equal(payload.provider, 'claude');
+  assert.equal(payload.model, 'claude-sonnet');
+  assert.equal(payload.prompt, 'Create a counter realm with tests');
+  assert.equal(payload.partialFiles['counter/counter.gno'], 'package counter\nfunc Inc() {');
+
+  const continuationPrompt = buildContinuationPrompt(payload);
+  assert.match(continuationPrompt, /Continue and complete the previous interrupted Gno contract generation/);
+  assert.match(continuationPrompt, /Create a counter realm with tests/);
+  assert.match(continuationPrompt, /counter\/counter\.gno/);
+
+  discardDraft(project);
+  assert.equal(getContinuationPayload(project), null);
+
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  assert.match(workspaceSource, /generation-provider-select/);
+  assert.match(workspaceSource, /gooseyard:continue-generation/);
+  assert.match(workspaceSource, /allowPartial:\s*true/);
+  assert.match(createSource, /gooseyard:continue-generation/);
+  assert.match(createSource, /buildContinuationPrompt/);
+});
+
+test('fix-review supports provider switching, custom instructions, regenerate, and failing test triggers', () => {
+  const fixReviewSource = fs.readFileSync(new URL('../frontend/js/fix-review.js', import.meta.url), 'utf8');
+  const apiSource = fs.readFileSync(new URL('../frontend/js/api.js', import.meta.url), 'utf8');
+  const testViewSource = fs.readFileSync(new URL('../frontend/js/views/test.js', import.meta.url), 'utf8');
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+
+  assert.match(fixReviewSource, /createElement\(['"]dialog['"]\)/);
+  assert.match(fixReviewSource, /\.showModal\(\)/);
+  assert.match(fixReviewSource, /dialog\.fix-review-dialog|fix-review-dialog/);
+  assert.match(fixReviewSource, /#fix-provider|id="fix-provider"/);
+  assert.match(fixReviewSource, /#fix-model|id="fix-model"/);
+  assert.match(fixReviewSource, /#fix-instruction|id="fix-instruction"/);
+  assert.match(fixReviewSource, /#regenerate-fix|id="regenerate-fix"/);
+  assert.match(apiSource, /instruction:\s*payload\.instruction/);
+  assert.match(testViewSource, /resolveFailingFile/);
+  assert.match(testViewSource, /openFixReview/);
+  assert.match(testViewSource, /test-fix-action/);
+  assert.match(layoutCss, /dialog\.fix-review-dialog:modal/);
+  assert.match(layoutCss, /dialog\.fix-review-dialog::backdrop/);
+});
+
+test('all frontend JavaScript files pass ES module syntax check', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const path = await import('node:path');
+  const root = path.default.resolve(new URL('../frontend', import.meta.url).pathname);
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.default.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(root);
+  assert.ok(files.length > 0);
+  for (const file of files) {
+    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+  }
+});
+
+test('audit and test error states render as compact non-stretching cards', () => {
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+  assert.match(workspaceCss, /\.audit-results\.error-state\s*\{\s*flex:\s*0 0 auto;\s*min-height:\s*0;/);
+  assert.match(workspaceCss, /\.test-results\.error-state\s*\{\s*height:\s*auto;\s*min-height:\s*0;/);
+});
+
+test('custom dialog modals replace native confirm and prompt, and project deletion updates local state immediately', async () => {
+  const { removeProjectFromList } = await import('../frontend/js/state.js?v=20261209-v39');
+  const confirmDialogSource = fs.readFileSync(new URL('../frontend/js/ui/confirm-dialog.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const explorerSource = fs.readFileSync(new URL('../frontend/js/files/explorer.js', import.meta.url), 'utf8');
+  const deploySource = fs.readFileSync(new URL('../frontend/js/views/deploy.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+
+  for (const src of [workspaceSource, explorerSource, deploySource, auditSource]) {
+    assert.equal(/\bwindow\.(confirm|prompt|alert)\s*\(/.test(src), false);
+  }
+  assert.match(confirmDialogSource, /createElement\(['"]dialog['"]\)/);
+  assert.match(confirmDialogSource, /\.showModal\(\)/);
+  assert.match(confirmDialogSource, /cancelBtn\.autofocus\s*=\s*true/);
+  assert.match(workspaceSource, /openConfirmDialog/);
+  assert.match(workspaceSource, /renderEmptyWorkspace/);
+  assert.match(workspaceSource, /removeProjectFromList/);
+  assert.match(explorerSource, /openConfirmDialog/);
+  assert.match(deploySource, /openConfirmDialog/);
+  assert.match(auditSource, /openPromptDialog/);
+
+  const p1 = { id: 'p1', name: 'One' };
+  const p2 = { id: 'p2', name: 'Two' };
+  const nonActive = removeProjectFromList([p1, p2], 'p2', 'p1');
+  assert.deepEqual(nonActive.remaining.map((p) => p.id), ['p1']);
+  assert.equal(nonActive.deletedWasActive, false);
+  assert.equal(nonActive.nextActiveProject?.id, 'p1');
+
+  const activeSwitch = removeProjectFromList([p1, p2], 'p1', 'p1');
+  assert.deepEqual(activeSwitch.remaining.map((p) => p.id), ['p2']);
+  assert.equal(activeSwitch.deletedWasActive, true);
+  assert.equal(activeSwitch.nextActiveProject?.id, 'p2');
+
+  const lastDeleted = removeProjectFromList([p1], 'p1', 'p1');
+  assert.deepEqual(lastDeleted.remaining, []);
+  assert.equal(lastDeleted.deletedWasActive, true);
+  assert.equal(lastDeleted.nextActiveProject, null);
+});
+
+test('security hardening: backendUrl rejects credentials, backup confirms external backends, audit supports multi-file without raw HTML interpolation, and vault checks all entries', () => {
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevDoc = globalThis.document;
+  try {
+    globalThis.localStorage = { getItem: () => null };
+    globalThis.document = { querySelector: () => null };
+    globalThis.window = {
+      location: { protocol: 'https:', hostname: 'frontend.up.railway.app', port: '', search: '?backend=https://user:pass@evil.example/' },
+    };
+    assert.equal(getBackendBaseUrl(), '');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+    globalThis.document = prevDoc;
+  }
+
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const backupSource = fs.readFileSync(new URL('../frontend/js/backup.js', import.meta.url), 'utf8');
+  const keyVaultSource = fs.readFileSync(new URL('../frontend/js/key-vault.js', import.meta.url), 'utf8');
+
+  assert.equal(auditSource.includes('${auditedLabel}'), false);
+  assert.match(auditSource, /id="audit-file"/);
+  assert.equal(workspaceSource.includes('stageContent.innerHTML = `<div class="stage-placeholder">'), false);
+  assert.equal(settingsSource.includes('${options.cancelText'), false);
+  assert.equal(settingsSource.includes('${options.placeholder'), false);
+  assert.match(backupSource, /validateImportedBackendUrl/);
+  assert.match(backupSource, /openConfirmDialog/);
+  assert.match(keyVaultSource, /for \(const entry of entries\)/);
 });

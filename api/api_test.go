@@ -578,6 +578,24 @@ func TestFixEndpointRejectsMissingSource(t *testing.T) {
 	}
 }
 
+func TestFixEndpointPassesCustomInstruction(t *testing.T) {
+	var seenPrompt string
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		seenPrompt = req.Prompt
+		return Response{Message: `{"summary":"Removed unused import","operations":[{"op":"update","path":"counter/counter.gno","content":"package counter\nfunc Inc() {}","reason":"pruned unused import"}]}`}, nil
+	})
+	payload := `{"path":"counter/counter.gno","source":"package counter\nimport \"std\"\nfunc Inc() {}","provider":"openai","model":"gpt-4o","api_key":"fake","test_failure":"counter.gno:2:8: imported and not used","instruction":"Keep Inc signature untouched and remove only unused std import."}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(seenPrompt, "Keep Inc signature untouched") || !strings.Contains(seenPrompt, "counter.gno:2:8") {
+		t.Fatalf("fix prompt missing instruction or test_failure: %s", seenPrompt)
+	}
+}
+
 func TestGenerateProviderTimeoutMapping(t *testing.T) {
 	server := New(func (ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
 	previous := os.Getenv("GOOSEYARD_GENERATE_TIMEOUT_SECONDS")
@@ -1366,5 +1384,63 @@ func TestCounter(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(warnings, "\n"), "Removed unused import") {
 		t.Fatalf("expected unused-import pruning warning, got %#v", warnings)
+	}
+}
+
+func TestGenerationRateLimiterStripsEphemeralPort(t *testing.T) {
+	t.Setenv("GOOSEYARD_GENERATE_RATE_LIMIT", "1")
+	t.Setenv("GOOSEYARD_GENERATE_RATE_WINDOW_SECONDS", "60")
+	t.Setenv("TRUST_PROXY", "0")
+
+	server := New(nil)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
+	req1.RemoteAddr = "203.0.113.5:41001"
+	if !server.allowGenerationRequest(req1) {
+		t.Fatal("first generation request should be allowed")
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/contracts/generate", nil)
+	req2.RemoteAddr = "203.0.113.5:41002"
+	if server.allowGenerationRequest(req2) {
+		t.Fatal("second request from same IP with different source port must be rate-limited")
+	}
+
+	t.Setenv("TRUST_PROXY", "1")
+	proxyReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	proxyReq.Header.Set("X-Forwarded-For", "198.51.100.99, 192.0.2.44")
+	if got := server.clientIP(proxyReq); got != "192.0.2.44" {
+		t.Fatalf("expected rightmost proxy hop 192.0.2.44, got %q", got)
+	}
+}
+
+func TestSecurityHeadersAndAllowedHostCheck(t *testing.T) {
+	t.Setenv("ALLOWED_HOSTS", "gooseyard.up.railway.app")
+	server := New(nil)
+
+	okReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	okReq.Host = "gooseyard.up.railway.app"
+	okReq.Header.Set("Origin", "https://gooseyard.up.railway.app")
+	okRec := httptest.NewRecorder()
+	server.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected allowed host 200, got %d", okRec.Code)
+	}
+	if got := okRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("missing nosniff header: %q", got)
+	}
+	if got := okRec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("missing X-Frame-Options DENY header: %q", got)
+	}
+	if !strings.Contains(okRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("missing frame-ancestors 'none' header: %q", okRec.Header().Get("Content-Security-Policy"))
+	}
+
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	spoofReq.Host = "evil.example.com"
+	spoofReq.Header.Set("Origin", "https://evil.example.com")
+	spoofRec := httptest.NewRecorder()
+	server.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("expected spoofed Host CORS request to return 403, got %d", spoofRec.Code)
 	}
 }

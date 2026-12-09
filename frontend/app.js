@@ -103,12 +103,17 @@ async function renderRoute() {
       activeWorkspaceGuard = acquireTabGuard();
     }
     const openWorkspace = () => {
-      if (pattern === 'app') {
-        import('./js/views/workspace.js?v=20261207-v34').then(({ renderWorkspace }) => renderWorkspace(app));
-      } else {
-        const projectId = decodeURIComponent(route.split('/').pop());
-        import('./js/views/workspace.js?v=20261207-v34').then(({ renderWorkspace }) => renderWorkspace(app, projectId));
-      }
+      const target =
+        pattern === 'app'
+          ? import('./js/views/workspace.js?v=20261209-v41').then(({ renderWorkspace }) => renderWorkspace(app))
+          : import('./js/views/workspace.js?v=20261209-v41').then(({ renderWorkspace }) => {
+              const projectId = decodeURIComponent(route.split('/').pop());
+              return renderWorkspace(app, projectId);
+            });
+      target.catch((err) => {
+        console.error('Failed to load workspace view:', err);
+        app.innerHTML = '<main class="empty-page" role="alert"><h1>Unable to load workspace</h1><p>Please reload the page or check the browser console for details.</p><a class="button button-primary" href="#/">Return home</a></main>';
+      });
     };
     if (!activeWorkspaceGuard.allowed) {
       renderTabLimitGuard(app, activeWorkspaceGuard, () => {
@@ -122,7 +127,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261207-v19').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js?v=20261209-v41').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }

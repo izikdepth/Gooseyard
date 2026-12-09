@@ -1,10 +1,11 @@
-import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js?v=20261207-v17";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
+import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js?v=20261209-v41";
+import { assertSavedCode } from "../generation-stream.js?v=20261209-v37";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
 import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v40";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -556,9 +557,13 @@ export function renderDeploy(container, project) {
         `${criticalFindings.length} critical audit finding${criticalFindings.length > 1 ? "s" : ""} open`,
       );
     if (preflightProblems.length) {
-      const proceed = window.confirm(
-        `Pre-flight checks failed: ${preflightProblems.join(" and ")}. Deploy anyway?`,
-      );
+      const proceed = await openConfirmDialog({
+        title: "Pre-flight checks failed",
+        message: `Pre-flight checks failed: ${preflightProblems.join(" and ")}. Deploy anyway?`,
+        confirmLabel: "Deploy anyway",
+        cancelLabel: "Cancel",
+        tone: "primary",
+      });
       if (!proceed) {
         showDeployError(
           `Deployment stopped: ${preflightProblems.join(" and ")}. Fix the issues or choose to continue.`,

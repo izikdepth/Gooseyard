@@ -14,6 +14,7 @@ import {
 import { fileIcon, folderForPath } from "./tree.js?v=20261205-v12";
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v40";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);
@@ -517,7 +518,14 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   async function deleteTarget(path, folder) {
-    if (!window.confirm(`Delete ${path}?`)) return;
+    const confirmed = await openConfirmDialog({
+      title: folder ? "Delete folder" : "Delete file",
+      message: `Delete ${path}? You can undo from the notification immediately after deleting.`,
+      confirmLabel: "Delete",
+      cancelLabel: "Cancel",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     const snapshot = JSON.stringify(project.tree);
     const tabsSnapshot = JSON.stringify(project.openTabs || []);
     const ok = await commit("Deleted", () => deletePath(project, path));

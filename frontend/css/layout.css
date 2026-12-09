@@ -2525,3 +2525,232 @@ dialog.settings-drawer[open]:where(:not([data-closing]))::backdrop {
     padding: 14px;
   }
 }
+
+.generation-continue-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.generation-continue-controls .form-control {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.generation-provider-select {
+  max-width: 170px;
+}
+.generation-model-input {
+  width: 150px;
+}
+.generation-key-input {
+  width: 140px;
+}
+
+.test-fix-action {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+dialog.fix-review-dialog,
+dialog.confirm-dialog {
+  position: fixed;
+  z-index: 155;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: 0 24px 80px var(--shadow-dialog);
+}
+dialog.fix-review-dialog {
+  width: min(960px, calc(100vw - 32px));
+  max-width: 960px;
+  max-height: 88dvh;
+}
+dialog.confirm-dialog {
+  z-index: 160;
+  width: min(440px, calc(100vw - 32px));
+  max-width: 440px;
+  max-height: 85dvh;
+}
+dialog.fix-review-dialog:modal,
+dialog.confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.fix-review-dialog::backdrop,
+dialog.confirm-dialog::backdrop {
+  background: var(--shadow-overlay);
+  backdrop-filter: blur(5px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.fix-review {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: 100%;
+  height: min(86dvh, 760px);
+  max-height: 88dvh;
+}
+.fix-review-header,
+.confirm-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--color-border);
+}
+.fix-review-header h1,
+.confirm-dialog-header h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.fix-review-subtitle {
+  margin: 3px 0 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+.fix-review-toolbar {
+  display: grid;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--color-border);
+  background: rgba(255, 255, 255, 0.015);
+}
+.fix-review-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+.fix-review-toolbar .form-control {
+  min-height: 34px;
+  height: 34px;
+  font-size: 12px;
+}
+.fix-instruction-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+.fix-instruction-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fix-optional {
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+.fix-review-status {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.fix-review-status.running { color: #b9b2ff; }
+.fix-review-status.success { color: var(--green, #4cc38a); }
+.fix-review-status.error { color: #e28585; }
+.diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 18px;
+  min-height: 0;
+  overflow: hidden;
+}
+.diff-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.diff-pane label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.diff-pane textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.diff-pane textarea:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.fix-review-actions,
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--color-border);
+}
+@media (max-width: 760px) {
+  dialog.fix-review-dialog {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .fix-review {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+  .diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.confirm-dialog-card {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 100%;
+  margin: 0;
+}
+.confirm-dialog-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  overflow-y: auto;
+}
+.confirm-dialog-message {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.confirm-dialog-error {
+  margin: 6px 0 0;
+  color: #f09c9c;
+  font-size: 12px;
+}
+.button-danger {
+  background: rgba(239, 133, 133, 0.14);
+  border: 1px solid rgba(239, 133, 133, 0.38);
+  color: #f4b2b2;
+}
+.button-danger:hover {
+  background: rgba(239, 133, 133, 0.22);
+  border-color: rgba(239, 133, 133, 0.55);
+  color: #ffd0d0;
+}

@@ -1209,14 +1209,7 @@ func (s *Server) allowGenerationRequest(r *http.Request) bool {
 	if windowSeconds < 1 {
 		windowSeconds = 60
 	}
-	// RemoteAddr is the only trustworthy identity unless the operator
-	// explicitly enables proxy header trust.
-	ip := r.RemoteAddr
-	if os.Getenv("TRUST_PROXY") == "1" {
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			ip = strings.TrimSpace(strings.Split(forwarded, ",")[0])
-		}
-	}
+	ip := s.clientIP(r)
 	s.generateMu.Lock()
 	defer s.generateMu.Unlock()
 	if s.generateHits == nil {

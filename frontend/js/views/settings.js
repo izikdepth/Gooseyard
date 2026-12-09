@@ -4,9 +4,9 @@ import { renderBrandLogo } from '../tab-guard.js';
 import { icon } from '../icons.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js?v=20261205-v12';
-import * as backup from '../backup.js';
-import * as keyVault from '../key-vault.js';
+import * as providers from '../providers.js?v=20261209-v41';
+import * as backup from '../backup.js?v=20261209-v41';
+import * as keyVault from '../key-vault.js?v=20261209-v41';
 
 let saveTimer = null;
 let saveFadeTimer = null;
@@ -1038,7 +1038,9 @@ function openConfirmation(options) {
   modal.className = 'settings-dialog settings-confirm-dialog';
   modal.setAttribute('aria-labelledby', 'settings-confirm-title');
   modal.setAttribute('closedby', 'any');
-  modal.innerHTML = `<h1 id="settings-confirm-title"></h1><p></p><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button" autofocus>${options.cancelText || 'Cancel'}</button><button class="button ${options.danger ? 'button-danger' : 'button-primary'} confirm-action" type="button">${options.confirmText || 'Confirm'}</button></div>`;
+  modal.innerHTML = `<h1 id="settings-confirm-title"></h1><p></p><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button" autofocus></button><button class="button ${options.danger ? 'button-danger' : 'button-primary'} confirm-action" type="button"></button></div>`;
+  modal.querySelector('.cancel-confirm').textContent = options.cancelText || 'Cancel';
+  modal.querySelector('.confirm-action').textContent = options.confirmText || 'Confirm';
   modal.querySelector('#settings-confirm-title').textContent = options.title;
   modal.querySelector('p').textContent = options.text;
   document.body.appendChild(modal);
@@ -1073,7 +1075,9 @@ function openTextConfirmation(options) {
   modal.className = 'settings-dialog settings-confirm-dialog';
   modal.setAttribute('aria-labelledby', 'settings-text-title');
   modal.setAttribute('closedby', 'any');
-  modal.innerHTML = `<h1 id="settings-text-title"></h1><p></p><form method="dialog"><label class="settings-confirm-input"><span>${options.placeholder || 'Confirmation'}</span><input type="${options.password ? 'password' : 'text'}" autocomplete="off" autofocus /></label><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">Cancel</button><button class="button button-danger confirm-action" type="submit">${options.confirmText || 'Delete'}</button></div></form>`;
+  modal.innerHTML = `<h1 id="settings-text-title"></h1><p></p><form method="dialog"><label class="settings-confirm-input"><span></span><input type="${options.password ? 'password' : 'text'}" autocomplete="off" autofocus /></label><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">Cancel</button><button class="button button-danger confirm-action" type="submit"></button></div></form>`;
+  modal.querySelector('.settings-confirm-input span').textContent = options.placeholder || 'Confirmation';
+  modal.querySelector('.confirm-action').textContent = options.confirmText || 'Delete';
   modal.querySelector('#settings-text-title').textContent = options.title;
   modal.querySelector('p').textContent = options.text;
   const form = modal.querySelector('form');

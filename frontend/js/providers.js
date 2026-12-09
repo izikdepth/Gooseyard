@@ -92,7 +92,7 @@ export async function getKey(id) {
     const mode = await storage.get(MODE_KEY, "session");
     const protection = await storage.get("providers.protection", "session");
     if (mode === "passphrase" || protection === "passphrase") {
-      const { loadEncryptedKey } = await import("./key-vault.js");
+      const { loadEncryptedKey } = await import("./key-vault.js?v=20261209-v41");
       const vaultKey = await loadEncryptedKey(id);
       if (vaultKey) {
         sessionKeys.set(id, vaultKey);
@@ -138,4 +138,81 @@ export function maskKey(apiKey) {
   if (!apiKey) return "";
   if (apiKey.length <= 8) return "••••••••";
   return `${apiKey.slice(0, 3)}-...${apiKey.slice(-4)}`;
+}
+
+// Populates a provider <select>, syncs a model input + optional session key input,
+// and returns { refresh(), readSelection() } for modal/bar pickers.
+export async function bindProviderPicker({
+  selectEl,
+  modelInput,
+  keyInput,
+  keyContainer = keyInput,
+  preferredId = "",
+  preferredModel = "",
+  isAlive = () => true,
+  onEmpty = () => {},
+} = {}) {
+  let savedList = [];
+  const syncSelection = async () => {
+    const chosen = savedList.find((p) => p.id === selectEl.value) || savedList[0];
+    if (!chosen) return null;
+    if (modelInput) {
+      modelInput.value = chosen.id === preferredId && preferredModel ? preferredModel : chosen.modelId || "";
+    }
+    const savedKey = await getKey(chosen.id);
+    if (!isAlive()) return chosen;
+    if (keyContainer) keyContainer.hidden = Boolean(savedKey || isKeyOptionalProvider(chosen.kind));
+    return chosen;
+  };
+  const refresh = async () => {
+    const [items, active] = await Promise.all([list(), getActive()]);
+    if (!isAlive()) return [];
+    savedList = items;
+    selectEl.replaceChildren();
+    if (!savedList.length) {
+      selectEl.disabled = true;
+      if (modelInput) modelInput.disabled = true;
+      if (keyContainer) keyContainer.hidden = true;
+      onEmpty();
+      return savedList;
+    }
+    selectEl.disabled = false;
+    if (modelInput) modelInput.disabled = false;
+    const prevId = selectEl.value;
+    for (const item of savedList) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      const kindLabel = PROVIDER_PRESETS[item.kind]?.label || item.kind;
+      opt.textContent = item.label && item.label !== kindLabel ? `${item.label} (${kindLabel})` : kindLabel;
+      selectEl.append(opt);
+    }
+    const target =
+      savedList.find((p) => p.id === (prevId || preferredId)) ||
+      active ||
+      savedList[0];
+    selectEl.value = target.id;
+    await syncSelection();
+    return savedList;
+  };
+  selectEl.addEventListener("change", () => {
+    syncSelection().catch(() => {});
+  });
+  await refresh();
+  return {
+    refresh,
+    hasProviders: () => savedList.length > 0,
+    async resolveCredentials() {
+      const chosen = savedList.find((p) => p.id === selectEl.value) || savedList[0];
+      if (!chosen) return null;
+      const storedKey = await getKey(chosen.id);
+      const sessionKey = keyContainer && !keyContainer.hidden ? keyInput?.value.trim() || "" : "";
+      return {
+        providerId: chosen.id,
+        provider: chosen.kind,
+        model: modelInput?.value.trim() || chosen.modelId || "",
+        apiKey: sessionKey || storedKey || "",
+        needsKey: !storedKey && !sessionKey && !isKeyOptionalProvider(chosen.kind),
+      };
+    },
+  };
 }

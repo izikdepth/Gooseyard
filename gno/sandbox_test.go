@@ -390,3 +390,16 @@ func TestWrapCommandWithRlimitsAndRequireCgroup(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFilesRejectsRelativeTraversal(t *testing.T) {
+	t.Setenv("GNO_WORKDIR", t.TempDir())
+	for _, bad := range []string{"../escape.gno", "../../outside/realm.gno", "sub/../../outside.gno", "/abs.gno", "."} {
+		dir, err := writeFiles("demo", []ProjectFile{{Name: bad, Body: "package demo"}})
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		if err == nil || !strings.Contains(err.Error(), "invalid project file name") {
+			t.Fatalf("writeFiles(%q) should fail traversal guard, got dir=%q err=%v", bad, dir, err)
+		}
+	}
+}
