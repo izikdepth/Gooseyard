@@ -586,7 +586,7 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   assert.match(deploySource, /deployButton\.disabled = deployingInFlight/);
   assert.match(workspaceCss, /\.deploy-button\s*\{\s*width:auto/);
   assert.match(workspaceCss, /\.deploy-result\s*\{\s*flex:0 0 auto/);
-  assert.match(workspaceCss, /\.deploy-result\.error-state\s*\{[^}]*border-radius:8px/);
+  assert.match(workspaceCss, /\.deploy-result\.error-state\s*\{[^}]*border-radius:10px/);
 
   // Wallet caches connected address and chain across refreshes.
   assert.match(walletSource, /STORAGE_CACHED_ADDRESS/);
@@ -599,7 +599,7 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   globalThis.localStorage = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
   globalThis.window = { localStorage: globalThis.localStorage, addEventListener() {}, dispatchEvent() {} };
   try {
-    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js?v=20261207-v19');
+    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js?v=20261209-v43');
     const encoded = Buffer.from('"1250000ugnot"', 'utf8').toString('base64');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: encoded } } } }), '1.25 GNOT');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: null, Error: null } } } }), '0 GNOT');
@@ -807,8 +807,8 @@ test('all frontend JavaScript files pass ES module syntax check', async () => {
 
 test('audit and test error states render as compact non-stretching cards', () => {
   const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
-  assert.match(workspaceCss, /\.audit-results\.error-state\s*\{\s*flex:\s*0 0 auto;\s*min-height:\s*0;/);
-  assert.match(workspaceCss, /\.test-results\.error-state\s*\{\s*height:\s*auto;\s*min-height:\s*0;/);
+  assert.match(workspaceCss, /\.audit-results\.error-state[\s\S]*flex:\s*0 0 auto;\s*min-height:\s*0;\s*height:\s*auto;/);
+  assert.match(workspaceCss, /\.backend-failure-inline\s*\{/);
 });
 
 test('custom dialog modals replace native confirm and prompt, and project deletion updates local state immediately', async () => {

@@ -340,7 +340,7 @@ export function renderDeploy(container, project) {
   });
 
   deployButton.addEventListener("click", () => {
-    try { assertSavedCode(project, "Deployment"); } catch (error) { result.className = "deploy-result error-state"; result.textContent = error.message; return; }
+    try { assertSavedCode(project, "Deployment"); } catch (error) { showDeployError(error.message); return; }
     queueDeployment();
   });
 
