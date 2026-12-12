@@ -922,3 +922,182 @@ test('layout.css deduplicates prompt-modal blocks, storage avoids getAll on save
   assert.match(settingsSource, /openPromptDialog/);
   assert.match(appSource, /showToast/);
 });
+
+test('openSettingsDrawer and renderSettings mount cleanly with all helpers wired', async () => {
+  const prevWindow = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevDialog = globalThis.HTMLDialogElement;
+  const prevCustomEvent = globalThis.CustomEvent;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevIndexedDB = globalThis.indexedDB;
+
+  const memLocal = new Map();
+  const memSession = new Map();
+  const makeStore = (m) => ({
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  });
+
+  function makeEl(tag = 'div') {
+    const attrs = new Map();
+    const children = [];
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      className: '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      open: false,
+      returnValue: '',
+      textContent: '',
+      _html: '',
+      isConnected: true,
+      dataset: {},
+      style: { cssText: '' },
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') this.id = String(v);
+      },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k === 'open') this.open = false;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      append(...nodes) { children.push(...nodes); },
+      appendChild(node) { children.push(node); return node; },
+      replaceChildren(...nodes) { children.splice(0, children.length, ...nodes); },
+      remove() {
+        this.isConnected = false;
+        const idx = childrenByBody.indexOf(this);
+        if (idx >= 0) childrenByBody.splice(idx, 1);
+      },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      focus() { el._focused = true; },
+      scrollIntoView() {},
+      querySelector(sel) {
+        if (sel === '#settings-drawer') {
+          return childrenByBody.find((node) => node.id === 'settings-drawer') || null;
+        }
+        const m = sel.match(/^#([A-Za-z0-9_-]+)$/);
+        if (m) {
+          const targetId = m[1];
+          const found = byId.get(targetId);
+          if (found) return found;
+          const node = makeEl('div');
+          node.id = targetId;
+          byId.set(targetId, node);
+          return node;
+        }
+        return null;
+      },
+      querySelectorAll() { return []; },
+      get innerHTML() { return this._html; },
+      set innerHTML(v) {
+        this._html = String(v);
+        for (const match of this._html.matchAll(/id="([^"]+)"/g)) {
+          if (!byId.has(match[1])) {
+            const stub = makeEl('div');
+            stub.id = match[1];
+            byId.set(match[1], stub);
+          }
+        }
+      },
+    };
+    return el;
+  }
+
+  const byId = new Map();
+  const childrenByBody = [];
+  const docEl = makeEl('body');
+  docEl.appendChild = (node) => {
+    node.isConnected = true;
+    childrenByBody.push(node);
+    if (node.id) byId.set(node.id, node);
+    return node;
+  };
+
+  try {
+    globalThis.indexedDB = undefined;
+    globalThis.localStorage = makeStore(memLocal);
+    globalThis.sessionStorage = makeStore(memSession);
+    globalThis.HTMLDialogElement = class { constructor() {} };
+    globalThis.CustomEvent = class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+    globalThis.getComputedStyle = () => ({ display: 'none' });
+    globalThis.document = {
+      body: docEl,
+      addEventListener() {},
+      removeEventListener() {},
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
+      querySelector: (sel) => docEl.querySelector(sel),
+      querySelectorAll: () => [],
+    };
+    globalThis.window = {
+      localStorage: globalThis.localStorage,
+      sessionStorage: globalThis.sessionStorage,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+    };
+
+    const { openSettingsDrawer, renderSettings } = await import('../frontend/js/views/settings.js');
+    const providersMod = await import('../frontend/js/providers.js');
+
+    const trigger = makeEl('button');
+    await openSettingsDrawer({ section: 'providers', trigger });
+    const drawer = byId.get('settings-drawer');
+    assert.ok(drawer);
+    assert.equal(drawer.open, true);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(byId.get('add-provider')?._focused, true);
+
+    byId.get('add-provider')._focused = false;
+    await openSettingsDrawer('providers');
+    assert.equal(byId.get('add-provider')?._focused, true);
+
+    const app = makeEl('div');
+    await renderSettings(app);
+    assert.match(app.innerHTML, /class="settings-page"/);
+
+    // Verify provider priority ranking and failover payload builder remain intact.
+    const ds = await providersMod.saveProvider({ kind: 'deepseek', label: 'Primary DS', modelId: 'deepseek-chat', fallbackModels: 'deepseek-reasoner' });
+    const gem = await providersMod.saveProvider({ kind: 'gemini', label: 'Backup Gemini', modelId: 'gemini-2.5-flash' });
+    await providersMod.setKey(ds.id, 'sk-ds-test', 'session');
+    await providersMod.setKey(gem.id, 'sk-gem-test', 'session');
+    await providersMod.setActive(ds.id);
+    const listBefore = await providersMod.list();
+    assert.equal(listBefore.length >= 2, true);
+    const tail = listBefore[listBefore.length - 1];
+    const tailPrevIndex = listBefore.length - 1;
+    await providersMod.moveProvider(tail.id, 'up');
+    const listAfter = await providersMod.list();
+    assert.equal(listAfter[tailPrevIndex - 1].id, tail.id);
+    const failover = await providersMod.buildFailoverPayload({ primaryId: ds.id, primaryKind: ds.kind, primaryModel: ds.modelId, primaryKey: 'sk-ds-test' });
+    assert.equal(failover.auto_switch, true);
+    assert.equal(Array.isArray(failover.fallback_models), true);
+    assert.equal(failover.fallback_providers.length >= 1, true);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+    globalThis.HTMLDialogElement = prevDialog;
+    globalThis.CustomEvent = prevCustomEvent;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.indexedDB = prevIndexedDB;
+  }
+});
