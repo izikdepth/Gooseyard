@@ -19,7 +19,7 @@ Open:
 Start the Go backend in another terminal:
 
 ```sh
-cd /home/izik/Gooseyard
+cd Gooseyard
 go run ./cmd --serve --port=:8080
 ```
 
