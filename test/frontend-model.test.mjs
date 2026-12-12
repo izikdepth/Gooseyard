@@ -8,7 +8,7 @@ import {
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js?v=20261205-v12';
+} from '../frontend/js/files/model.js';
 import {
   beginGeneration,
   appendDraft,

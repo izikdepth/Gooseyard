@@ -16,8 +16,8 @@ import * as providers from "../providers.js?v=20261209-v41";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
-import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { slugName, resolveDeployPackagePath } from "../files/model.js";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
 import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
@@ -79,7 +79,7 @@ export async function renderCreate(container, project) {
     import("../files/editor.js?v=20261209-v42"),
     import("../files/console.js?v=20261209-v42"),
     import("../files/tabs.js"),
-    import("../files/ai-ops.js?v=20261205-v12"),
+    import("../files/ai-ops.js"),
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
@@ -362,6 +362,12 @@ export async function renderCreate(container, project) {
         editor.showPreview(targetPath, draft.files[targetPath]);
       };
 
+      const failover = await providers.buildFailoverPayload({
+        primaryId: active?.id,
+        primaryKind: selectedKind,
+        primaryModel: selectedModel,
+        primaryKey: apiKey,
+      });
       await generateContractStream({
         network: getNetwork(networkKey).chainId,
         name: project.name,
@@ -371,6 +377,7 @@ export async function renderCreate(container, project) {
         provider: selectedKind,
         api_key: apiKey,
         model: selectedModel,
+        ...failover,
         ...(context ? { context } : {}),
       }, {
         onController: (controller) => {
@@ -380,6 +387,20 @@ export async function renderCreate(container, project) {
             controller.abort();
             setGenerationState(project, "cancelled", { code: "cancelled", message: "Generation cancelled. Partial draft kept; saved code unchanged." }, requestId);
           };
+        },
+        onStatus: (status) => {
+          if (project.generationDraft?.requestId !== requestId) return;
+          if (status?.reset_draft && project.generationDraft) {
+            project.generationDraft.raw = "";
+            project.generationDraft.files = {};
+            project.generationDraft.activeFile = "";
+            lastLoggedFile = "";
+            window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          }
+          if (status?.message) {
+            const level = status.phase === "switching" ? "warning" : "running";
+            consolePanel.add("AI", status.message, level);
+          }
         },
         onChunk: (chunk) => {
           const updated = appendDraft(project, { ...chunk, requestId });

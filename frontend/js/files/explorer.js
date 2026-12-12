@@ -10,8 +10,8 @@ import {
   upsertFile,
   addFolder,
   folderExists,
-} from "./model.js?v=20261205-v12";
-import { fileIcon, folderForPath } from "./tree.js?v=20261205-v12";
+} from "./model.js";
+import { fileIcon, folderForPath } from "./tree.js";
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
 import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";

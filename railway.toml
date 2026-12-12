@@ -1,9 +1,33 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
+watchPatterns = [
+  "api/**",
+  "claude/**",
+  "cmd/**",
+  "cosmicbull/**",
+  "deepseek/**",
+  "frontend/**",
+  "gemini/**",
+  "gno/**",
+  "groq/**",
+  "llm/**",
+  "mcp/**",
+  "ollama/**",
+  "openai/**",
+  "prompts/**",
+  "schemas/**",
+  "scripts/install-mcp.sh",
+  "go.mod",
+  "go.sum",
+  "package.json",
+  "Dockerfile",
+  "railway.toml",
+]
 
 [deploy]
+startCommand = "/app/gooseyard --serve"
 healthcheckPath = "/api/health"
-healthcheckTimeout = 30
+healthcheckTimeout = 60
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 5

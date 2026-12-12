@@ -16,6 +16,7 @@ import (
 
 	"Gooseyard/gno"
 	"Gooseyard/llm"
+	"Gooseyard/mcp"
 )
 
 func TestDeployContractEndpointAcceptsOnyxRequest(t *testing.T) {

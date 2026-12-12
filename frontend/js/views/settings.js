@@ -1,7 +1,8 @@
-import { openMainnetConfirmation } from '../ui/wallet-header.js?v=20261207-v30';
+import { openMainnetConfirmation } from '../ui/wallet-header.js';
 import { getNetwork } from '../config/networks.js';
 import { renderBrandLogo } from '../tab-guard.js';
 import { icon } from '../icons.js';
+import { fetchProviderModels } from '../api.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
 import * as providers from '../providers.js?v=20261209-v41';
@@ -57,26 +58,6 @@ async function closeTopLayer(element) {
   }
 }
 
-function attachLightDismissFallback(dialog, onDismiss) {
-  if ('closedBy' in HTMLDialogElement.prototype) return;
-  const outside = (event) => {
-    const rect = dialog.getBoundingClientRect();
-    return (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    );
-  };
-  let pressedOutside = false;
-  dialog.addEventListener('pointerdown', (event) => {
-    pressedOutside = outside(event);
-  });
-  dialog.addEventListener('pointerup', (event) => {
-    if (pressedOutside && outside(event)) onDismiss();
-  });
-}
-
 function notifyProvidersChanged() {
   window.dispatchEvent(new CustomEvent('gooseyard:providers-changed'));
 }
@@ -104,27 +85,6 @@ function showSaveError(root, message) {
   window.clearTimeout(saveFadeTimer);
   saveStatus.textContent = message || 'Could not save';
   saveStatus.className = 'settings-save-status error persistent';
-}
-
-function buildDataSectionInnerMarkup() {
-  return `
-    <div id="storage-status" class="storage-status">Checking storage...</div>
-    <div id="storage-backup-line" class="storage-backup-line"></div>
-    <div class="storage-details" id="storage-details" hidden>
-      <div class="storage-meter-row"><span id="storage-used-label">0 KB used</span><span id="storage-quota-label">Quota unknown</span></div>
-      <div class="storage-meter" role="progressbar" aria-label="Browser storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="storage-meter-fill"></span></div>
-      <div id="storage-protection" class="storage-protection"></div>
-    </div>
-    <div class="backup-row">
-      <div class="backup-actions"><button id="export-data" class="button button-secondary" type="button">Export</button><button id="import-data" class="button button-secondary" type="button">Import</button><label class="backup-key-choice" for="include-api-keys"><input id="include-api-keys" type="checkbox" /><span>Include API keys</span></label></div>
-      <input id="import-file" type="file" accept="application/json,.json" hidden />
-      <small id="key-export-warning" class="key-export-warning" hidden>Anyone with this file can use your keys.</small>
-    </div>
-    <div class="danger-zone">
-      <div class="danger-zone-row"><div><h3>Remove all saved API keys</h3><p>Remove keys from every provider configuration.</p></div><button id="remove-all-keys" class="button button-danger-ghost" type="button">Remove saved keys</button></div>
-      <div class="danger-zone-row"><div><h3>Delete all local data</h3><p>Permanently remove projects, settings, providers, and saved keys.</p></div><button id="delete-all-data" class="button button-danger-ghost" type="button">Delete all local data</button></div>
-    </div>
-  `;
 }
 
 function buildSettingsSectionsMarkup({ drawer = false } = {}) {
@@ -170,8 +130,9 @@ function buildSettingsSectionsMarkup({ drawer = false } = {}) {
     </section>
 
     <section class="settings-section">
-      <div><h2>AI providers</h2><p>Add provider endpoints, models, and session-safe API keys.</p></div>
+      <div><h2>AI providers</h2><p>Add provider endpoints, ranked models, and session-safe API keys. Switch priority defines automatic failover order.</p></div>
       <div class="field-stack">
+        <label class="provider-session-choice provider-auto-switch" for="provider-auto-switch"><input id="provider-auto-switch" type="checkbox" checked /><span>Auto-switch models &amp; backup providers when hitting limits or outages</span></label>
         <div id="provider-list" class="provider-list"></div>
         <button id="add-provider" class="button button-secondary" type="button">Add provider</button>
       </div>
@@ -261,96 +222,32 @@ async function mountSettingsController(root, { signal } = {}) {
   };
   const addProviderBtn = root.querySelector('#add-provider');
   addProviderBtn?.addEventListener('click', handleOpenAddProvider);
+  const autoSwitchToggle = root.querySelector('#provider-auto-switch');
+  if (autoSwitchToggle) {
+    providers.isAutoSwitchEnabled().then((enabled) => {
+      autoSwitchToggle.checked = enabled;
+    }).catch(() => {});
+    autoSwitchToggle.addEventListener('change', async () => {
+      await providers.setAutoSwitchEnabled(autoSwitchToggle.checked);
+      markSaving();
+      window.dispatchEvent(new CustomEvent('gooseyard:toast', {
+        detail: autoSwitchToggle.checked ? 'Auto-switch enabled' : 'Auto-switch disabled'
+      }));
+    });
+  }
   root.addEventListener('click', (event) => {
     if (event.target.closest?.('#add-provider') && root.querySelector('#add-provider') !== addProviderBtn) {
       handleOpenAddProvider();
     }
   });
 
+  await providers.syncPresets();
+
   await renderProviderList().catch((error) => {
     markSaveError(error?.message || 'Could not load saved providers.');
   });
 
-  const includeKeys = root.querySelector('#include-api-keys');
-  const exportButton = root.querySelector('#export-data');
-  const keyWarning = root.querySelector('#key-export-warning');
-  includeKeys?.addEventListener('change', () => {
-    const checked = includeKeys.checked;
-    if (exportButton) exportButton.textContent = checked ? 'Export with API keys' : 'Export';
-    if (keyWarning) keyWarning.hidden = !checked;
-  });
-
-  exportButton?.addEventListener('click', async () => {
-    try {
-      const backupData = await backup.createBackup(Boolean(includeKeys?.checked));
-      backup.downloadBackup(backupData);
-      await storage.set('backup.lastBackupAt', new Date().toISOString());
-      await refreshStorage();
-      window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup exported' }));
-    } catch (error) {
-      markSaveError(error.message || 'Could not export data');
-    }
-  });
-
-  root.querySelector('#import-data')?.addEventListener('click', () => root.querySelector('#import-file')?.click());
-  root.querySelector('#import-file')?.addEventListener('change', async (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    try {
-      const backupData = JSON.parse(await file.text());
-      const summary = backup.validateBackup(backupData);
-      openConfirmation({
-        title: 'Import backup?',
-        text: `Found ${summary.projects} projects and ${summary.providers} providers. Replace existing data or merge it?`,
-        confirmText: 'Replace',
-        cancelText: 'Merge',
-        danger: false,
-        onConfirm: async () => { await backup.importBackup(backupData, 'replace'); await afterImport(); },
-        onCancel: async () => { await backup.importBackup(backupData, 'merge'); await afterImport(); }
-      });
-    } catch (error) {
-      markSaveError(error.message || 'Could not import data');
-    } finally {
-      event.target.value = '';
-    }
-  });
-
-  async function afterImport() {
-    await renderProviderList();
-    await refreshStorage();
-    notifyProvidersChanged();
-    window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'Backup imported' }));
-  }
-
-  root.querySelector('#remove-all-keys')?.addEventListener('click', () => {
-    openConfirmation({
-      title: 'Remove all saved API keys?',
-      text: 'Remove API keys from every provider. Provider settings will remain.',
-      confirmText: 'Remove keys',
-      danger: true,
-      onConfirm: async () => {
-        await providers.removeAllKeys();
-        await renderProviderList();
-        await refreshStorage();
-        notifyProvidersChanged();
-        window.dispatchEvent(new CustomEvent('gooseyard:toast', { detail: 'All saved API keys removed' }));
-      }
-    });
-  });
-
-  root.querySelector('#delete-all-data')?.addEventListener('click', () => {
-    openTextConfirmation({
-      title: 'Delete all local data?',
-      text: 'Type DELETE to permanently remove all Gooseyard local data.',
-      onConfirm: async () => {
-        const keys = await storage.list();
-        for (const entry of keys) await storage.remove(entry.key);
-        const projects = await storage.projects.list();
-        for (const project of projects) await storage.projects.delete(project.id);
-        window.location.reload();
-      }
-    });
-  });
+  mountDataSettingsHandlers(root, { refreshStorage, renderProviderList, markSaveError, notifyProvidersChanged });
 
   await refreshStorage();
 
@@ -654,13 +551,21 @@ async function renderProviderListIn(root, refreshStorage) {
     }));
   }
 
-  for (const providerItem of items) {
+  for (let idx = 0; idx < items.length; idx++) {
+    const providerItem = items[idx];
     const key = await providers.getKey(providerItem.id);
     const card = document.createElement('div');
     card.className = 'provider-card';
 
     const heading = document.createElement('div');
     heading.className = 'provider-card-heading';
+    if (items.length > 1) {
+      const rankBadge = document.createElement('span');
+      rankBadge.className = 'provider-rank-badge';
+      rankBadge.textContent = `#${idx + 1}`;
+      rankBadge.title = idx === 0 ? 'Primary priority' : `Failover rank #${idx + 1}`;
+      heading.appendChild(rankBadge);
+    }
     const name = document.createElement('strong');
     name.textContent = providerItem.label || providerItem.kind || hostName(providerItem.baseUrl) || 'Provider';
     heading.appendChild(name);
@@ -674,7 +579,10 @@ async function renderProviderListIn(root, refreshStorage) {
     const meta = document.createElement('div');
     meta.className = 'provider-meta';
     const model = document.createElement('span');
-    model.textContent = `Model: ${providerItem.modelId || 'Default'}`;
+    const rankedCount = providers.getRankedModels(providerItem.kind, providerItem.modelId || '', providerItem.fallbackModels || []).length;
+    model.textContent = rankedCount > 1
+      ? `Model: ${providerItem.modelId || 'Default'} (+${rankedCount - 1} fallback)`
+      : `Model: ${providerItem.modelId || 'Default'}`;
     const host = document.createElement('span');
     host.textContent = hostName(providerItem.baseUrl);
     meta.append(model, host);
@@ -733,6 +641,34 @@ async function renderProviderListIn(root, refreshStorage) {
         notifyProvidersChanged();
       });
       menu.appendChild(makeDefault);
+    }
+    if (idx > 0) {
+      const moveUp = document.createElement('button');
+      moveUp.type = 'button';
+      moveUp.setAttribute('role', 'menuitem');
+      moveUp.textContent = 'Move higher priority';
+      moveUp.addEventListener('click', async () => {
+        menu.hidden = true;
+        await providers.moveProvider(providerItem.id, 'up');
+        await rerender();
+        showSaveStatus(scope);
+        notifyProvidersChanged();
+      });
+      menu.appendChild(moveUp);
+    }
+    if (idx < items.length - 1) {
+      const moveDown = document.createElement('button');
+      moveDown.type = 'button';
+      moveDown.setAttribute('role', 'menuitem');
+      moveDown.textContent = 'Move lower priority';
+      moveDown.addEventListener('click', async () => {
+        menu.hidden = true;
+        await providers.moveProvider(providerItem.id, 'down');
+        await rerender();
+        showSaveStatus(scope);
+        notifyProvidersChanged();
+      });
+      menu.appendChild(moveDown);
     }
     const edit = document.createElement('button');
     edit.type = 'button'; edit.setAttribute('role', 'menuitem'); edit.textContent = 'Edit';
@@ -831,13 +767,21 @@ function openProviderEditor(existing, onSave) {
           <input id="provider-endpoint" name="endpoint" type="url" readonly />
         </div>
         <div class="provider-field">
-          <label for="provider-model">Model</label>
-          <input id="provider-model" name="model" type="text" placeholder="Provider default" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+          <label for="provider-model">Primary model</label>
+          <input id="provider-model" name="model" type="text" list="provider-model-options" placeholder="Provider default" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+          <datalist id="provider-model-options"></datalist>
+        </div>
+        <div class="provider-field">
+          <label for="provider-fallback-models">Fallback models (ranked, comma-separated)</label>
+          <input id="provider-fallback-models" name="fallbackModels" type="text" placeholder="Auto-ranked per provider" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
         </div>
       </details>
       <div class="provider-field">
         <label for="provider-key">API key</label>
-        <input id="provider-key" name="apiKey" type="password" autocomplete="off" />
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="provider-key" name="apiKey" type="password" autocomplete="off" style="flex:1" />
+          <button id="provider-test-models" class="button button-secondary button-small" type="button">Test &amp; load models</button>
+        </div>
         <small id="provider-key-note" class="provider-key-note"></small>
       </div>
       <label class="provider-session-choice" for="provider-default-choice"><input id="provider-default-choice" name="makeDefault" type="checkbox" ${isEditing ? '' : 'checked'} /><span>Make this my default provider</span></label>
@@ -861,8 +805,50 @@ function openProviderEditor(existing, onSave) {
   const kindSelect = modal.querySelector('#provider-kind');
   const endpointInput = modal.querySelector('#provider-endpoint');
   const modelInput = modal.querySelector('#provider-model');
+  const modelOptions = modal.querySelector('#provider-model-options');
+  const fallbackModelsInput = modal.querySelector('#provider-fallback-models');
   const keyInput = modal.querySelector('#provider-key');
+  const testModelsBtn = modal.querySelector('#provider-test-models');
   const keyNote = modal.querySelector('#provider-key-note');
+
+  testModelsBtn?.addEventListener('click', async () => {
+    formError.hidden = true;
+    const savedKey = existing?.id ? ((await providers.getKey(existing.id)) || '') : '';
+    const candidateKey = keyInput.value.trim() || savedKey;
+    testModelsBtn.disabled = true;
+    const prevLabel = testModelsBtn.textContent;
+    testModelsBtn.textContent = 'Testing…';
+    try {
+      const res = await fetchProviderModels({
+        provider: kindSelect.value,
+        apiKey: candidateKey,
+        baseUrl: endpointInput.value.trim(),
+      });
+      const models = Array.isArray(res?.models) ? res.models : [];
+      if (modelOptions) {
+        modelOptions.replaceChildren();
+        for (const m of models) {
+          const opt = document.createElement('option');
+          opt.value = m;
+          modelOptions.appendChild(opt);
+        }
+      }
+      if (models.length && !modelInput.value.trim()) {
+        modelInput.value = models[0];
+      }
+      if (fallbackModelsInput && models.length) {
+        const current = modelInput.value.trim().toLowerCase();
+        fallbackModelsInput.value = models.filter((m) => m.toLowerCase() !== current).join(', ');
+      }
+      keyNote.textContent = `Key verified — loaded ${models.length} live model${models.length === 1 ? '' : 's'}.`;
+    } catch (err) {
+      formError.textContent = err?.message || 'Could not test provider key.';
+      formError.hidden = false;
+    } finally {
+      testModelsBtn.disabled = false;
+      testModelsBtn.textContent = prevLabel;
+    }
+  });
   const defaultCheckbox = modal.querySelector('#provider-default-choice');
   const sessionCheckbox = modal.querySelector('#provider-session-key');
   const passphraseCheckbox = modal.querySelector('#provider-passphrase-key');
@@ -902,6 +888,21 @@ function openProviderEditor(existing, onSave) {
     }
     const savedModel = existing?.kind === kindSelect.value ? existing?.modelId : '';
     modelInput.value = savedModel || preset?.model || '';
+    const rankedList = providers.getRankedModels(kindSelect.value, modelInput.value, existing?.kind === kindSelect.value ? existing?.fallbackModels : []);
+    if (modelOptions) {
+      modelOptions.replaceChildren();
+      for (const candidate of rankedList) {
+        const option = document.createElement('option');
+        option.value = candidate;
+        modelOptions.appendChild(option);
+      }
+    }
+    if (fallbackModelsInput) {
+      const savedFallbacks = existing?.kind === kindSelect.value && Array.isArray(existing?.fallbackModels) && existing.fallbackModels.length
+        ? existing.fallbackModels
+        : rankedList.filter((m) => m.toLowerCase() !== modelInput.value.toLowerCase());
+      fallbackModelsInput.value = savedFallbacks.join(', ');
+    }
     if (preset?.keyOptional) {
       keyInput.placeholder = 'Optional (local runtime)';
       keyNote.textContent = `Runs locally against ${preset.label} (${preset.baseUrl}). No API key is required.`;
@@ -984,7 +985,8 @@ function openProviderEditor(existing, onSave) {
         label,
         kind: kindSelect.value,
         baseUrl: preset?.baseUrl || '',
-        modelId: modelInput.value.trim() || preset?.model || ''
+        modelId: modelInput.value.trim() || preset?.model || '',
+        fallbackModels: fallbackModelsInput?.value || ''
       });
       if (defaultCheckbox?.checked) {
         await providers.setActive(saved.id);

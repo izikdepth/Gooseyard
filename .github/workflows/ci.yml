@@ -1,0 +1,38 @@
+name: CI & Sync MCP
+
+on:
+  push:
+    branches: [v2, main, Master]
+  pull_request:
+    branches: [v2, main, Master]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Gooseyard
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download & configure gooseyard-mcp
+        env:
+          GOOSEYARD_MCP_TOKEN: ${{ secrets.GOOSEYARD_MCP_TOKEN || secrets.GITHUB_TOKEN }}
+        run: bash scripts/install-mcp.sh --yes --update
+
+      - name: Verify MCP entrypoint
+        run: test -f .gooseyard-mcp/dist/src/index.js && test -f .mcp.json
+
+      - name: Run frontend & MCP integration tests
+        run: npm test
+
+      - name: Run Go test suite
+        run: go test ./...

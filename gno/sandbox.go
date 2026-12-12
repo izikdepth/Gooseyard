@@ -454,12 +454,19 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 	if backend == "" {
 		backend = "bwrap"
 	}
-	if backend != "bwrap" && backend != "podman" {
-		return Result{Status: "failed", Command: command, Error: "unsupported sandbox backend: " + backend + " (use bwrap or podman)"}
+	if backend != "bwrap" && backend != "podman" && backend != "rlimit" {
+		return Result{Status: "failed", Command: command, Error: "unsupported sandbox backend: " + backend + " (use bwrap, podman, or rlimit)"}
+	}
+	if backend == "rlimit" && (!isContainerized() || strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_BWRAP")) == "1") {
+		return Result{Status: "failed", Command: command, Error: "rlimit-only sandbox backend is only permitted inside an unprivileged container runtime"}
 	}
 
 	if _, err := exec.LookPath("bwrap"); backend == "bwrap" && err != nil {
-		return Result{Status: "failed", Command: command, Error: "sandbox unavailable: bwrap is not installed"}
+		if isContainerized() && strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_BWRAP")) != "1" {
+			backend = "rlimit"
+		} else {
+			return Result{Status: "failed", Command: command, Error: "sandbox unavailable: bwrap is not installed"}
+		}
 	}
 	if _, err := exec.LookPath("podman"); backend == "podman" && err != nil {
 		return Result{Status: "failed", Command: command, Error: "sandbox unavailable: podman is not installed"}
@@ -485,7 +492,13 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 	goMemLimit := strconv.FormatUint((memory * 9) / 10, 10)
 	var cmd *exec.Cmd
 	var cidFile string
-	if backend == "podman" {
+	if backend == "rlimit" {
+		directCmd, prepErr := buildContainerDirectCommand(ctx, workDir, bwrapRoot, binary, args, timeout, memory, disk)
+		if prepErr != nil {
+			return Result{Status: "failed", Command: command, Error: prepErr.Error()}
+		}
+		cmd = directCmd
+	} else if backend == "podman" {
 		gnoHomeDir, err := prepareSandboxGnoHome(bwrapRoot)
 		if err != nil {
 			return Result{Status: "failed", Command: command, Error: "cannot initialize vendored Cosmic Bull modcache: " + err.Error()}
@@ -529,10 +542,17 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		}
 		bargs := []string{"--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", "/workspace", "--clearenv", "--setenv", "PATH", "/sandbox-tools/bin:/sandbox-tools/go/bin:/usr/bin:/bin", "--setenv", "GNOROOT", "/gnoroot", "--setenv", "HOME", "/home", "--setenv", "GOCACHE", "/cache/gocache", "--setenv", "GOMODCACHE", "/cache/mod", "--setenv", "GOROOT", "/goroot", "--setenv", "GOMEMLIMIT", goMemLimit, "--dir", "/sandbox-tools/bin", "--dir", "/sandbox-tools/go", "--dir", "/workspace", "--dir", "/gnoroot", "--dir", "/goroot", "--dir", "/cache", "--dir", "/home", "--tmpfs", "/tmp:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/cache:size=" + strconv.FormatUint(disk, 10), "--tmpfs", "/home:size=" + strconv.FormatUint(disk, 10), "--dir", "/home/.config"}
 		modCaches := resolveModCacheDirs()
+		var roCacheSrc string
 		if len(modCaches) == 1 {
-			modCacheSrc := modCaches[0]
-			gnoLandSrc := filepath.Join(modCacheSrc, "gno.land")
-			markersSrc := filepath.Join(modCacheSrc, ".markers")
+			roCacheSrc = modCaches[0]
+		} else if len(modCaches) > 1 {
+			if merged, mErr := sharedMergedModCache(modCaches); mErr == nil && merged != "" {
+				roCacheSrc = merged
+			}
+		}
+		if roCacheSrc != "" {
+			gnoLandSrc := filepath.Join(roCacheSrc, "gno.land")
+			markersSrc := filepath.Join(roCacheSrc, ".markers")
 			if gInfo, gErr := os.Stat(gnoLandSrc); gErr == nil && gInfo.IsDir() {
 				if mInfo, mErr := os.Stat(markersSrc); mErr == nil && mInfo.IsDir() {
 					// Zero-copy read-only bind of the shared module cache inside a
@@ -581,6 +601,69 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		}()
 	}
 
+	res := executeSandboxProcess(ctx, cmd, command, memory, timeout, disk, outputLimit)
+	if backend == "bwrap" && res.Status == "failed" && isContainerized() && strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_BWRAP")) != "1" && isBwrapNamespaceError(res) {
+		rlimitFallbackOnce.Do(func() {
+			fmt.Fprintf(os.Stderr, "gooseyard: bwrap user namespaces unavailable in container; using rlimit sandbox isolation\n")
+		})
+		if directCmd, prepErr := buildContainerDirectCommand(ctx, workDir, bwrapRoot, binary, args, timeout, memory, disk); prepErr == nil {
+			return executeSandboxProcess(ctx, directCmd, command, memory, timeout, disk, outputLimit)
+		}
+	}
+	return res
+}
+
+func isBwrapNamespaceError(res Result) bool {
+	combined := strings.ToLower(res.Error + "\n" + res.Output)
+	return strings.Contains(combined, "bwrap:") && (strings.Contains(combined, "operation not permitted") ||
+		strings.Contains(combined, "permission denied") ||
+		strings.Contains(combined, "creating new namespace failed") ||
+		strings.Contains(combined, "setting up uid map") ||
+		strings.Contains(combined, "failed rtm_newaddr"))
+}
+
+func buildContainerDirectCommand(ctx context.Context, workDir, sandboxRoot, binary string, args []string, timeout time.Duration, memory, disk uint64) (*exec.Cmd, error) {
+	gnoroot := resolveGnoRoot(binary)
+	goroot := resolveGoRoot()
+	if _, err := os.Stat(binary); err != nil {
+		return nil, fmt.Errorf("gno binary unavailable: %w", err)
+	}
+	if gnoroot == "" {
+		return nil, fmt.Errorf("GNOROOT unavailable: set GNOROOT to the gno source directory containing gnovm/stdlibs")
+	}
+	goMemLimit := strconv.FormatUint((memory*9)/10, 10)
+	directArgs := append([]string{binary}, args...)
+	cmd := wrapCommandWithRlimits(ctx, directArgs, timeout, disk)
+	cmd.Dir = workDir
+	homeDir := filepath.Join(sandboxRoot, "home")
+	goCache := filepath.Join(sandboxRoot, "gocache")
+	goModCache := filepath.Join(sandboxRoot, "gomodcache")
+	for _, d := range []string{homeDir, goCache, goModCache} {
+		_ = os.MkdirAll(d, 0o700)
+	}
+	pathVal := "/usr/local/bin:/usr/bin:/bin"
+	if goroot != "" {
+		pathVal = filepath.Join(goroot, "bin") + ":" + pathVal
+	}
+	env := []string{
+		"PATH=" + pathVal,
+		"GNOROOT=" + gnoroot,
+		"HOME=" + homeDir,
+		"GOCACHE=" + goCache,
+		"GOMODCACHE=" + goModCache,
+		"GOMEMLIMIT=" + goMemLimit,
+	}
+	if goroot != "" {
+		env = append(env, "GOROOT="+goroot)
+	}
+	if gnoHome, err := prepareSandboxGnoHome(sandboxRoot); err == nil && gnoHome != "" {
+		env = append(env, "GNOHOME="+gnoHome)
+	}
+	cmd.Env = env
+	return cmd, nil
+}
+
+func executeSandboxProcess(ctx context.Context, cmd *exec.Cmd, command string, memory uint64, timeout time.Duration, disk, outputLimit uint64) Result {
 	cgroupDir, err := createCgroup(memory, defaultProcessLimit)
 	if err != nil {
 		if !isContainerized() || strings.TrimSpace(os.Getenv("GOOSEYARD_REQUIRE_CGROUP")) == "1" {
@@ -589,7 +672,12 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		rlimitFallbackOnce.Do(func() {
 			fmt.Fprintf(os.Stderr, "gooseyard: cgroup v2 delegation unavailable in container (%v); using POSIX rlimit + GOMEMLIMIT sandbox limits\n", err)
 		})
-		cmd = wrapCommandWithRlimits(ctx, append([]string(nil), cmd.Args...), timeout, disk)
+		if cmd.Path != "/bin/sh" {
+			wrapped := wrapCommandWithRlimits(ctx, append([]string(nil), cmd.Args...), timeout, disk)
+			wrapped.Dir = cmd.Dir
+			wrapped.Env = cmd.Env
+			cmd = wrapped
+		}
 	} else {
 		defer cleanupCgroup(cgroupDir)
 
@@ -597,7 +685,10 @@ func runSandboxed(ctx context.Context, requested time.Duration, workDir string, 
 		cgroupScript := `if ! printf '%s\n' "$$" > "$1/cgroup.procs"; then echo 'cannot place sandbox process in delegated cgroup' >&2; exit 125; fi; shift; exec "$@"`
 		helperArgs := []string{"/bin/sh", "-c", cgroupScript, "gooseyard-cgroup", cgroupDir}
 		helperArgs = append(helperArgs, originalArgs...)
-		cmd = exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+		nextCmd := exec.CommandContext(ctx, helperArgs[0], helperArgs[1:]...)
+		nextCmd.Dir = cmd.Dir
+		nextCmd.Env = cmd.Env
+		cmd = nextCmd
 	}
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -804,6 +895,41 @@ func resolveModCacheDirs() []string {
 		}
 	}
 	return dirs
+}
+
+var (
+	sharedMergedCacheMu sync.Mutex
+	sharedMergedCaches  = make(map[string]string)
+)
+
+// sharedMergedModCache merges multiple module caches once per unique source set
+// into a process-scoped directory so bwrap can bind it read-only cleanly without
+// walking or hardlinking thousands of files on every build/test run.
+func sharedMergedModCache(sources []string) (string, error) {
+	if len(sources) == 0 {
+		return "", nil
+	}
+	key := strings.Join(sources, "|")
+	sharedMergedCacheMu.Lock()
+	defer sharedMergedCacheMu.Unlock()
+	if existing, ok := sharedMergedCaches[key]; ok {
+		if info, err := os.Stat(existing); err == nil && info.IsDir() {
+			return existing, nil
+		}
+		delete(sharedMergedCaches, key)
+	}
+	dir, err := os.MkdirTemp("", "gooseyard-shared-modcache-")
+	if err != nil {
+		return "", err
+	}
+	for _, src := range sources {
+		if err := mergeDir(src, dir); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+	}
+	sharedMergedCaches[key] = dir
+	return dir, nil
 }
 
 // prepareSandboxGnoHome populates a per-run writable GNOHOME/pkg/mod tree from

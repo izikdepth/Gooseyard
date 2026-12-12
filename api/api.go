@@ -26,8 +26,6 @@ import (
 	"Gooseyard/mcp"
 	"Gooseyard/ollama"
 	openaiprovider "Gooseyard/openai"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 const DefaultMaxToolTurns = 10
@@ -44,7 +42,6 @@ var supportedGnoNetworks = map[string]struct{}{
 // ContractDeployRequest is the JSON payload used to queue a contract deployment request.
 type ContractDeployRequest struct {
 	Network     string `json:"network"`
-	NoWait      bool   `json:"no_wait"`
 	Name        string `json:"name"`
 	PackagePath string `json:"package_path"`
 	Source      string `json:"source"`
@@ -109,7 +106,10 @@ type ContractGenerationRequest struct {
 	Discover *bool `json:"discover,omitempty"`
 	// AutoTest defaults to true: run gno test on the generated files and
 	// return the result in the response.
-	AutoTest *bool `json:"auto_test,omitempty"`
+	AutoTest          *bool                  `json:"auto_test,omitempty"`
+	FallbackModels    []string               `json:"fallback_models,omitempty"`
+	FallbackProviders []llm.ProviderFallback `json:"fallback_providers,omitempty"`
+	AutoSwitch        *bool                  `json:"auto_switch,omitempty"`
 }
 
 // ContractFixRequest asks the AI to fix one supplied file from an audit
@@ -145,46 +145,45 @@ type GenerationDiagnostic struct {
 
 // ContractGenerationResponse is the v2 response while retaining transition fields.
 type ContractGenerationResponse struct {
-	Version     int                    `json:"version"`
-	Status      string                 `json:"status"`
-	Network     string                 `json:"network"`
-	Name        string                 `json:"name,omitempty"`
-	PackagePath string                 `json:"package_path,omitempty"`
-	Prompt      string                 `json:"prompt,omitempty"`
-	Message     string                 `json:"message,omitempty"`
-	Summary     string                 `json:"summary"`
-	Analysis    string                 `json:"analysis,omitempty"`
-	Operations  []GenerationOperation  `json:"operations"`
-	Warnings    []string               `json:"warnings"`
-	Diagnostics []GenerationDiagnostic `json:"diagnostics"`
-	Test        *gno.Result            `json:"test,omitempty"`
-	Source      string                 `json:"source,omitempty"` // Deprecated: transition field; use operations.
-	Tests       string                 `json:"tests,omitempty"`  // Deprecated: transition field; use operations.
+	Version          int                    `json:"version"`
+	Status           string                 `json:"status"`
+	Network          string                 `json:"network"`
+	Name             string                 `json:"name,omitempty"`
+	PackagePath      string                 `json:"package_path,omitempty"`
+	Prompt           string                 `json:"prompt,omitempty"`
+	Message          string                 `json:"message,omitempty"`
+	Summary          string                 `json:"summary"`
+	Analysis         string                 `json:"analysis,omitempty"`
+	Operations       []GenerationOperation  `json:"operations"`
+	Warnings         []string               `json:"warnings"`
+	Diagnostics      []GenerationDiagnostic `json:"diagnostics"`
+	Test             *gno.Result            `json:"test,omitempty"`
+	Source           string                 `json:"source,omitempty"` // Deprecated: transition field; use operations.
+	Tests            string                 `json:"tests,omitempty"`  // Deprecated: transition field; use operations.
+	SwitchedProvider string                 `json:"switched_provider,omitempty"`
+	SwitchedModel    string                 `json:"switched_model,omitempty"`
+	SwitchNotice     string                 `json:"switch_notice,omitempty"`
 }
 
 // Request is the JSON payload the website sends to the model API.
-// Request contains the per-request provider credentials supplied by the browser.
 // The key is never persisted by the backend; it is only used for the current request.
 type Request struct {
-	Provider string `json:"provider"`
-	APIKey   string `json:"api_key"`
-	Model    string `json:"model"`
-	Network  string `json:"network,omitempty"`
-	Prompt   string `json:"prompt"`
-	Message  string `json:"message"`
-	Text     string `json:"text"`
-	// Discover runs the MCP-informed analysis/planning phase before the main
-	// request (used by contract generation).
-	Discover bool `json:"discover,omitempty"`
-	// UserPrompt carries the raw user request for compact-prompt providers
-	// (Prompt may hold the fully-built authoring prompt).
-	UserPrompt string `json:"user_prompt,omitempty"`
-	// PackagePath pins the server-managed package path for generation.
-	PackagePath string `json:"package_path,omitempty"`
-	// Mode carries create vs edit for compact streaming prompts.
-	Mode string `json:"mode,omitempty"`
-	// EditContext holds compact edit-mode context for small OpenAI-compatible streams.
-	EditContext string `json:"-"`
+	Provider          string                 `json:"provider"`
+	APIKey            string                 `json:"api_key"`
+	Model             string                 `json:"model"`
+	FallbackModels    []string               `json:"fallback_models,omitempty"`
+	FallbackProviders []llm.ProviderFallback `json:"fallback_providers,omitempty"`
+	AutoSwitch        *bool                  `json:"auto_switch,omitempty"`
+	Network           string                 `json:"network,omitempty"`
+	Prompt            string                 `json:"prompt"`
+	Message           string                 `json:"message"`
+	Text              string                 `json:"text"`
+	Discover          bool                   `json:"discover,omitempty"`
+	UserPrompt        string                 `json:"user_prompt,omitempty"`
+	PackagePath       string                 `json:"package_path,omitempty"`
+	Mode              string                 `json:"mode,omitempty"`
+	EditContext       string                 `json:"-"`
+	DiscoveryContext  string                 `json:"-"`
 }
 
 func (r Request) normalizePrompt() string {
@@ -375,16 +374,18 @@ User request:
 
 // Response is the JSON body returned to the website.
 type Response struct {
-	Message  string `json:"message,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Analysis string `json:"analysis,omitempty"`
+	Message          string `json:"message,omitempty"`
+	Error            string `json:"error,omitempty"`
+	Analysis         string `json:"analysis,omitempty"`
+	SwitchedProvider string `json:"switched_provider,omitempty"`
+	SwitchedModel    string `json:"switched_model,omitempty"`
+	SwitchNotice     string `json:"switch_notice,omitempty"`
 }
 
 // Handler executes a model request and returns the final assistant message.
 type Handler func(context.Context, Request) (Response, error)
 
-// StreamChunk is one provider text chunk. File is the parser-known file path,
-// or empty while the model is still producing the output envelope.
+// StreamChunk is one provider text chunk.
 type StreamChunk struct {
 	File  string `json:"file,omitempty"`
 	Text  string `json:"text"`
@@ -398,6 +399,8 @@ type Server struct {
 	Addr              string
 	Handler           Handler
 	StreamHandler     StreamHandler
+	verifyFunc        func(context.Context, string, []GenerationOperation) verificationOutcome
+	repairCompleteFn  func(context.Context, llm.ProviderConfig, string) (string, error)
 	AllowedOrigins    []string
 	FrontendDir       string
 	RPCHTTPClient     *http.Client
@@ -464,46 +467,81 @@ func ResolveProvider(cfg llm.ProviderConfig) (llm.Provider, error) {
 	}
 }
 
-// DefaultStreamHandler streams supported providers directly (Claude, native
-// Gemini, DeepSeek, Groq, local Ollama, OpenAI, Quavence, and OpenRouter).
+// DefaultStreamHandler streams supported providers directly with automatic
+// ranked model + backup provider failover.
 func DefaultStreamHandler() StreamHandler {
 	return func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
-		cfg := llm.ProviderConfig{Name: req.Provider, APIKey: req.APIKey, Model: req.Model}
-		if err := cfg.Validate(); err != nil {
-			return Response{}, err
-		}
 		prompt := req.normalizePrompt()
 		if prompt == "" {
 			return Response{}, errors.New("prompt is required")
 		}
-		provider, providerErr := ResolveProvider(cfg)
-		if providerErr != nil {
-			return Response{}, providerErr
+		targets := buildProviderFailoverQueue(req)
+		if len(targets) == 0 {
+			return Response{}, errors.New("provider is required")
 		}
-		var full string
-		var err error
-		seq := 0
-		next := func(text string) error {
-			seq++
-			chunk := StreamChunk{Text: text, Index: seq}
-			return onChunk(chunk)
-		}
-		switch typed := provider.(type) {
-		case claude.Provider:
-			full, err = typed.StreamText(ctx, prompt, next)
-		case chatStreamProvider:
-			streamPrompt := prompt
-			if usesCompactPrompt(typed) || strings.EqualFold(strings.TrimSpace(cfg.Name), "openai") {
-				streamPrompt = compactStreamPromptForRequest(req, prompt)
+		primaryCfg := llm.ProviderConfig{Name: targets[0].Provider, APIKey: targets[0].APIKey, Model: req.Model}
+		if err := primaryCfg.Validate(); err != nil {
+			validAny := false
+			for _, t := range targets {
+				if (llm.ProviderConfig{Name: t.Provider, APIKey: t.APIKey}).Validate() == nil {
+					validAny = true
+					break
+				}
 			}
-			full, err = typed.StreamText(ctx, streamPrompt, next)
-		default:
-			return Response{}, fmt.Errorf("unsupported provider: %s", cfg.Name)
+			if !validAny {
+				return Response{}, err
+			}
 		}
+
+		resp, summary, err := executeAttemptWithFailover(ctx, targets, func(attemptCtx context.Context, target providerAttemptTarget, model string) (Response, bool, error) {
+			cfg := llm.ProviderConfig{Name: target.Provider, APIKey: target.APIKey, Model: model}
+			if vErr := cfg.Validate(); vErr != nil {
+				return Response{}, false, vErr
+			}
+			provider, providerErr := ResolveProvider(cfg)
+			if providerErr != nil {
+				return Response{}, false, providerErr
+			}
+			emitted := false
+			seq := 0
+			next := func(text string) error {
+				if text != "" {
+					emitted = true
+				}
+				seq++
+				return onChunk(StreamChunk{Text: text, Index: seq})
+			}
+			var full string
+			var callErr error
+			switch typed := provider.(type) {
+			case claude.Provider:
+				full, callErr = typed.StreamText(attemptCtx, prompt, next)
+			case chatStreamProvider:
+				attemptReq := req
+				attemptReq.Provider = target.Provider
+				attemptReq.Model = model
+				streamPrompt := prompt
+				if usesCompactPrompt(typed) || strings.EqualFold(strings.TrimSpace(cfg.Name), "openai") {
+					streamPrompt = compactStreamPromptForRequest(attemptReq, prompt)
+				}
+				full, callErr = typed.StreamText(attemptCtx, streamPrompt, next)
+			default:
+				return Response{}, false, fmt.Errorf("unsupported provider: %s", cfg.Name)
+			}
+			if callErr != nil {
+				return Response{}, emitted, fmt.Errorf("%s", redactTargetKeys(callErr.Error(), targets))
+			}
+			return Response{Message: strings.TrimSpace(full)}, emitted, nil
+		})
 		if err != nil {
-			return Response{}, err
+			return Response{}, errors.New(redactTargetKeys(err.Error(), targets))
 		}
-		return Response{Message: strings.TrimSpace(full)}, nil
+		if summary.Switched {
+			resp.SwitchedProvider = summary.ResolvedProvider
+			resp.SwitchedModel = summary.ResolvedModel
+			resp.SwitchNotice = summary.Notice
+		}
+		return resp, nil
 	}
 }
 
@@ -527,8 +565,6 @@ func Run(ctx context.Context, addr string, handler Handler) error {
 	if handler == nil {
 		handler = DefaultHandler()
 	}
-	// Generation allows a 120s provider deadline and gno tests run up to 5
-	// minutes, so the write timeout must comfortably exceed handler time.
 	writeTimeout := time.Duration(envInt("GOOSEYARD_HTTP_WRITE_TIMEOUT_SECONDS", 600)) * time.Second
 	srv := New(handler)
 	srv.FrontendDir = resolveFrontendDir()
@@ -548,6 +584,7 @@ func Run(ctx context.Context, addr string, handler Handler) error {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = server.Shutdown(shutdownCtx)
+			_ = sharedMCPPool.Close()
 		}()
 	}
 
@@ -615,6 +652,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/contracts/fix", "/contracts/fix":
 		s.handleFixContract(w, r)
+		return
+	case "/api/contracts/static-audit", "/contracts/static-audit":
+		s.handleStaticAudit(w, r)
+		return
+	case "/api/providers/presets", "/providers/presets":
+		s.handleProviderPresets(w, r)
+		return
+	case "/api/providers/models", "/providers/models":
+		s.handleProviderModels(w, r)
 		return
 	case "/api/gno/build", "/gno/build":
 		s.handleGnoBuild(w, r)
@@ -873,372 +919,169 @@ func isSupportedNetwork(network string) bool {
 	return ok
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "GET, OPTIONS")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.setCORSHeaders(w, r) {
-		return
-	}
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	setNoStoreHeaders(w)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-}
-
-func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private, max-age=0")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Expires", "0")
-
-	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "GET, POST, OPTIONS")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Method == http.MethodOptions {
-		if !s.setCORSHeaders(w, r) {
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if !s.setCORSHeaders(w, r) {
-		return
-	}
-
-	var req ContractDeployRequest
-	if err := decodeJSONBody(w, r, &req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	network := normalizeNetwork(req.Network)
-	if !isSupportedNetwork(network) {
-		http.Error(w, "unsupported Gno network; only onyx is supported for this backend", http.StatusBadRequest)
-		return
-	}
-
-	if strings.TrimSpace(req.Name) == "" {
-		http.Error(w, "contract name is required", http.StatusBadRequest)
-		return
-	}
-	if strings.TrimSpace(req.Source) == "" {
-		http.Error(w, "contract source is required", http.StatusBadRequest)
-		return
-	}
-	if strings.TrimSpace(req.PackagePath) == "" {
-		http.Error(w, "package path is required", http.StatusBadRequest)
-		return
-	}
-
-	jobID := fmt.Sprintf("gno-%s-%d", network, time.Now().UnixNano())
-	legacyNetwork := network
-	if legacyNetwork == "onyx-1" {
-		legacyNetwork = "onyx"
-	}
-	resp := ContractDeployResponse{
-		JobID:       jobID,
-		Status:      "queued",
-		Network:     legacyNetwork,
-		PackagePath: strings.TrimSpace(req.PackagePath),
-		Message:     "Deployment request accepted. Next step is wallet signing and chain submission on the Gno Onyx network.",
-		SubmittedAt: time.Now().UTC(),
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (s *Server) handleGenerateContract(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private, max-age=0")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Expires", "0")
-
-	if r.Method != http.MethodPost && r.Method != http.MethodOptions {
-		w.Header().Set("Allow", "GET, POST, OPTIONS")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Method == http.MethodOptions {
-		if !s.setCORSHeaders(w, r) {
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if !s.setCORSHeaders(w, r) {
-		return
-	}
-
-	if !s.allowGenerationRequest(r) {
-		w.Header().Set("Retry-After", "5")
-		s.writeStructuredError(w, http.StatusTooManyRequests, "rate_limited", "Too many generation requests. Please retry later.")
-		return
-	}
-	releaseSlot, ok := s.acquireHeavyRequestSlot(r)
-	if !ok {
-		w.Header().Set("Retry-After", "5")
-		s.writeStructuredError(w, http.StatusTooManyRequests, "too_many_concurrent_requests", "Too many active generations open at once. Wait for an active tab or close extra tabs.")
-		return
-	}
-	defer releaseSlot()
-
-	var req ContractGenerationRequest
-	if err := decodeJSONBody(w, r, &req); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	if r.Header.Get("Accept") == "text/event-stream" || r.URL.Query().Get("stream") == "1" {
-		s.processStreamingGeneration(w, r, req)
-		return
-	}
-	s.processGeneration(w, r, req)
-}
-
-func writeSSE(w http.ResponseWriter, event string, data any) {
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return
-	}
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded)
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-}
-
-func inferStreamFile(raw string) string {
-	latestPos := -1
-	latestPath := ""
-
-	for _, loc := range delimitedFileHeaderPattern.FindAllStringSubmatchIndex(raw, -1) {
-		if len(loc) < 4 {
-			continue
-		}
-		candidate := strings.TrimSpace(raw[loc[2]:loc[3]])
-		if validateGeneratePath(candidate) == "" && loc[0] > latestPos {
-			latestPos = loc[0]
-			latestPath = candidate
-		}
-	}
-
-	for _, loc := range jsonPathFieldPattern.FindAllStringSubmatchIndex(raw, -1) {
-		if len(loc) < 4 {
-			continue
-		}
-		rawVal := raw[loc[2]:loc[3]]
-		var decoded string
-		if err := json.Unmarshal([]byte(`"`+rawVal+`"`), &decoded); err != nil {
-			continue
-		}
-		if validateGeneratePath(decoded) == "" && loc[0] > latestPos {
-			latestPos = loc[0]
-			latestPath = decoded
-		}
-	}
-	return latestPath
-}
-
-func compactStreamPromptForRequest(req Request, fallback string) string {
-	if req.UserPrompt == "" {
-		return fallback
+// Execute runs the pooled MCP + model loop for a single website request,
+// switching across ranked models and backup providers automatically.
+func Execute(ctx context.Context, req Request) (Response, error) {
+	prompt := req.normalizePrompt()
+	if prompt == "" {
+		return Response{}, errors.New("prompt is required")
 	}
 	network := normalizeNetwork(req.Network)
 	if !isSupportedNetwork(network) {
 		network = DefaultGnoNetwork
 	}
-	compactCatalog := FormatCosmicBullDiscoveryContext(network, req.UserPrompt, 2400, false)
-	return compactAuthoringPromptWithContext(req.UserPrompt, "", req.PackagePath, network, compactCatalog, req.Mode, req.EditContext)
-}
+	rawUserPrompt := req.UserPrompt
+	if rawUserPrompt == "" {
+		rawUserPrompt = prompt
+	}
+	isAuthoring := shouldUseContractAuthoringPrompt(prompt)
+	if isAuthoring {
+		prompt = buildContractAuthoringPromptForNetwork(prompt, network, "")
+	} else {
+		prompt = buildGooseyardWorkflowPrompt(prompt)
+	}
 
-func buildCompactEditContext(req *ContractGenerationRequest) string {
-	if req == nil || strings.ToLower(strings.TrimSpace(req.Mode)) != "edit" || req.Context == nil {
-		return ""
+	targets := buildProviderFailoverQueue(req)
+	if len(targets) == 0 {
+		return Response{}, errors.New("provider is required")
 	}
-	var b strings.Builder
-	for _, f := range req.Context.Files {
-		if b.Len() >= 2200 {
-			break
-		}
-		content := f.Content
-		if len(content) > 1000 {
-			content = content[:1000] + "\n// ...truncated"
-		}
-		b.WriteString(wrapUntrustedData("context_file:"+f.Path, content))
-		b.WriteByte('\n')
-	}
-	if req.Context.Selection != nil && b.Len() < 2600 {
-		b.WriteString(wrapUntrustedData("selection:"+req.Context.Selection.Path, req.Context.Selection.Text))
-		b.WriteByte('\n')
-	}
-	return strings.TrimSpace(b.String())
-}
 
-func runAutoTestOperations(ctx context.Context, packagePath string, operations []GenerationOperation) *gno.Result {
-	packageBase := packagePathBase(packagePath)
-	packageFiles := make([]gno.ProjectFile, 0, len(operations))
-	seenNames := make(map[string]struct{}, len(operations))
-	for _, op := range operations {
-		if (op.Op == "create" || op.Op == "update") && strings.HasSuffix(strings.ToLower(op.Path), ".gno") && op.Content != "" {
-			lower := strings.ToLower(op.Path)
-			if strings.HasSuffix(lower, "_filetest.gno") {
-				continue
+	userPrompt := req.normalizePrompt()
+	isAudit := isSecurityAuditPrompt(userPrompt)
+
+	client, mcpErr := sharedMCPPool.acquire(ctx)
+	if mcpErr != nil {
+		fmt.Fprintf(os.Stderr, "gooseyard: MCP unavailable (%v); continuing with embedded Cosmic Bull catalog\n", mcpErr)
+	}
+
+	var modelTools []llm.Tool
+	if client != nil {
+		toolList, toolsErr := client.Tools(ctx)
+		if toolsErr == nil && len(toolList) > 0 {
+			modelTools = make([]llm.Tool, 0, len(toolList))
+			for _, tool := range toolList {
+				modelTools = append(modelTools, llm.Tool{
+					Name:        tool.Name,
+					Description: tool.Description,
+					InputSchema: tool.InputSchema,
+				})
 			}
-			name := op.Path
-			if strings.HasPrefix(lower, "tests/") {
-				name = filepath.Base(op.Path)
-			} else if packageBase != "" && strings.HasPrefix(lower, strings.ToLower(packageBase)+"/tests/") {
-				name = filepath.Base(op.Path)
-			} else if packageBase != "" && strings.HasPrefix(lower, strings.ToLower(packageBase)+"/") {
-				name = name[len(packageBase)+1:]
-			}
-			key := strings.ToLower(name)
-			if _, exists := seenNames[key]; exists {
-				continue
-			}
-			seenNames[key] = struct{}{}
-			packageFiles = append(packageFiles, gno.ProjectFile{Name: name, Body: op.Content})
 		}
 	}
-	if len(packageFiles) == 0 {
-		return nil
-	}
-	testCtx, testCancel := context.WithTimeout(ctx, 120*time.Second)
-	result := gno.TestFiles(testCtx, packageBase, packageFiles)
-	testCancel()
-	return &result
-}
 
-func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Request, req ContractGenerationRequest) {
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
-		prompt = strings.TrimSpace(req.Requirements)
-	}
-	if prompt == "" {
-		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "prompt is required"})
-		return
+	auditToolHint := ""
+	if isAudit && client != nil && len(modelTools) > 0 {
+		auditToolHint = "\n\nConnected gooseyard-mcp tools (`gno_indexer_audit`, `gno_indexer_package_context`, `gno_indexer_function_details`, `gno_list_functions`) are available if you need to check imported packages or verify 8-rule Gno security findings. Still return ONLY the exact requested JSON response."
 	}
 
-	network := normalizeNetwork(req.Network)
-	if !isSupportedNetwork(network) {
-		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "unsupported Gno network"})
-		return
-	}
-	packagePath := strings.TrimSpace(req.PackagePath)
-	if packagePath == "" {
-		packagePath = "gno.land/r/demo/" + slugPackageName(req.Name)
-	} else if !packagePathPattern.MatchString(packagePath) {
-		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": "package_path must be a valid Gno package path"})
-		return
-	}
-	if strings.TrimSpace(req.APIKey) == "" && !llm.AllowsEmptyAPIKey(req.Provider) {
-		writeSSE(w, "error", map[string]any{"code": "missing_api_key", "message": "An API key is required for this provider."})
-		return
-	}
-	if valid, reason := validateContextRequest(&req); !valid {
-		writeSSE(w, "error", map[string]any{"code": "invalid_request", "message": reason})
-		return
-	}
+	var claudeDiscoveryCache string
+	var fullDiscoveryCache string
+	var compactDiscoveryCache string
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	writeSSE(w, "start", map[string]any{"request_id": "stream-" + fmt.Sprintf("%d", time.Now().UnixNano()), "package_path": packagePath})
-
-	discover := envInt("GOOSEYARD_DISCOVERY_PHASE", 1) == 1
-	if req.Discover != nil {
-		discover = *req.Discover
-	}
-	discoveryContext := ""
-	if discover {
-		discoveryContext = FormatCosmicBullDiscoveryContext(network, prompt, 12000, true)
-	}
-	request := Request{
-		Provider:    strings.TrimSpace(req.Provider),
-		APIKey:      strings.TrimSpace(req.APIKey),
-		Model:       strings.TrimSpace(req.Model),
-		Network:     network,
-		Prompt:      buildGenerationPromptForNetwork(&req, network, prompt, discoveryContext),
-		Discover:    discover,
-		UserPrompt:  prompt,
-		PackagePath: packagePath,
-		Mode:        strings.ToLower(strings.TrimSpace(req.Mode)),
-		EditContext: buildCompactEditContext(&req),
-	}
-
-	timeoutSeconds, _ := generationTimeout()
-	providerContext, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSeconds)*time.Second)
-	defer cancel()
-	if s.StreamHandler == nil {
-		s.StreamHandler = DefaultStreamHandler()
-	}
-	var raw strings.Builder
-	seq := 0
-	response, err := s.StreamHandler(providerContext, request, func(chunk StreamChunk) error {
-		if providerContext.Err() != nil {
-			return providerContext.Err()
+	resp, summary, err := executeAttemptWithFailover(ctx, targets, func(attemptCtx context.Context, target providerAttemptTarget, model string) (Response, bool, error) {
+		cfg := llm.ProviderConfig{
+			Name:   target.Provider,
+			APIKey: target.APIKey,
+			Model:  model,
 		}
-		raw.WriteString(chunk.Text)
-		file := inferStreamFile(raw.String())
-		seq++
-		writeSSE(w, "chunk", StreamChunk{File: file, Text: chunk.Text, Index: seq})
-		return nil
+		if err := cfg.Validate(); err != nil {
+			return Response{}, false, err
+		}
+		provider, err := ResolveProvider(cfg)
+		if err != nil {
+			return Response{}, false, err
+		}
+
+		analysis := ""
+		switch typedProvider := provider.(type) {
+		case claude.Provider:
+			basePrompt := prompt
+			if isAuthoring {
+				if claudeDiscoveryCache == "" {
+					claudeDiscoveryCache = buildDiscoveryContext(attemptCtx, network, rawUserPrompt, client)
+				}
+				if claudeDiscoveryCache != "" {
+					basePrompt = buildContractAuthoringPromptForNetwork(userPrompt, network, claudeDiscoveryCache)
+				}
+			} else if auditToolHint != "" {
+				basePrompt += auditToolHint
+			}
+			if req.Discover {
+				planCtx, planCancel := context.WithTimeout(attemptCtx, 150*time.Second)
+				planText, planErr := runDiscoveryPhase(planCtx, typedProvider, network, rawUserPrompt, client)
+				planCancel()
+				if planErr != nil {
+					fmt.Fprintf(os.Stderr, "gooseyard: discovery phase failed (%v); generating from the original prompt\n", planErr)
+				} else {
+					planText = stripThinkingBlocks(planText)
+					analysis = truncateForResponse(planText, 2000)
+					basePrompt += "\n\nAPPROVED BUILD PLAN (from the analysis phase — follow this plan):\n" + planText
+				}
+			}
+			response, err := executeClaudeLoop(attemptCtx, typedProvider, basePrompt, modelTools, client)
+			if err != nil {
+				return Response{}, false, err
+			}
+			response.Analysis = analysis
+			return response, false, nil
+		case chatStreamProvider:
+			planText := ""
+			if req.Discover && isAuthoring {
+				planCtx, planCancel := context.WithTimeout(attemptCtx, 150*time.Second)
+				discovered, planErr := runDiscoveryPhase(planCtx, typedProvider, network, rawUserPrompt, client)
+				planCancel()
+				if planErr != nil {
+					fmt.Fprintf(os.Stderr, "gooseyard: discovery phase failed (%v); generating from the original prompt\n", planErr)
+				} else {
+					planText = stripThinkingBlocks(discovered)
+					analysis = truncateForResponse(planText, 2000)
+				}
+			}
+			var finalPrompt string
+			if !isAuthoring {
+				if usesCompactPrompt(typedProvider) {
+					finalPrompt = rawUserPrompt
+				} else {
+					finalPrompt = prompt
+				}
+				if auditToolHint != "" {
+					finalPrompt += auditToolHint
+				}
+			} else if usesCompactPrompt(typedProvider) {
+				if compactDiscoveryCache == "" {
+					compactDiscoveryCache = buildCompactDiscoveryWithMCP(attemptCtx, network, rawUserPrompt, client, 1800, 1200)
+				}
+				finalPrompt = compactAuthoringPrompt(rawUserPrompt, planText, req.PackagePath, network, compactDiscoveryCache)
+			} else {
+				if fullDiscoveryCache == "" {
+					fullDiscoveryCache = buildDiscoveryContext(attemptCtx, network, rawUserPrompt, client)
+				}
+				finalPrompt = buildContractAuthoringPromptForNetwork(userPrompt, network, fullDiscoveryCache)
+				if planText != "" {
+					finalPrompt += "\n\nAPPROVED BUILD PLAN:\n" + wrapUntrustedData("build_plan", planText)
+				}
+			}
+			var text string
+			if client != nil && len(modelTools) > 0 {
+				text, err = typedProvider.Chat(attemptCtx, finalPrompt, modelTools, client, DefaultMaxToolTurns)
+			} else {
+				text, err = typedProvider.Complete(attemptCtx, finalPrompt)
+			}
+			if err != nil {
+				return Response{}, false, err
+			}
+			return Response{Message: text, Analysis: analysis}, false, nil
+		default:
+			return Response{}, false, fmt.Errorf("unsupported provider implementation: %T", provider)
+		}
 	})
 	if err != nil {
-		code := "provider_error"
-		rawErr := strings.TrimSpace(err.Error())
-		if req.APIKey != "" {
-			rawErr = strings.ReplaceAll(rawErr, req.APIKey, "[redacted]")
-		}
-		message := truncateForResponse("Provider error: "+rawErr, 260)
-		lower := strings.ToLower(rawErr)
-		if errors.Is(providerContext.Err(), context.DeadlineExceeded) {
-			code = "timeout"
-			message = "The provider did not finish within the configured timeout."
-		} else if errors.Is(providerContext.Err(), context.Canceled) {
-			code = "cancelled"
-			message = "Generation was cancelled."
-		} else if strings.Contains(lower, "rate") || strings.Contains(lower, "429") || strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
-			code = "provider_rate_limited"
-			message = "The provider rate limit or quota was reached. Please retry or switch models."
-		} else if strings.Contains(lower, "auth") || strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "api_key_invalid") || strings.Contains(lower, "api key not valid") {
-			code = "provider_authentication"
-			message = "Provider authentication failed. Check the API key in Settings."
-		}
-		writeSSE(w, "error", map[string]any{"code": code, "message": message})
-		return
+		return Response{}, errors.New(redactTargetKeys(err.Error(), targets))
 	}
-
-	parsed, parseFormat, parseErr := parseGeneratedOperationsWithPackage(response.Message, packagePath)
-	if parseErr != nil {
-		writeSSE(w, "error", map[string]any{"code": "malformed_output", "message": "The provider response was incomplete or malformed. Retry with a fresh generation.", "partial": raw.String()})
-		return
-	}
-	contextMap := contextFileMap(nil)
-	if req.Context != nil {
-		contextFiles, _ := contextBudget(req.Context.Files, req.Context.Selection, req.Context.Findings)
-		contextMap = contextFileMap(contextFiles)
-	}
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
-		mode = "create"
+	if summary.Switched {
+		resp.SwitchedProvider = summary.ResolvedProvider
+		resp.SwitchedModel = summary.ResolvedModel
+		resp.SwitchNotice = summary.Notice
 	}
 	operations, warnings := validateGenerateOperations(parsed.Operations, mode, contextMap)
 	if parseFormat == "partial_json" {

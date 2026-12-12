@@ -4,11 +4,11 @@
 
 Use the Gno MCP to support Gno-specific development, package inspection, chain queries, and other operations actually exposed by the configured server.
 
-Official MCP:
-https://mcp.gno.dev/
+Gooseyard Gno MCP (`gooseyard-mcp`):
+https://github.com/izikdepth/gooseyard-mcp
 
-Source repository:
-https://github.com/gnoverse/gno-mcp
+Gooseyard Mainnet Indexer (`gooseyard-indexer`):
+https://github.com/izikdepth/gooseyard-indexer
 
 ## Discover capabilities
 
@@ -18,7 +18,7 @@ The MCP is one discovery source, not a substitute for GitHub, website, or local 
 
 ## Appropriate uses
 
-When supported, use MCP tools to inspect Gno realms and packages, query chain status and account information, evaluate supported expressions, inspect transaction history, call functions, deploy packages, and verify results.
+When supported, use MCP tools (`gno_discover_contracts`, `gno_indexer_search_packages`, `gno_indexer_package_context`, `gno_indexer_search_functions`, `gno_indexer_function_details`, `gno_indexer_audit`, `gno_indexer_testgen`, `gno_indexer_verify`, `gno_list_functions`, `gno_read_source`, `gno_resolve_dependencies`, `gno_integration_guide`, `gno_build_call_tx`) to inspect indexed Gno realms and packages, verify reliability scores, run 8-rule Gno security audits, generate idiomatic Gno tests, prepare unsigned `/vm.m_call` payloads, and verify results.
 
 Use the primary discovery workflow to combine MCP findings with configured website, GitHub, and local-workspace sources.
 

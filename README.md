@@ -16,7 +16,7 @@ Built in collaboration with [Quavence](https://quavence.com).
 
 Gooseyard is a web IDE for creating, testing, reviewing, and deploying [Gno](https://gno.land) smart contracts using your own AI API key.
 
-To give the AI Gno-specific context, Gooseyard uses [gno-mcp](https://github.com/gnoverse/gno-mcp) to access Gno guidance and inspect on-chain code. It also uses Gooseyard's catalogue to find reusable Gno packages and example applications.
+To give the AI Gno-specific context, Gooseyard integrates the external [gooseyard-mcp](https://github.com/izikdepth/gooseyard-mcp) server powered by the [gooseyard-indexer](https://github.com/izikdepth/gooseyard-indexer) and Gooseyard's curated Cosmic Bull catalog.
 
 ## How It Works
 
@@ -53,11 +53,12 @@ Dependencies and build output are not tracked in Git. After a fresh clone:
 
 ```sh
 npm install
-npm install --prefix gooseyard-mcp
-npm run build:mcp
+bash scripts/install-mcp.sh --yes
 npm test
 go test ./...
 ```
+
+Gooseyard installs `izikdepth/gooseyard-mcp` externally into `.gooseyard-mcp/` (auto-synced via `scripts/install-mcp.sh`, git pre-push hooks, CI, and the `Dockerfile`) instead of vendoring MCP source inside the Go repository. Set `GNO_INDEXER_URL` (default `http://127.0.0.1:1111`), `GNO_INDEXER_BIN`, or `GNO_INDEXER_DB` if connecting to a live `gooseyard-indexer` instance.
 
 For a detailed verification checklist, see the [frontend development guide](./frontend/README.md).
 
@@ -110,11 +111,15 @@ No `sudo` is needed while Gooseyard is running. If delegation, the `memory` cont
 
 ## Deploy on Railway
 
-Gooseyard ships with a root [`Dockerfile`](./Dockerfile) and [`railway.toml`](./railway.toml) so Railway builds `./cmd`, compiles `gooseyard-mcp`, bundles Node.js + static assets from `frontend/`, and serves both the UI and API from a single service on `$PORT` with health checks at `/api/health`.
+Gooseyard ships with a v2-ready root [`Dockerfile`](./Dockerfile), [`railway.toml`](./railway.toml), and [`.dockerignore`](./.dockerignore) so Railway builds `./cmd`, compiles upstream `gno`, installs external `gooseyard-mcp`, bundles Node.js + static assets from `frontend/`, and serves both the UI and API from a single service on `$PORT` with health checks at `/api/health`.
 
 1. Connect the repository to a Railway service (leave **Root Directory** blank at the repo root so Railway uses `railway.toml` and `Dockerfile`).
 2. Generate a public domain in Railway Networking settings (`*.up.railway.app`) — same-origin API requests work automatically with zero `ALLOWED_ORIGINS` or frontend URL configuration.
-3. Add any optional backend environment variables (`GOOSEYARD_BACKEND_KEY`, etc.) and deploy.
+3. Configure recommended Railway environment variables as needed:
+   - `GNO_INDEXER_URL=http://<indexer-service>.railway.internal:1111` (connects `gooseyard-mcp` over Railway private networking to your `gooseyard-indexer` service for Mainnet package context, `gno_indexer_audit`, and `gno_indexer_verify`).
+   - `GOOSEYARD_MCP_TOKEN` or `GITHUB_TOKEN` (build-time variable, only needed if `izikdepth/gooseyard-mcp` is private).
+   - `GOOSEYARD_AUTO_SWITCH=1`, `GOOSEYARD_AUTO_REPAIR=1`, `GOOSEYARD_AUTO_TEST=1` (enabled by default in the `Dockerfile`).
+   - Inside unprivileged Railway containers where `bwrap` user namespaces or cgroup v2 delegation are unavailable, `gno/sandbox.go` automatically falls back to `rlimit` isolation so `gno build` and `gno test` still run cleanly.
 
 ### Optional: Separate Frontend Service on Railway
 

@@ -25,7 +25,7 @@ import {
   adaptLegacyGeneration,
   applyOperations,
   undoLastAI,
-} from "../files/ai-ops.js?v=20261205-v12";
+} from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
 import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";

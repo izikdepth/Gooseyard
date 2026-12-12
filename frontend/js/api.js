@@ -119,6 +119,7 @@ export async function generateContractStream(payload, handlers = {}) {
     let data;
     try { data = JSON.parse(dataLines.join("\n")); } catch { errorSeen = true; handlers.onError?.({ code: "malformed_output", message: "The backend received malformed stream protocol data." }); return; }
     if (event === "chunk") handlers.onChunk?.(data);
+    if (event === "status") handlers.onStatus?.(data);
     if (event === "done") { doneSeen = true; handlers.onDone?.(data); }
     if (event === "error") { errorSeen = true; handlers.onError?.(data); }
   };
@@ -198,6 +199,29 @@ export function chat(payload) {
   });
 }
 
+export function fetchProviderPresets() {
+  return request("/api/providers/presets");
+}
+
+export function fetchProviderModels({ provider, apiKey, baseUrl = "" }) {
+  return request("/api/providers/models", {
+    method: "POST",
+    body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+  });
+}
+
+export function runStaticAudit({ pkgPath = "", path = "", source = "", files = undefined }) {
+  return request("/api/contracts/static-audit", {
+    method: "POST",
+    body: JSON.stringify({
+      pkg_path: pkgPath,
+      path,
+      source,
+      ...(files ? { files } : {}),
+    }),
+  });
+}
+
 // Fix-with-AI: POST /api/contracts/fix reuses the edit-mode generation
 // pipeline with one supplied file plus an audit finding or test failure.
 // Returns { proposedSource, explanation } for the review dialog.
@@ -218,6 +242,15 @@ export async function requestContractFix(payload) {
     throw new Error(
       "Enter an API key in AI provider settings or provide a session key for this request.",
     );
+  const modelId = payload.model || active?.modelId || "";
+  const failover = providersModule.buildFailoverPayload
+    ? await providersModule.buildFailoverPayload({
+        primaryId: active?.id,
+        primaryKind: providerKind,
+        primaryModel: modelId,
+        primaryKey: apiKey,
+      })
+    : {};
   const networkKey = await storageModule.get("settings.network", "testnet");
   const response = await request("/api/contracts/fix", {
     method: "POST",
@@ -242,7 +275,8 @@ export async function requestContractFix(payload) {
       instruction: payload.instruction || "",
       provider: providerKind,
       api_key: apiKey,
-      model: payload.model || active?.modelId || "",
+      model: modelId,
+      ...failover,
     }),
   });
   const operations = Array.isArray(response.operations) ? response.operations : [];

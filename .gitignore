@@ -1,9 +1,12 @@
 # Environment and local tooling
 .env
 *.aider
-# Dependencies and build output (restore with npm install + npm run build:mcp)
+# Dependencies and build output (restore external MCP with npm run install:mcp)
 node_modules/
 dist/
+.gooseyard-mcp/
+.mcp.json
+.mcp.json.bak
 
 # OS noise
 .DS_Store
