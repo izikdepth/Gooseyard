@@ -96,26 +96,46 @@ export async function openFixReview({
   };
   const syncAcceptState = () => {
     const val = proposed.value;
-    acceptBtn.disabled = !val.trim() || val === original.value || val.startsWith("Waiting for ") || val.startsWith("No proposed change.");
+    const waiting = val.startsWith("Waiting for ");
+    const failed = val.startsWith("No proposed change.");
+    const empty = !val.trim();
+    const unchanged = val === original.value;
+    const disabled = empty || unchanged || waiting || failed;
+    acceptBtn.disabled = disabled;
+    if (!disabled) {
+      acceptBtn.title = "Apply proposed code to file";
+    } else if (waiting) {
+      acceptBtn.title = "Waiting for AI response before applying";
+    } else if (failed || empty) {
+      acceptBtn.title = "No proposed code available yet";
+    } else {
+      acceptBtn.title = "Edit Proposed or Regenerate so there is a change to apply";
+    }
   };
 
   let runSeq = 0;
   let picker = null;
+  let activeController = null;
 
   async function runFixRequest() {
     const seq = ++runSeq;
+    activeController?.abort();
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    activeController = controller;
     const affectedCode = currentFileSource();
     original.value = affectedCode;
     updateSubtitle();
 
     const creds = await picker?.resolveCredentials();
     if (!creds) {
+      if (activeController === controller) activeController = null;
       proposed.value = affectedCode;
       setStatus("Add an AI provider in Settings to generate fixes.", "error");
       syncAcceptState();
       return;
     }
     if (creds.needsKey) {
+      if (activeController === controller) activeController = null;
       keyWrap.hidden = false;
       keyInput.focus();
       proposed.value = affectedCode;
@@ -128,6 +148,7 @@ export async function openFixReview({
     acceptBtn.disabled = true;
     setStatus(`Generating fix with ${creds.provider}${creds.model ? ` (${creds.model})` : ""}…`, "running");
     proposed.value = `Waiting for ${creds.provider}…`;
+    syncAcceptState();
 
     try {
       const response = await requestContractFix({
@@ -140,15 +161,25 @@ export async function openFixReview({
         testFailure: testFailure || "",
         instruction: instructionInput.value.trim(),
         ...creds,
-      });
+      }, { signal: controller?.signal });
       if (seq !== runSeq || !dialog.isConnected) return;
       proposed.value = typeof response.proposedSource === "string" ? response.proposedSource : affectedCode;
-      setStatus(response.explanation || "Fix ready.", "success");
+      if (!proposed.value.trim() || proposed.value === affectedCode) {
+        setStatus(
+          response.explanation
+            ? `${response.explanation} (No code edits returned; edit Proposed or click Regenerate.)`
+            : "AI returned unchanged code; edit Proposed or click Regenerate with instructions.",
+          "error",
+        );
+      } else {
+        setStatus(response.explanation || "Fix ready.", "success");
+      }
     } catch (error) {
-      if (seq !== runSeq || !dialog.isConnected) return;
+      if (error?.name === "AbortError" || seq !== runSeq || !dialog.isConnected) return;
       setStatus(error.message || "Fix request failed.", "error");
       proposed.value = `No proposed change.\n\n${error.message}`;
     } finally {
+      if (activeController === controller) activeController = null;
       if (seq === runSeq && dialog.isConnected) {
         regenerateBtn.disabled = !picker?.hasProviders();
         syncAcceptState();
@@ -161,14 +192,29 @@ export async function openFixReview({
 
   const onProvidersChanged = () => {
     if (!dialog.isConnected || !picker) return;
-    picker.refresh().then(() => {
+    picker.refresh().then(async () => {
       const has = picker.hasProviders();
       emptyNotice.hidden = has;
       regenerateBtn.disabled = !has;
+      const val = proposed.value;
+      const needsFix = !val.trim() || val === original.value || val.startsWith("No proposed change.");
+      if (has && !activeController && needsFix) {
+        await runFixRequest();
+      }
     }).catch(() => {});
   };
-  const close = () => { if (dialog.open) dialog.close(); };
+  const close = () => {
+    activeController?.abort();
+    activeController = null;
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+    else {
+      dialog.removeAttribute("open");
+      dialog.remove();
+    }
+  };
   dialog.addEventListener("close", () => {
+    activeController?.abort();
+    activeController = null;
     window.removeEventListener("gooseyard:providers-changed", onProvidersChanged);
     dialog.returnValue = "";
     dialog.remove();
@@ -207,7 +253,11 @@ export async function openFixReview({
     }
     if (finding) {
       project.findingStatuses = project.findingStatuses || {};
-      project.findingStatuses[finding.id] = "fix applied, unverified";
+      project.findingStatuses[finding.id] = {
+        status: "fixed",
+        reason: "Fix applied via AI",
+        updatedAt: Date.now(),
+      };
     }
     await storage.projects.save(project).catch(() => {});
     window.dispatchEvent(new CustomEvent("gooseyard:source-changed", { detail: { project } }));

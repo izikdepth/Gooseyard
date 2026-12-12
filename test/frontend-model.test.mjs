@@ -1101,3 +1101,16 @@ test('openSettingsDrawer and renderSettings mount cleanly with all helpers wired
     globalThis.indexedDB = prevIndexedDB;
   }
 });
+
+test('fix-review marks accepted audit findings as fixed and layout.css hides empty-provider notice and styles disabled buttons', () => {
+  const fixReviewSource = fs.readFileSync(new URL('../frontend/js/fix-review.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const apiSource = fs.readFileSync(new URL('../frontend/js/api.js', import.meta.url), 'utf8');
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+
+  assert.match(fixReviewSource, /status:\s*"fixed"/);
+  assert.match(auditSource, /onApplied:\s*\(\)\s*=>\s*renderFindings/);
+  assert.match(apiSource, /isModuleMeta/);
+  assert.match(layoutCss, /\.prompt-empty-provider\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(layoutCss, /\.button:disabled/);
+});
