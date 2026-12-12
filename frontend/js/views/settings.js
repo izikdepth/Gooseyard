@@ -5,16 +5,10 @@ import { icon } from '../icons.js';
 import { fetchProviderModels } from '../api.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js';
-import * as keyVault from '../key-vault.js';
-import {
-  attachLightDismissFallback,
-  buildDataSectionInnerMarkup,
-  mountDataSettingsHandlers,
-  openConfirmation,
-  openTextConfirmation,
-  renderStorageStatus,
-} from './settings-data.js';
+import * as providers from '../providers.js?v=20261209-v41';
+import * as backup from '../backup.js?v=20261209-v43';
+import * as keyVault from '../key-vault.js?v=20261209-v41';
+import { openConfirmDialog, openPromptDialog } from '../ui/confirm-dialog.js?v=20261209-v43';
 
 let saveTimer = null;
 let saveFadeTimer = null;
@@ -1040,4 +1034,130 @@ function openProviderEditor(existing, onSave) {
   }
   if (isEditing) labelInput.focus();
   else kindSelect.focus();
+}
+
+async function openConfirmation(options) {
+  const confirmed = await openConfirmDialog({
+    title: options.title,
+    message: options.text,
+    confirmLabel: options.confirmText || 'Confirm',
+    cancelLabel: options.cancelText || 'Cancel',
+    tone: options.danger ? 'danger' : 'primary',
+  });
+  if (confirmed) await options.onConfirm?.();
+  else await options.onCancel?.();
+}
+
+async function openTextConfirmation(options) {
+  const deleteType = options.title.includes('Delete all');
+  const value = await openPromptDialog({
+    title: options.title,
+    message: options.text,
+    label: options.placeholder || 'Confirmation',
+    placeholder: deleteType ? 'DELETE' : (options.placeholder || ''),
+    confirmLabel: options.confirmText || 'Delete',
+    cancelLabel: 'Cancel',
+    password: Boolean(options.password),
+    required: true,
+    expectedValue: deleteType ? 'DELETE' : '',
+  });
+  if (value !== null) await options.onConfirm?.(value);
+}
+
+async function renderStorageStatus(root) {
+  const scope = root || document;
+  const status = scope.querySelector('#storage-status');
+  const details = scope.querySelector('#storage-details');
+  const summaryLine = scope.querySelector('#settings-data-summary');
+  if (!status || !details) return;
+  status.textContent = 'Checking storage...';
+
+  const timeout = new Promise((resolve) => window.setTimeout(() => resolve({ timeout: true }), 2500));
+  try {
+    const result = await Promise.race([storage.storageStatus(), timeout]);
+    if (result.timeout) throw new Error('Storage status timed out');
+
+    const [lastBackup, projects, providerItems] = await Promise.all([
+      storage.get('backup.lastBackupAt', ''),
+      storage.projects.list(),
+      providers.list()
+    ]);
+    const used = Number(result.usage || 0);
+    const quota = Number(result.quota || 0);
+    const usedText = used >= 1024 * 1024
+      ? `${(used / 1024 / 1024).toFixed(1)} MB`
+      : `${Math.max(0, Math.round(used / 1024))} KB`;
+    const projectCount = `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
+    const providerCount = `${providerItems.length} ${providerItems.length === 1 ? 'provider' : 'providers'}`;
+
+    let backupText = 'No backup yet';
+    if (lastBackup) {
+      const age = Math.max(0, Date.now() - new Date(lastBackup).getTime());
+      const minutes = Math.floor(age / 60000);
+      backupText = minutes < 1 ? 'Backup 1 minute ago' : minutes < 60
+        ? `Backup ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`
+        : age < 86400000
+          ? `Backup ${Math.floor(age / 3600000)} ${Math.floor(age / 3600000) === 1 ? 'hour' : 'hours'} ago`
+          : `Backup ${Math.floor(age / 86400000)} ${Math.floor(age / 86400000) === 1 ? 'day' : 'days'} ago`;
+    }
+
+    status.textContent = `${usedText} used`;
+    if (summaryLine) summaryLine.textContent = `${usedText} used · ${backupText} · ${projectCount}`;
+    const backupLine = scope.querySelector('#storage-backup-line');
+    if (backupLine) backupLine.textContent = `${backupText} · ${projectCount} · ${providerCount}`;
+    const usedLabel = scope.querySelector('#storage-used-label');
+    if (usedLabel) usedLabel.textContent = usedText;
+
+    const meterRow = scope.querySelector('.storage-meter-row');
+    const meter = scope.querySelector('.storage-meter');
+    if (meterRow && meter) {
+      if (quota > 0 && used / quota > 0.5) {
+        const percent = Math.min(100, Math.round((used / quota) * 100));
+        const quotaText = quota >= 1024 * 1024
+          ? `${Math.max(1, Math.round(quota / 1024 / 1024))} MB quota`
+          : `${Math.max(1, Math.round(quota / 1024))} KB quota`;
+        meterRow.querySelector('#storage-quota-label').textContent = quotaText;
+        meterRow.hidden = false;
+        meter.hidden = false;
+        meter.setAttribute('aria-valuenow', String(percent));
+        const fill = scope.querySelector('#storage-meter-fill');
+        if (fill) fill.style.width = `${percent}%`;
+      } else {
+        meterRow.hidden = true;
+        meter.hidden = true;
+      }
+    }
+
+    const protection = scope.querySelector('#storage-protection');
+    if (protection) {
+      protection.replaceChildren();
+      if (result.persisted === true) {
+        const badge = document.createElement('span');
+        badge.className = 'storage-protected-label';
+        badge.textContent = 'Protected';
+        protection.appendChild(badge);
+      } else {
+        const warning = document.createElement('div');
+        warning.className = 'storage-warning-note';
+        warning.innerHTML = '<span aria-hidden="true">⚠</span><span>Your browser may clear this data when space is low</span>';
+        const protect = document.createElement('button');
+        protect.type = 'button';
+        protect.className = 'button button-ghost button-small';
+        protect.textContent = 'Request protection';
+        protect.addEventListener('click', async () => {
+          let allowed = false;
+          try { allowed = await storage.requestPersistenceOnce(); } catch (_error) {}
+          const resultLabel = document.createElement('span');
+          resultLabel.className = allowed ? 'storage-protected-label' : 'storage-declined-label';
+          resultLabel.textContent = allowed ? 'Protected' : 'Your browser declined';
+          protection.replaceChildren(resultLabel);
+        });
+        protection.append(warning, protect);
+      }
+    }
+    details.hidden = false;
+  } catch (_error) {
+    status.textContent = "Storage information isn't available in this browser";
+    details.hidden = true;
+  }
 }

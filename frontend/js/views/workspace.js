@@ -1,22 +1,25 @@
-import { checkBackend } from "../api.js";
+import { checkBackend } from "../api.js?v=20261209-v41";
 import { renderBrandLogo } from "../tab-guard.js";
-import { getBackendBaseUrl } from "../config/backend.js";
-import { createProject } from "../state.js";
+import { getBackendBaseUrl } from "../config/backend.js?v=20261209-v41";
+import { createProject, removeProjectFromList } from "../state.js?v=20261209-v39";
 import { navigate } from "../router.js";
-import { renderCreate } from "./create.js";
-import { renderTest } from "./test.js";
-import { renderAudit } from "./audit.js";
-import { renderDeploy } from "./deploy.js";
-import { mountWalletHeader } from "../ui/wallet-header.js";
-import { openSettingsDrawer } from "./settings.js";
+import { renderCreate, disposeCreate } from "./create.js?v=20261209-v43";
+import { renderTest } from "./test.js?v=20261209-v43";
+import { renderAudit } from "./audit.js?v=20261209-v43";
+import { renderDeploy } from "./deploy.js?v=20261209-v43";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
+import { showToast } from "../ui/toast.js?v=20261209-v43";
+import { mountWalletHeader } from "../ui/wallet-header.js?v=20261207-v30";
+import { openSettingsDrawer } from "./settings.js?v=20261209-v43";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
+import * as providers from "../providers.js?v=20261209-v41";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js";
-import { ensureTree, packageDirectories } from "../files/model.js";
-import { renderExplorer } from "../files/explorer.js";
-import { ProjectEditor } from "../files/editor.js";
-import { WorkspaceConsole } from "../files/console.js";
+import { openPromptModal } from "../prompt-modal.js?v=20261209-v41";
+import { ensureTree, packageDirectories } from "../files/model.js?v=20261205-v12";
+import { renderExplorer } from "../files/explorer.js?v=20261205-v12";
+import { ProjectEditor } from "../files/editor.js?v=20261209-v42";
+import { WorkspaceConsole } from "../files/console.js?v=20261209-v42";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
@@ -24,9 +27,9 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { startInlineEdit } from "../ui/inline-edit.js";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
-import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts } from "../generation-stream.js";
+import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts, getContinuationPayload } from "../generation-stream.js?v=20261209-v42";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;
@@ -45,17 +48,20 @@ export async function renderWorkspace(app, projectId) {
 
   let projects = await storage.projects.list();
   let project = projects.find((item) => item.id === projectId);
+  const explicitEmpty = await storage.get("workspace.empty", false);
 
   if (!project) {
-    if (projects.length === 0) {
+    if (projects.length === 0 && !explicitEmpty) {
       project = createProject("Goose");
       projects = [project];
       await storage.projects.save(project);
-    } else {
+    } else if (projects.length > 0) {
       project = projects[0];
+    } else {
+      project = null;
     }
   }
-  if (recoverInterruptedDrafts(project) | reconcileStaleGeneration(project)) {
+  if (project && (recoverInterruptedDrafts(project) | reconcileStaleGeneration(project))) {
     storage.projects.save(project).catch(() => {});
   }
 
@@ -81,38 +87,43 @@ export async function renderWorkspace(app, projectId) {
   mountWalletHeader(document.querySelector("#wallet-header-controls"));
 
   const title = document.querySelector("#project-title");
-  title.textContent = project.name;
-  document.title = `${project.name} — Gooseyard`;
+  title.textContent = project ? project.name : "No projects";
+  document.title = project ? `${project.name} — Gooseyard` : "Gooseyard";
 
-  renderProjectList(projects, project.id, {
-    onUndoAI: async (target) => {
-      const createActive =
-        target.id === project.id &&
-        document
-          .querySelector('.stage-tab[data-stage="create"]')
-          ?.classList.contains("active");
-      if (createActive) {
-        window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
-        return;
-      }
-      const reverted = await undoLastAI(target);
-      window.dispatchEvent(
-        new CustomEvent("gooseyard:toast", {
-          detail: reverted ? "Last AI change undone" : "No AI change to undo",
-        }),
-      );
-      if (reverted && target.id === project.id) {
-        const activeTab = document.querySelector(".stage-tab.active");
-        if (activeTab?.dataset.stage) setActiveStage(activeTab.dataset.stage);
-      }
-    },
-    onRename: (target, nameEl) => renameProject(target, nameEl),
-    onDelete: (target) => deleteProject(target),
-  });
+  function renderSidebarProjects() {
+    renderProjectList(projects, project?.id || "", {
+      onUndoAI: async (target) => {
+        const createActive =
+          target.id === project?.id &&
+          document
+            .querySelector('.stage-tab[data-stage="create"]')
+            ?.classList.contains("active");
+        if (createActive) {
+          window.dispatchEvent(new CustomEvent("gooseyard:undo-ai"));
+          return;
+        }
+        const reverted = await undoLastAI(target);
+        window.dispatchEvent(
+          new CustomEvent("gooseyard:toast", {
+            detail: reverted ? "Last AI change undone" : "No AI change to undo",
+          }),
+        );
+        if (reverted && target.id === project?.id) {
+          const activeTab = document.querySelector(".stage-tab.active");
+          if (activeTab?.dataset.stage) setActiveStage(activeTab.dataset.stage);
+        }
+      },
+      onRename: (target, nameEl) => renameProject(target, nameEl),
+      onDelete: (target) => deleteProject(target),
+    });
+  }
+  renderSidebarProjects();
 
   document
     .querySelector("#project-title")
-    .addEventListener("dblclick", () => renameProject(project, title));
+    .addEventListener("dblclick", () => {
+      if (project) renameProject(project, title);
+    });
   document.querySelector("#new-project").addEventListener("click", () => {
     const list = document.querySelector("#project-list");
     if (!list) return;
@@ -132,10 +143,11 @@ export async function renderWorkspace(app, projectId) {
       onCancel: () => draft.remove(),
       onCommit: async (name) => {
         draft.remove();
+        await storage.set("workspace.empty", false);
         const newProject = createProject(name);
         projects.push(newProject);
         await storage.projects.save(newProject).catch(() => {});
-        navigate(`/app/project/${newProject.id}`);
+        navigate(`/app/project/${encodeURIComponent(newProject.id)}`);
         return true;
       },
     });
@@ -144,6 +156,7 @@ export async function renderWorkspace(app, projectId) {
 
   document.querySelectorAll(".stage-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
+      if (!project) return;
       project.stage = tab.dataset.stage;
       storage.projects.save(project).catch(() => {});
       setActiveStage(tab.dataset.stage);
@@ -253,6 +266,7 @@ export async function renderWorkspace(app, projectId) {
   );
 
   function refreshModeState() {
+    if (!project) return;
     const primaryFile =
       project.tree?.files?.find((file) => file.path === "realm.gno") ||
       project.tree?.files?.find((file) => /\.gno$/i.test(file.path)) ||
@@ -303,8 +317,11 @@ export async function renderWorkspace(app, projectId) {
       document.querySelector("#deploy-badge").textContent =
         project.deployHistory[0].network || "deployed";
   }
+  let draftRenderSeq = 0;
   function refreshDraftStatus() {
+    if (!project) return;
     reconcileStaleGeneration(project);
+    const seq = ++draftRenderSeq;
     const stageContent = document.querySelector("#stage-content");
     if (!stageContent) return;
     let bar = stageContent.querySelector(".generation-status-bar");
@@ -313,12 +330,16 @@ export async function renderWorkspace(app, projectId) {
       return;
     }
     const draft = project.generationDraft;
+    if (bar && bar.dataset.status === draft.status && draft.status === "generating") {
+      return;
+    }
     if (!bar) {
       bar = document.createElement("div");
       bar.className = "generation-status-bar";
       bar.setAttribute("role", "status");
       stageContent.prepend(bar);
     }
+    bar.dataset.status = draft.status;
     const partialEntries = Object.entries(draft.files || {}).filter(([p, c]) => p && typeof c === "string" && c.trim().length > 0);
     const errReason = draft.error?.message ? `: ${draft.error.message}` : "";
     const labels = {
@@ -351,6 +372,62 @@ export async function renderWorkspace(app, projectId) {
       actions.append(cancel);
     }
     if (["cancelled", "failed"].includes(draft.status)) {
+      const continuation = getContinuationPayload(project);
+      if (continuation) {
+        const continueWrap = document.createElement("div");
+        continueWrap.className = "generation-continue-controls";
+        const providerSelect = document.createElement("select");
+        providerSelect.className = "form-control generation-provider-select";
+        providerSelect.setAttribute("aria-label", "Provider to continue generation");
+        const modelInput = document.createElement("input");
+        modelInput.type = "text";
+        modelInput.className = "form-control generation-model-input";
+        modelInput.setAttribute("aria-label", "Model for continuation");
+        modelInput.placeholder = "Model";
+        const keyInput = document.createElement("input");
+        keyInput.type = "password";
+        keyInput.className = "form-control generation-key-input";
+        keyInput.setAttribute("aria-label", "Session API key");
+        keyInput.placeholder = "API key (session)";
+        keyInput.hidden = true;
+        const continueBtn = document.createElement("button");
+        continueBtn.type = "button";
+        continueBtn.className = "button button-primary button-small";
+        continueBtn.textContent = "Continue";
+        continueWrap.append(providerSelect, modelInput, keyInput, continueBtn);
+        actions.append(continueWrap);
+
+        providers.bindProviderPicker({
+          selectEl: providerSelect,
+          modelInput,
+          keyInput,
+          preferredId: continuation.providerId,
+          preferredModel: continuation.model,
+          isAlive: () => seq === draftRenderSeq && continueWrap.isConnected,
+          onEmpty: () => {
+            providerSelect.hidden = true;
+            modelInput.hidden = true;
+            continueBtn.textContent = "Add provider to continue";
+            continueBtn.onclick = () => openSettingsDrawer("providers");
+          },
+        }).then((picker) => {
+          if (seq !== draftRenderSeq || !continueWrap.isConnected || !picker.hasProviders()) return;
+          continueBtn.onclick = async () => {
+            const creds = await picker.resolveCredentials();
+            if (!creds) return openSettingsDrawer("providers");
+            if (creds.needsKey) {
+              keyInput.hidden = false;
+              keyInput.focus();
+              window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Enter an API key to continue with this provider." }));
+              return;
+            }
+            await setActiveStage("create");
+            window.dispatchEvent(
+              new CustomEvent("gooseyard:continue-generation", { detail: { ...continuation, ...creds } }),
+            );
+          };
+        }).catch(() => {});
+      }
       if (partialEntries.length > 0) {
         const savePartial = document.createElement("button");
         savePartial.type = "button";
@@ -362,6 +439,7 @@ export async function renderWorkspace(app, projectId) {
               project,
               partialEntries.map(([path, content]) => ({ op: "create", path, content, reason: "Recovered partial draft" })),
               draft.requestId,
+              { allowPartial: true },
             );
             refreshDraftStatus();
             await setActiveStage("create");
@@ -383,7 +461,7 @@ export async function renderWorkspace(app, projectId) {
       };
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.className = "button button-primary button-small";
+      retry.className = "button button-secondary button-small";
       retry.textContent = "Retry fresh";
       retry.onclick = () => {
         discardDraft(project);
@@ -458,49 +536,90 @@ export async function renderWorkspace(app, projectId) {
     resultsDock.style.height = "280px";
     await saveDockConfig();
   };
-  resizeHandle.addEventListener("dblclick", resetDockSize);
-  resizeWidthHandle?.addEventListener("dblclick", resetDockSize);
-  let resizing = false;
-  resizeHandle.addEventListener("pointerdown", (event) => {
-    resizing = true;
-    resizeHandle.setPointerCapture(event.pointerId);
-  });
-  resizeHandle.addEventListener("pointermove", (event) => {
-    if (!resizing) return;
-    resultsDock.style.height = `${clampSize(window.innerHeight - event.clientY - 38, 160, window.innerHeight - 100)}px`;
-  });
-  resizeHandle.addEventListener("pointerup", async (event) => {
-    if (!resizing) return;
-    resizing = false;
-    resizeHandle.releasePointerCapture(event.pointerId);
-    await saveDockConfig();
-  });
-  let resizingWidth = false;
-  let dockStartX = 0;
-  let dockStartW = 360;
-  resizeWidthHandle?.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    resizingWidth = true;
-    dockStartX = event.clientX;
-    dockStartW = resultsDock.getBoundingClientRect().width || 360;
-    resizeWidthHandle.classList.add("is-active");
-    resizeWidthHandle.setPointerCapture(event.pointerId);
-  });
-  resizeWidthHandle?.addEventListener("pointermove", (event) => {
-    if (!resizingWidth) return;
-    resultsDock.style.width = `${clampSize(dockStartW - (event.clientX - dockStartX), 240, window.innerWidth - 260)}px`;
-  });
-  resizeWidthHandle?.addEventListener("pointerup", async (event) => {
-    if (!resizingWidth) return;
-    resizingWidth = false;
-    resizeWidthHandle.classList.remove("is-active");
-    try { resizeWidthHandle.releasePointerCapture(event.pointerId); } catch (_error) {}
-    await saveDockConfig();
-  });
+  resizeHandle.addEventListener("dblclick", resetDockSize, { signal: listenerSignal });
+  resizeWidthHandle?.addEventListener("dblclick", resetDockSize, { signal: listenerSignal });
+  const bindDockDrag = (handle, axis) => {
+    if (!handle) return;
+    let active = false;
+    let startX = 0;
+    let startW = 360;
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      active = true;
+      startX = e.clientX;
+      startW = resultsDock.getBoundingClientRect().width || 360;
+      handle.classList.add("is-active");
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+    }, { signal: listenerSignal });
+    handle.addEventListener("pointermove", (e) => {
+      if (!active) return;
+      if (axis === "y") {
+        resultsDock.style.height = `${clampSize(window.innerHeight - e.clientY - 38, 160, window.innerHeight - 100)}px`;
+      } else {
+        resultsDock.style.width = `${clampSize(startW - (e.clientX - startX), 240, window.innerWidth - 260)}px`;
+      }
+    }, { signal: listenerSignal });
+    const stop = async (e) => {
+      if (!active) return;
+      active = false;
+      handle.classList.remove("is-active");
+      try { handle.releasePointerCapture(e.pointerId); } catch {}
+      await saveDockConfig();
+    };
+    handle.addEventListener("pointerup", stop, { signal: listenerSignal });
+    handle.addEventListener("pointercancel", stop, { signal: listenerSignal });
+  };
+  bindDockDrag(resizeHandle, "y");
+  bindDockDrag(resizeWidthHandle, "x");
 
-  setActiveStage(project.stage || "create");
-  storage.set("activity.lastProjectId", project.id);
+  function renderEmptyWorkspace() {
+    project = null;
+    renderSidebarProjects();
+    title.textContent = "No projects";
+    document.title = "Gooseyard";
+    const primaryHost = document.querySelector("#mode-primary-action");
+    if (primaryHost) primaryHost.innerHTML = "";
+    document.querySelectorAll(".stage-tab").forEach((tab) => {
+      tab.classList.remove("active");
+      tab.disabled = true;
+    });
+    const testBadge = document.querySelector("#test-badge");
+    const auditBadge = document.querySelector("#audit-badge");
+    const testStale = document.querySelector("#test-stale");
+    const auditStale = document.querySelector("#audit-stale");
+    const deployBadge = document.querySelector("#deploy-badge");
+    if (testBadge) testBadge.hidden = true;
+    if (auditBadge) auditBadge.hidden = true;
+    if (testStale) testStale.hidden = true;
+    if (auditStale) auditStale.hidden = true;
+    if (deployBadge) deployBadge.textContent = "not deployed";
+    if (resultsDock) resultsDock.hidden = true;
+    const stageContent = document.querySelector("#stage-content");
+    if (!stageContent) return;
+    stageContent.innerHTML = `
+      <div class="workspace-empty-state">
+        <div class="empty-icon" aria-hidden="true">◇</div>
+        <h3>No projects in workspace</h3>
+        <p>Create a new project to start generating, testing, auditing, and deploying Gno smart contracts.</p>
+        <button id="empty-create-project" class="button button-primary" type="button">New project</button>
+      </div>
+    `;
+    stageContent.querySelector("#empty-create-project")?.addEventListener("click", async () => {
+      await storage.set("workspace.empty", false);
+      const next = createProject("Goose");
+      projects.push(next);
+      await storage.projects.save(next).catch(() => {});
+      navigate(`/app/project/${encodeURIComponent(next.id)}`);
+    });
+  }
+
+  if (project) {
+    setActiveStage(project.stage || "create");
+    storage.set("activity.lastProjectId", project.id);
+  } else {
+    renderEmptyWorkspace();
+  }
 
   storage.get("workspace.sidebarCollapsed", false).then((collapsed) => {
     shell.classList.toggle("sidebar-collapsed", Boolean(collapsed));
@@ -532,43 +651,75 @@ export async function renderWorkspace(app, projectId) {
         target.name = nextName;
         target.updatedAt = Date.now();
         await storage.projects.save(target).catch(() => {});
-        if (target.id === project.id) {
+        if (target.id === project?.id) {
           title.textContent = target.name;
           document.title = `${target.name} — Gooseyard`;
         }
-        renderProjectList(projects, project.id, {
-          onRename: (item, nameEl) => renameProject(item, nameEl),
-          onDelete: (item) => deleteProject(item),
-        });
+        renderSidebarProjects();
         return true;
       },
     });
   }
 
-  function deleteProject(target) {
-    if (!window.confirm(`Delete “${target.name}”?`)) return;
-    let undone = false;
-    const toast = document.createElement("div");
-    toast.className = "toast project-delete-toast";
-    toast.textContent = `Deleted “${target.name}”`;
-    const undo = document.createElement("button");
-    undo.type = "button";
-    undo.textContent = "Undo";
-    undo.addEventListener("click", () => {
-      undone = true;
-      toast.remove();
+  async function deleteProject(target) {
+    const confirmed = await openConfirmDialog({
+      title: "Delete project",
+      message: `Delete “${target.name}”? You can undo this from the notification immediately after deleting.`,
+      confirmLabel: "Delete",
+      cancelLabel: "Cancel",
+      tone: "danger",
     });
-    toast.appendChild(undo);
-    document.querySelector("#toast-region").appendChild(toast);
-    window.setTimeout(async () => {
-      toast.remove();
-      if (!undone) await storage.projects.delete(target.id);
-    }, 10000);
+    if (!confirmed) return;
+
+    const snapshot = JSON.parse(JSON.stringify(target));
+    await storage.projects.delete(target.id);
+    const { remaining, deletedWasActive, nextActiveProject } = removeProjectFromList(
+      projects,
+      target.id,
+      project?.id,
+    );
+    projects = remaining;
+
+    if (remaining.length === 0) {
+      await storage.set("workspace.empty", true);
+      if (window.location.hash !== "#/app") {
+        try { window.history.replaceState(null, "", "#/app"); } catch {}
+      }
+      renderEmptyWorkspace();
+    } else if (deletedWasActive && nextActiveProject) {
+      await storage.set("workspace.empty", false);
+      const nextPath = `/app/project/${encodeURIComponent(nextActiveProject.id)}`;
+      if (window.location.hash === `#${nextPath}`) {
+        renderWorkspace(app, nextActiveProject.id);
+      } else {
+        navigate(nextPath);
+      }
+    } else {
+      renderSidebarProjects();
+    }
+
+    showToast({
+      className: "toast project-delete-toast",
+      message: `Deleted “${target.name}”`,
+      actionLabel: "Undo",
+      durationMs: 10000,
+      onAction: async () => {
+        await storage.set("workspace.empty", false);
+        await storage.projects.save(snapshot).catch(() => {});
+        if (deletedWasActive || !project) {
+          navigate(`/app/project/${encodeURIComponent(snapshot.id)}`);
+        } else {
+          if (!projects.some((item) => item.id === snapshot.id)) projects.push(snapshot);
+          renderSidebarProjects();
+        }
+      },
+    });
   }
 
   // Every Generate affordance (header action, Ctrl+K, explorer empty state)
   // opens the same dialog and runs generation on submit.
   async function openGenerateModal() {
+    if (!project) return;
     reconcileStaleGeneration(project);
     if (isGenerationActive(project)) {
       window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Generation is already running — wait or cancel it before injecting a new prompt." }));
@@ -596,6 +747,16 @@ export async function renderWorkspace(app, projectId) {
   window.addEventListener("gooseyard:open-generate", () => openGenerateModal(), {
     signal: listenerSignal,
   });
+  window.addEventListener("gooseyard:open-stage-location", async (event) => {
+    if (!project) return;
+    if (!document.querySelector('.stage-tab[data-stage="create"]')?.classList.contains("active")) {
+      project.stage = "create";
+      await setActiveStage("create");
+    }
+    if (event.detail?.path) {
+      window.dispatchEvent(new CustomEvent("gooseyard:open-location", { detail: event.detail }));
+    }
+  }, { signal: listenerSignal });
 
   async function setActiveStage(stage) {
     document
@@ -616,7 +777,8 @@ export async function renderWorkspace(app, projectId) {
             : "Run audit";
       primaryHost.innerHTML = `<button id="mode-primary" class="button button-primary mode-primary-action-button" type="button">${primaryText}</button>`;
       primaryHost.querySelector("#mode-primary").addEventListener("click", () => {
-        if (stage === "create") {
+        if (stage !== "create") disposeCreate();
+    if (stage === "create") {
           openGenerateModal();
           return;
         }
@@ -624,6 +786,7 @@ export async function renderWorkspace(app, projectId) {
         document.querySelector(`#${targetId}`)?.click();
       });
     }
+    if (stage !== "create") disposeCreate();
     if (stage === "create") {
       await renderCreate(stageContent, project);
       return;
@@ -640,7 +803,17 @@ export async function renderWorkspace(app, projectId) {
       renderDeploy(stageContent, project);
       return;
     }
-    stageContent.innerHTML = `<div class="stage-placeholder"><div class="eyebrow"><span></span> ${stage}</div><h2>${stage[0].toUpperCase() + stage.slice(1)} stage</h2><p>This stage is coming in the next build step.</p></div>`;
+    const placeholder = document.createElement("div");
+    placeholder.className = "stage-placeholder";
+    const eyebrow = document.createElement("div");
+    eyebrow.className = "eyebrow";
+    eyebrow.append(document.createElement("span"), document.createTextNode(` ${stage}`));
+    const h2 = document.createElement("h2");
+    h2.textContent = `${stage.charAt(0).toUpperCase()}${stage.slice(1)} stage`;
+    const p = document.createElement("p");
+    p.textContent = "This stage is coming in the next build step.";
+    placeholder.append(eyebrow, h2, p);
+    stageContent.replaceChildren(placeholder);
   }
 }
 

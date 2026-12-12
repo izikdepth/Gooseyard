@@ -31,6 +31,30 @@ export function renderBrandLogo({ mini = false, priority = false } = {}) {
   return `<picture class="brand-picture"><source srcset="assets/gooseyard-logo-128.webp" type="image/webp" /><img src="assets/gooseyard-logo-128.png" alt="" class="brand-logo-img" width="${size}" height="${size}" decoding="async"${loading}${fetchPriority} /></picture>`;
 }
 
+/**
+ * Detect mobile browsers and small mobile viewports so workspace screens can
+ * display a dedicated notice instead of loading the desktop IDE.
+ */
+export function isMobileDevice(win = typeof window !== "undefined" ? window : null) {
+  if (!win) return false;
+  const nav = win.navigator || {};
+  if (nav.userAgentData?.mobile === true) return true;
+  if (/Mobi|Android|iPhone|iPod|BlackBerry|IEMobile|Opera Mini/i.test(String(nav.userAgent || ""))) {
+    return true;
+  }
+  const width = Number(win.innerWidth || 0);
+  if (width > 0 && width <= 768) return true;
+  if (typeof win.matchMedia === "function") {
+    try {
+      if (win.matchMedia("(max-width: 768px)").matches) return true;
+      if (win.matchMedia("(pointer: coarse) and (hover: none)").matches && width < 1024) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
 export function acquireTabGuard(tabId = null) {
   const store = safeStorage();
   if (!store || typeof window === "undefined") {

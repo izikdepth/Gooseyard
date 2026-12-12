@@ -25,12 +25,41 @@ async function writeToClipboard(text) {
   return copied;
 }
 
+const MAX_CONSOLE_ENTRIES = 300;
+
 export class WorkspaceConsole {
   constructor(container) {
     this.container = container;
     this.entries = [];
     this.active = "Console";
     this.copyTimer = null;
+  }
+  _buildEntryRow(entry) {
+    const row = document.createElement("div");
+    row.className = `console-entry ${entry.kind}`;
+    const time = document.createElement("time");
+    time.textContent = entry.time;
+    const text = document.createElement("span");
+    text.textContent = entry.fileLine
+      ? `${entry.fileLine}: ${entry.message}`
+      : entry.message;
+    if (entry.fileLine) {
+      text.tabIndex = 0;
+      text.className = "console-clickable";
+      const open = () =>
+        window.dispatchEvent(
+          new CustomEvent("gooseyard:open-location", {
+            detail: {
+              path: entry.fileLine.split(":")[0],
+              line: Number(entry.fileLine.split(":")[1]) || 1,
+            },
+          }),
+        );
+      text.onclick = open;
+      text.onkeydown = (e) => { if (e.key === "Enter") open(); };
+    }
+    row.append(time, text);
+    return row;
   }
   mount() {
     this.container.innerHTML = `<div class="console-header"><div class="console-tabs" role="tablist"><button type="button" data-console="Console">Console</button><button type="button" data-console="Tests">Tests</button><button type="button" data-console="Problems">Problems</button></div><div><button type="button" id="console-copy" aria-label="Copy console">Copy</button><button type="button" id="console-toggle" aria-label="Collapse console" title="Collapse console"></button></div></div><div id="console-content" role="tabpanel" tabindex="0" aria-label="Console output"></div>`;
@@ -77,7 +106,7 @@ export class WorkspaceConsole {
     this.render();
   }
   add(tab, message, kind = "info", fileLine = null) {
-    this.entries.push({
+    const entry = {
       tab,
       message: typeof message === "string" ? message : String(message),
       kind,
@@ -87,8 +116,21 @@ export class WorkspaceConsole {
         minute: "2-digit",
         second: "2-digit",
       }),
-    });
-    this.render();
+    };
+    this.entries.push(entry);
+    const trimmed = this.entries.length > MAX_CONSOLE_ENTRIES;
+    if (trimmed) this.entries = this.entries.slice(-MAX_CONSOLE_ENTRIES);
+
+    const host = this.container.querySelector("#console-content");
+    if (!host || trimmed) {
+      this.render();
+      return;
+    }
+    if (this.active === "Console" || entry.tab === this.active) {
+      const wasNearBottom = host.scrollHeight - host.scrollTop - host.clientHeight <= 24;
+      host.append(this._buildEntryRow(entry));
+      if (wasNearBottom) host.scrollTop = host.scrollHeight;
+    }
   }
   clear(tab) {
     this.entries = this.entries.filter((e) => e.tab !== tab);
@@ -104,38 +146,13 @@ export class WorkspaceConsole {
     const host = this.container.querySelector("#console-content");
     const wasNearBottom =
       host.scrollHeight - host.scrollTop - host.clientHeight <= 24;
-    host.replaceChildren();
-    for (const entry of this.entries.filter(
-      (e) => this.active === "Console" || e.tab === this.active,
-    )) {
-      const row = document.createElement("div");
-      row.className = `console-entry ${entry.kind}`;
-      const time = document.createElement("time");
-      time.textContent = entry.time;
-      const text = document.createElement("span");
-      text.textContent = entry.fileLine
-        ? `${entry.fileLine}: ${entry.message}`
-        : entry.message;
-      if (entry.fileLine) {
-        text.tabIndex = 0;
-        text.className = "console-clickable";
-        const open = () =>
-          window.dispatchEvent(
-            new CustomEvent("gooseyard:open-location", {
-              detail: {
-                path: entry.fileLine.split(":")[0],
-                line: Number(entry.fileLine.split(":")[1]) || 1,
-              },
-            }),
-          );
-        text.onclick = open;
-        text.onkeydown = (e) => {
-          if (e.key === "Enter") open();
-        };
+    const frag = document.createDocumentFragment();
+    for (const entry of this.entries) {
+      if (this.active === "Console" || entry.tab === this.active) {
+        frag.append(this._buildEntryRow(entry));
       }
-      row.append(time, text);
-      host.append(row);
     }
+    host.replaceChildren(frag);
     if (wasNearBottom) {
       host.scrollTop = host.scrollHeight;
     }

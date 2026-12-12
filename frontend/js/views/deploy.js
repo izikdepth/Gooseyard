@@ -1,10 +1,11 @@
-import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
-import { assertSavedCode } from "../generation-stream.js";
+import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js?v=20261209-v41";
+import { assertSavedCode } from "../generation-stream.js?v=20261209-v42";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
 import {
   getAddressExplorerUrl,
   getNetwork,
@@ -112,7 +113,7 @@ export function renderDeploy(container, project) {
             <div class="deploy-field deploy-grid-col"><label for="deploy-sender">Sender address</label><input id="deploy-sender" type="text" value="${initialWalletAddress}" placeholder="Connect Adena in header or enter g1…" /></div>
           </div>
 
-          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" placeholder="Gooseyard deployment" /></div>
+          <div class="deploy-field"><label for="deploy-memo">Memo <span>(optional)</span></label><input id="deploy-memo" type="text" value="gooseyard" placeholder="gooseyard" /></div>
 
           <div class="deploy-actions"><button id="deploy-button" class="button button-primary deploy-button" type="button">${initialNetwork === "mainnet" ? "Deploy to Mainnet" : "Deploy to Testnet (Onyx)"} <span aria-hidden="true">→</span></button></div>
           <div class="pane-resize-handle vertical right" data-resize="card-width" role="separator" aria-orientation="vertical" aria-label="Resize deploy card width" tabindex="0" title="Drag to resize; double-click to reset"></div>
@@ -339,7 +340,7 @@ export function renderDeploy(container, project) {
   });
 
   deployButton.addEventListener("click", () => {
-    try { assertSavedCode(project, "Deployment"); } catch (error) { result.className = "deploy-result error-state"; result.textContent = error.message; return; }
+    try { assertSavedCode(project, "Deployment"); } catch (error) { showDeployError(error.message); return; }
     queueDeployment();
   });
 
@@ -362,7 +363,7 @@ export function renderDeploy(container, project) {
       name: directory ? file.path.slice(directory.length + 1) : file.path,
       body: file.content,
     }));
-    const memo = container.querySelector("#deploy-memo")?.value.trim() || "";
+    const memo = container.querySelector("#deploy-memo")?.value.trim() || "gooseyard";
     try {
       preparedDeploy = await prepareDeploy({
         network,
@@ -556,9 +557,13 @@ export function renderDeploy(container, project) {
         `${criticalFindings.length} critical audit finding${criticalFindings.length > 1 ? "s" : ""} open`,
       );
     if (preflightProblems.length) {
-      const proceed = window.confirm(
-        `Pre-flight checks failed: ${preflightProblems.join(" and ")}. Deploy anyway?`,
-      );
+      const proceed = await openConfirmDialog({
+        title: "Pre-flight checks failed",
+        message: `Pre-flight checks failed: ${preflightProblems.join(" and ")}. Deploy anyway?`,
+        confirmLabel: "Deploy anyway",
+        cancelLabel: "Cancel",
+        tone: "primary",
+      });
       if (!proceed) {
         showDeployError(
           `Deployment stopped: ${preflightProblems.join(" and ")}. Fix the issues or choose to continue.`,
@@ -568,7 +573,7 @@ export function renderDeploy(container, project) {
     }
 
     const network = selected.key === "mainnet" ? "gnoland-1" : "onyx-1";
-    const memo = container.querySelector("#deploy-memo").value.trim();
+    const memo = container.querySelector("#deploy-memo")?.value.trim() || "gooseyard";
     const pkgDirs = packageDirectories(project);
     const directory =
       project.selectedPackage && pkgDirs.includes(project.selectedPackage)

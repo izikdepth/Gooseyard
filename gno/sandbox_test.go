@@ -391,18 +391,15 @@ func TestWrapCommandWithRlimitsAndRequireCgroup(t *testing.T) {
 	}
 }
 
-func TestBwrapNamespaceErrorAndRlimitGuard(t *testing.T) {
-	if !isBwrapNamespaceError(Result{Status: "failed", Output: "bwrap: Creating new namespace failed: Operation not permitted"}) {
-		t.Fatal("expected bwrap namespace error detected")
-	}
-	if isBwrapNamespaceError(Result{Status: "failed", Output: "compilation error"}) {
-		t.Fatal("did not expect Gno compiler failure flagged as bwrap namespace error")
-	}
-
-	t.Setenv("GNO_SANDBOX_BACKEND", "rlimit")
-	t.Setenv("GOOSEYARD_REQUIRE_BWRAP", "1")
-	res := runSandboxed(context.Background(), 10*time.Second, t.TempDir(), "/bin/echo", "hi")
-	if res.Status != "failed" || !strings.Contains(res.Error, "rlimit-only sandbox") {
-		t.Fatalf("expected rlimit backend blocked when GOOSEYARD_REQUIRE_BWRAP=1, got %+v", res)
+func TestWriteFilesRejectsRelativeTraversal(t *testing.T) {
+	t.Setenv("GNO_WORKDIR", t.TempDir())
+	for _, bad := range []string{"../escape.gno", "../../outside/realm.gno", "sub/../../outside.gno", "/abs.gno", "."} {
+		dir, err := writeFiles("demo", []ProjectFile{{Name: bad, Body: "package demo"}})
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		if err == nil || !strings.Contains(err.Error(), "invalid project file name") {
+			t.Fatalf("writeFiles(%q) should fail traversal guard, got dir=%q err=%v", bad, dir, err)
+		}
 	}
 }

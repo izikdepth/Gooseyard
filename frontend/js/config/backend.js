@@ -7,6 +7,7 @@ function normalizeHttpUrl(raw, { allowHttp = true } = {}) {
   try {
     const url = new URL(raw.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    if (url.username || url.password) return "";
     if (!allowHttp && url.protocol !== "https:" && !isLocalHostname(url.hostname)) {
       return "";
     }
@@ -18,6 +19,11 @@ function normalizeHttpUrl(raw, { allowHttp = true } = {}) {
 
 function isLocalHostname(hostname) {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function isLocalPage() {
+  if (typeof window === "undefined" || !window.location) return false;
+  return window.location.protocol === "file:" || isLocalHostname(window.location.hostname);
 }
 
 function metaBackendUrl() {
@@ -38,7 +44,7 @@ function savedBackendUrl() {
     const raw = localStorage.getItem("gooseyard:v1:settings.backendUrl");
     if (!raw) return "";
     const parsed = JSON.parse(raw);
-    return normalizeHttpUrl(parsed);
+    return normalizeHttpUrl(parsed, { allowHttp: isLocalPage() });
   } catch (_error) {
     return "";
   }

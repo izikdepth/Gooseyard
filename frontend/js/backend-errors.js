@@ -36,10 +36,14 @@ export function showBackendFailure(container, error) {
   inline.append(message, copy);
 
   const target =
-    container.querySelector(
-      ".inline-status, .test-results, .audit-results, .deploy-result",
-    ) || container;
-  target.prepend(inline);
+    container.querySelector(".audit-findings-pane, .deploy-status-pane, .test-main") ||
+    container;
+  const anchor = target.querySelector(".audit-results, .deploy-result, .test-results-wrap, .test-results");
+  if (anchor && anchor.parentElement === target) {
+    target.insertBefore(inline, anchor);
+  } else {
+    target.prepend(inline);
+  }
 
   window.dispatchEvent(
     new CustomEvent("gooseyard:toast", {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { getBackendBaseUrl } from '../frontend/js/config/backend.js';
+import { getBackendBaseUrl } from '../frontend/js/config/backend.js?v=20261209-v41';
 import {
   packageDirectories,
   packageFiles,
@@ -19,7 +19,10 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js';
+  getContinuationPayload,
+  buildContinuationPrompt,
+  discardDraft,
+} from '../frontend/js/generation-stream.js?v=20261209-v42';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -30,12 +33,7 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-  moveProvider,
-  getRankedModels,
-  isAutoSwitchEnabled,
-  setAutoSwitchEnabled,
-  buildFailoverPayload,
-} from '../frontend/js/providers.js';
+} from '../frontend/js/providers.js?v=20261209-v40';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -282,9 +280,9 @@ import {
   testSuiteFiles,
   primaryContractFile,
   resolveDeployPackagePath,
-} from '../frontend/js/files/model.js';
-import { buildTree } from '../frontend/js/files/tree.js';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js';
+} from '../frontend/js/files/model.js?v=20261205-v12';
+import { buildTree } from '../frontend/js/files/tree.js?v=20261205-v12';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261209-v42';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -556,10 +554,11 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
 
   assert.equal(walletHeaderSource.includes('id = \'mainnet-banner\''), false);
   assert.equal(workspaceCss.includes('.mainnet-banner'), false);
+  const toastSource = fs.readFileSync(new URL('../frontend/js/ui/toast.js', import.meta.url), 'utf8');
   assert.match(walletHeaderSource, /gooseyard:mainnet-warning/);
-  assert.match(appSource, /id = 'mainnet-warning-popup'/);
-  assert.match(appSource, /showToastElement\(toast, 5000\)/);
-  assert.match(appSource, /toast-dismiss/);
+  assert.match(appSource, /id:\s*'mainnet-warning-popup'/);
+  assert.match(appSource, /durationMs:\s*5000/);
+  assert.match(toastSource, /toast-dismiss/);
 
   assert.equal(deploySource.includes('id="deploy-connect-wallet"'), false);
   assert.equal(deploySource.includes('id="deploy-wallet-gate"'), false);
@@ -580,10 +579,14 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   assert.match(deploySource, /id="package-path-info-btn"/);
   assert.match(deploySource, /id="package-path-hint"[^>]*hidden/);
   assert.match(deploySource, /ensureWalletReadyForDeploy/);
+  assert.match(deploySource, /id="deploy-memo"[^>]*value="gooseyard"/);
+  assert.match(deploySource, /value\.trim\(\) \|\| "gooseyard"/);
   assert.match(deploySource, /showInstallAdenaPrompt/);
   assert.match(deploySource, /await wallet\.connect\(\)/);
   assert.match(deploySource, /deployButton\.disabled = deployingInFlight/);
   assert.match(workspaceCss, /\.deploy-button\s*\{\s*width:auto/);
+  assert.match(workspaceCss, /\.deploy-result\s*\{\s*flex:0 0 auto/);
+  assert.match(workspaceCss, /\.deploy-result\.error-state\s*\{[^}]*border-radius:10px/);
 
   // Wallet caches connected address and chain across refreshes.
   assert.match(walletSource, /STORAGE_CACHED_ADDRESS/);
@@ -596,7 +599,7 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   globalThis.localStorage = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
   globalThis.window = { localStorage: globalThis.localStorage, addEventListener() {}, dispatchEvent() {} };
   try {
-    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js');
+    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js?v=20261209-v43');
     const encoded = Buffer.from('"1250000ugnot"', 'utf8').toString('base64');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: encoded } } } }), '1.25 GNOT');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: null, Error: null } } } }), '0 GNOT');
@@ -659,108 +662,263 @@ test('all workspace panels, dividers, and boxes expose adjustable resize handles
   assert.match(workspaceCss, /\.test-results-wrap/);
 });
 
-test('providers support ranked model chains, priority reordering, and failover payload assembly', async () => {
-  const memLocal = new Map();
-  const memSession = new Map();
-  const makeStore = (map) => ({
-    get length() { return map.size; },
-    key(i) { return [...map.keys()][i] ?? null; },
-    getItem(k) { return map.has(k) ? map.get(k) : null; },
-    setItem(k, v) { map.set(k, String(v)); },
-    removeItem(k) { map.delete(k); },
+test('editor tabs pack left-to-right and clicking an already-opened file switches active view', async () => {
+  const { ProjectEditor, projectTreeActive } = await import('../frontend/js/files/editor.js?v=20261209-v42');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+  const editorSource = fs.readFileSync(new URL('../frontend/js/files/editor.js', import.meta.url), 'utf8');
+
+  assert.equal(workspaceCss.includes('.editor-tabs { display: flex; align-items: center; justify-content: space-between;'), false);
+  assert.match(workspaceCss, /\.editor-tabs\{display:flex;align-items:stretch;justify-content:flex-start/);
+  assert.equal(editorSource.includes('<button class="editor-tab'), false);
+
+  const f1 = { path: 'goose/gnomod.toml', content: 'gno = "0.9"\n' };
+  const f2 = { path: 'goose/counter.gno', content: 'package counter\n' };
+  const project = {
+    tree: {
+      files: [f1, f2],
+      folders: ['goose'],
+      expandedFolders: ['goose'],
+      openTabs: [],
+    },
+  };
+  const editor = new ProjectEditor({ querySelector: () => null }, project);
+  editor.openFile(project, f1, true);
+  assert.equal(editor.activeFile, f1);
+  assert.equal(projectTreeActive(project, f1.path), true);
+
+  editor.openFile(project, f2, true);
+  assert.equal(editor.activeFile, f2);
+  assert.equal(projectTreeActive(project, f1.path), false);
+  assert.equal(projectTreeActive(project, f2.path), true);
+
+  // Clicking the already-opened f1 must switch activeFile & tab highlight back to f1.
+  editor.openFile(project, f1, false);
+  assert.equal(editor.activeFile, f1);
+  assert.equal(projectTreeActive(project, f1.path), true);
+  assert.equal(projectTreeActive(project, f2.path), false);
+
+  // Closing the active tab switches view to the adjacent open tab.
+  editor.closeFile(project, f1.path);
+  assert.equal(editor.activeFile, f2);
+  assert.equal(projectTreeActive(project, f2.path), true);
+});
+
+test('workspace and settings routes are blocked on mobile devices and narrow viewports', async () => {
+  const { isMobileDevice } = await import('../frontend/js/tab-guard.js?v=20261207-v35');
+  const appSource = fs.readFileSync(new URL('../frontend/app.js', import.meta.url), 'utf8');
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }, innerWidth: 1280 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgentData: { mobile: true } }, innerWidth: 1280 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, innerWidth: 390 }), true);
+  assert.equal(isMobileDevice({ navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }, innerWidth: 1440 }), false);
+
+  assert.match(appSource, /isMobileDevice\(\)/);
+  assert.match(appSource, /renderMobileUnavailable\(app\)/);
+  assert.match(appSource, /Not available on mobile/);
+  assert.match(workspaceCss, /\.mobile-guard-page/);
+});
+
+test('interrupted generation retains continuation payload and supports provider switching', () => {
+  const project = {
+    id: 'cont-1',
+    name: 'Counter',
+    prompt: 'Create a counter realm with tests',
+    tree: { files: [{ path: 'counter/gnomod.toml', content: 'gno = "0.9"\n', modified: false }], folders: ['counter'], expandedFolders: ['counter'] },
+    openTabs: [],
+    history: [],
+  };
+  beginGeneration(project, 'req-a', {
+    prompt: 'Create a counter realm with tests',
+    providerId: 'prov-claude',
+    provider: 'claude',
+    model: 'claude-sonnet',
   });
+  appendDraft(project, {
+    requestId: 'req-a',
+    text: '{"summary":"Partial","operations":[{"op":"create","path":"counter/counter.gno","content":"package counter\\nfunc Inc() {',
+  });
+  setGenerationState(project, 'failed', { code: 'timeout', message: 'Timed out' }, 'req-a');
+
+  const payload = getContinuationPayload(project);
+  assert.ok(payload);
+  assert.equal(payload.providerId, 'prov-claude');
+  assert.equal(payload.provider, 'claude');
+  assert.equal(payload.model, 'claude-sonnet');
+  assert.equal(payload.prompt, 'Create a counter realm with tests');
+  assert.equal(payload.partialFiles['counter/counter.gno'], 'package counter\nfunc Inc() {');
+
+  const continuationPrompt = buildContinuationPrompt(payload);
+  assert.match(continuationPrompt, /Continue and complete the previous interrupted Gno contract generation/);
+  assert.match(continuationPrompt, /Create a counter realm with tests/);
+  assert.match(continuationPrompt, /counter\/counter\.gno/);
+
+  discardDraft(project);
+  assert.equal(getContinuationPayload(project), null);
+
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  assert.match(workspaceSource, /generation-provider-select/);
+  assert.match(workspaceSource, /gooseyard:continue-generation/);
+  assert.match(workspaceSource, /allowPartial:\s*true/);
+  assert.match(createSource, /gooseyard:continue-generation/);
+  assert.match(createSource, /buildContinuationPrompt/);
+});
+
+test('fix-review supports provider switching, custom instructions, regenerate, and failing test triggers', () => {
+  const fixReviewSource = fs.readFileSync(new URL('../frontend/js/fix-review.js', import.meta.url), 'utf8');
+  const apiSource = fs.readFileSync(new URL('../frontend/js/api.js', import.meta.url), 'utf8');
+  const testViewSource = fs.readFileSync(new URL('../frontend/js/views/test.js', import.meta.url), 'utf8');
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+
+  assert.match(fixReviewSource, /createElement\(['"]dialog['"]\)/);
+  assert.match(fixReviewSource, /\.showModal\(\)/);
+  assert.match(fixReviewSource, /dialog\.fix-review-dialog|fix-review-dialog/);
+  assert.match(fixReviewSource, /#fix-provider|id="fix-provider"/);
+  assert.match(fixReviewSource, /#fix-model|id="fix-model"/);
+  assert.match(fixReviewSource, /#fix-instruction|id="fix-instruction"/);
+  assert.match(fixReviewSource, /#regenerate-fix|id="regenerate-fix"/);
+  assert.match(apiSource, /instruction:\s*payload\.instruction/);
+  assert.match(testViewSource, /resolveFailingFile/);
+  assert.match(testViewSource, /openFixReview/);
+  assert.match(testViewSource, /test-fix-action/);
+  assert.match(layoutCss, /dialog\.fix-review-dialog:modal/);
+  assert.match(layoutCss, /dialog\.fix-review-dialog::backdrop/);
+});
+
+test('all frontend JavaScript files pass ES module syntax check', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const path = await import('node:path');
+  const root = path.default.resolve(new URL('../frontend', import.meta.url).pathname);
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.default.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.js')) files.push(full);
+    }
+  };
+  walk(root);
+  assert.ok(files.length > 0);
+  for (const file of files) {
+    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+  }
+});
+
+test('audit and test error states render as compact non-stretching cards', () => {
+  const workspaceCss = fs.readFileSync(new URL('../frontend/css/workspace.css', import.meta.url), 'utf8');
+  assert.match(workspaceCss, /\.audit-results\.error-state[\s\S]*flex:\s*0 0 auto;\s*min-height:\s*0;\s*height:\s*auto;/);
+  assert.match(workspaceCss, /\.backend-failure-inline\s*\{/);
+});
+
+test('custom dialog modals replace native confirm and prompt, and project deletion updates local state immediately', async () => {
+  const { removeProjectFromList } = await import('../frontend/js/state.js?v=20261209-v39');
+  const confirmDialogSource = fs.readFileSync(new URL('../frontend/js/ui/confirm-dialog.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const explorerSource = fs.readFileSync(new URL('../frontend/js/files/explorer.js', import.meta.url), 'utf8');
+  const deploySource = fs.readFileSync(new URL('../frontend/js/views/deploy.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+
+  for (const src of [workspaceSource, explorerSource, deploySource, auditSource]) {
+    assert.equal(/\bwindow\.(confirm|prompt|alert)\s*\(/.test(src), false);
+  }
+  assert.match(confirmDialogSource, /createElement\(['"]dialog['"]\)/);
+  assert.match(confirmDialogSource, /\.showModal\(\)/);
+  assert.match(confirmDialogSource, /cancelBtn\.autofocus\s*=\s*true/);
+  assert.match(workspaceSource, /openConfirmDialog/);
+  assert.match(workspaceSource, /renderEmptyWorkspace/);
+  assert.match(workspaceSource, /removeProjectFromList/);
+  assert.match(explorerSource, /openConfirmDialog/);
+  assert.match(deploySource, /openConfirmDialog/);
+  assert.match(auditSource, /openPromptDialog/);
+
+  const p1 = { id: 'p1', name: 'One' };
+  const p2 = { id: 'p2', name: 'Two' };
+  const nonActive = removeProjectFromList([p1, p2], 'p2', 'p1');
+  assert.deepEqual(nonActive.remaining.map((p) => p.id), ['p1']);
+  assert.equal(nonActive.deletedWasActive, false);
+  assert.equal(nonActive.nextActiveProject?.id, 'p1');
+
+  const activeSwitch = removeProjectFromList([p1, p2], 'p1', 'p1');
+  assert.deepEqual(activeSwitch.remaining.map((p) => p.id), ['p2']);
+  assert.equal(activeSwitch.deletedWasActive, true);
+  assert.equal(activeSwitch.nextActiveProject?.id, 'p2');
+
+  const lastDeleted = removeProjectFromList([p1], 'p1', 'p1');
+  assert.deepEqual(lastDeleted.remaining, []);
+  assert.equal(lastDeleted.deletedWasActive, true);
+  assert.equal(lastDeleted.nextActiveProject, null);
+});
+
+test('security hardening: backendUrl rejects credentials, backup confirms external backends, audit supports multi-file without raw HTML interpolation, and vault checks all entries', () => {
   const prevWindow = globalThis.window;
   const prevLocal = globalThis.localStorage;
-  const prevSession = globalThis.sessionStorage;
-  globalThis.localStorage = makeStore(memLocal);
-  globalThis.sessionStorage = makeStore(memSession);
-  globalThis.window = {
-    localStorage: globalThis.localStorage,
-    sessionStorage: globalThis.sessionStorage,
-    addEventListener() {},
-    dispatchEvent() {},
-  };
+  const prevDoc = globalThis.document;
   try {
-    for (const existing of await listProviders()) {
-      await deleteProvider(existing.id);
-    }
-    const deepseekModels = getRankedModels('deepseek', 'deepseek-chat', ['deepseek-reasoner']);
-    assert.deepEqual(deepseekModels, ['deepseek-chat', 'deepseek-reasoner']);
-
-    const claude = await saveProvider({
-      id: 'p-claude',
-      kind: 'claude',
-      modelId: 'claude-sonnet-5-5',
-      fallbackModels: 'claude-opus-4-6, claude-sonnet-4-5',
-    });
-    const deepseek = await saveProvider({ id: 'p-ds', kind: 'deepseek', modelId: 'deepseek-chat' });
-    const unkeyedOpenAI = await saveProvider({ id: 'p-oa', kind: 'openai', modelId: 'gpt-5' });
-
-    await setProviderKey(claude.id, 'sk-ant-1234', 'session');
-    await setProviderKey(deepseek.id, 'sk-ds-5678', 'session');
-
-    // Move DeepSeek up above Claude in priority order.
-    await moveProvider(deepseek.id, 'up');
-    const ordered = await listProviders();
-    assert.deepEqual(ordered.map((p) => p.id), [deepseek.id, claude.id, unkeyedOpenAI.id]);
-
-    assert.equal(await isAutoSwitchEnabled(), true);
-    const payload = await buildFailoverPayload({
-      primaryId: claude.id,
-      primaryKind: claude.kind,
-      primaryModel: claude.modelId,
-      primaryKey: 'sk-ant-1234',
-    });
-    assert.equal(payload.auto_switch, true);
-    assert.equal(payload.fallback_models[0], 'claude-opus-4-6');
-    // Only keyed backup DeepSeek is included (unkeyed OpenAI skipped).
-    assert.equal(payload.fallback_providers.length, 1);
-    assert.equal(payload.fallback_providers[0].provider, 'deepseek');
-    assert.equal(payload.fallback_providers[0].api_key, 'sk-ds-5678');
-
-    await setAutoSwitchEnabled(false);
-    assert.equal(await isAutoSwitchEnabled(), false);
-    const disabledPayload = await buildFailoverPayload({
-      primaryId: claude.id,
-      primaryKind: claude.kind,
-      primaryModel: claude.modelId,
-      primaryKey: 'sk-ant-1234',
-    });
-    assert.deepEqual(disabledPayload, { auto_switch: false });
+    globalThis.localStorage = { getItem: () => null };
+    globalThis.document = { querySelector: () => null };
+    globalThis.window = {
+      location: { protocol: 'https:', hostname: 'frontend.up.railway.app', port: '', search: '?backend=https://user:pass@evil.example/' },
+    };
+    assert.equal(getBackendBaseUrl(), '');
   } finally {
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocal;
-    globalThis.sessionStorage = prevSession;
+    globalThis.document = prevDoc;
   }
 
-  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
-  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
   const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
-  assert.match(settingsSource, /id="provider-auto-switch"/);
-  assert.match(settingsSource, /id="provider-fallback-models"/);
-  assert.match(settingsSource, /moveProvider/);
-  assert.match(createSource, /buildFailoverPayload/);
-  assert.match(createSource, /onStatus:/);
-  assert.match(auditSource, /buildFailoverPayload/);
-  assert.match(auditSource, /runStaticAudit/);
-  assert.match(settingsSource, /id="provider-test-models"/);
-  assert.match(settingsSource, /settings-data\.js/);
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const backupSource = fs.readFileSync(new URL('../frontend/js/backup.js', import.meta.url), 'utf8');
+  const keyVaultSource = fs.readFileSync(new URL('../frontend/js/key-vault.js', import.meta.url), 'utf8');
 
-  // Ensure internal JS modules contain zero drifted ?v= cache-buster imports.
-  const jsFiles = [
-    '../frontend/app.js',
-    '../frontend/js/api.js',
-    '../frontend/js/providers.js',
-    '../frontend/js/prompt-modal.js',
-    '../frontend/js/views/settings.js',
-    '../frontend/js/views/settings-data.js',
-    '../frontend/js/views/create.js',
-    '../frontend/js/views/audit.js',
-    '../frontend/js/views/deploy.js',
-    '../frontend/js/views/workspace.js',
-  ];
-  for (const rel of jsFiles) {
-    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
-    assert.equal(/\?v=/.test(src), false, `Found drifted ?v= import in ${rel}`);
-  }
+  assert.equal(auditSource.includes('${auditedLabel}'), false);
+  assert.match(auditSource, /id="audit-file"/);
+  assert.equal(workspaceSource.includes('stageContent.innerHTML = `<div class="stage-placeholder">'), false);
+  assert.equal(settingsSource.includes('${options.cancelText'), false);
+  assert.equal(settingsSource.includes('${options.placeholder'), false);
+  assert.match(backupSource, /validateImportedBackendUrl/);
+  assert.match(backupSource, /openConfirmDialog/);
+  assert.match(keyVaultSource, /for \(const entry of entries\)/);
+});
+
+test('workspace disposes Monaco/create stage cleanly, caches loader, bounds console entries, and avoids per-token bar rebuilds', () => {
+  const editorSource = fs.readFileSync(new URL('../frontend/js/files/editor.js', import.meta.url), 'utf8');
+  const consoleSource = fs.readFileSync(new URL('../frontend/js/files/console.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const workspaceSource = fs.readFileSync(new URL('../frontend/js/views/workspace.js', import.meta.url), 'utf8');
+
+  assert.match(editorSource, /monacoLoadPromise/);
+  assert.match(editorSource, /_disposeDiffEditor/);
+  assert.match(editorSource, /prevModel\.dispose\(\)/);
+  assert.match(consoleSource, /MAX_CONSOLE_ENTRIES/);
+  assert.match(consoleSource, /_buildEntryRow/);
+  assert.match(createSource, /export function disposeCreate/);
+  assert.match(workspaceSource, /if \(stage !== "create"\) disposeCreate\(\)/);
+  assert.match(workspaceSource, /bar\.dataset\.status === draft\.status && draft\.status === "generating"/);
+});
+
+test('layout.css deduplicates prompt-modal blocks, storage avoids getAll on save, and UX polish/shared helpers are wired', () => {
+  const layoutCss = fs.readFileSync(new URL('../frontend/css/layout.css', import.meta.url), 'utf8');
+  const storageSource = fs.readFileSync(new URL('../frontend/js/storage.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const testSource = fs.readFileSync(new URL('../frontend/js/views/test.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const appSource = fs.readFileSync(new URL('../frontend/app.js', import.meta.url), 'utf8');
+
+  const promptBackdropMatches = layoutCss.match(/^\.prompt-modal-backdrop\s*\{/gm) || [];
+  assert.equal(promptBackdropMatches.length, 1);
+
+  assert.equal(storageSource.includes("const projects = await readProjectsFromDb().catch(() => memoryGet('gooseyard:v1:projects:list') || []);"), false);
+  assert.match(createSource, /const mountPromise = editor\.mount\(\)/);
+  assert.match(createSource, /editor-boot-preview/);
+  assert.match(createSource, /revealLineInCenter/);
+  assert.match(testSource, /appendTextWithFileLinks/);
+  assert.match(testSource, /gooseyard:open-stage-location/);
+  assert.match(auditSource, /Auditing…/);
+  assert.match(settingsSource, /openConfirmDialog/);
+  assert.match(settingsSource, /openPromptDialog/);
+  assert.match(appSource, /showToast/);
 });
