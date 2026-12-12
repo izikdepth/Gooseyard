@@ -1,6 +1,7 @@
 import * as storage from '../storage.js';
 import * as providers from '../providers.js';
 import * as backup from '../backup.js';
+import { openConfirmDialog, openPromptDialog } from '../ui/confirm-dialog.js';
 
 export function attachLightDismissFallback(dialog, onDismiss) {
   if ('closedBy' in HTMLDialogElement.prototype) return;
@@ -43,85 +44,32 @@ export function buildDataSectionInnerMarkup() {
   `;
 }
 
-export function openConfirmation(options) {
-  const modal = document.createElement('dialog');
-  modal.className = 'settings-dialog settings-confirm-dialog';
-  modal.setAttribute('aria-labelledby', 'settings-confirm-title');
-  modal.setAttribute('closedby', 'any');
-  modal.innerHTML = `<h1 id="settings-confirm-title"></h1><p></p><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button" autofocus>${options.cancelText || 'Cancel'}</button><button class="button ${options.danger ? 'button-danger' : 'button-primary'} confirm-action" type="button">${options.confirmText || 'Confirm'}</button></div>`;
-  modal.querySelector('#settings-confirm-title').textContent = options.title;
-  modal.querySelector('p').textContent = options.text;
-  document.body.appendChild(modal);
-
-  const closeWith = (value) => {
-    if (typeof modal.close === 'function' && modal.open) modal.close(value);
-    else modal.remove();
-  };
-
-  modal.querySelector('.cancel-confirm').addEventListener('click', () => closeWith('cancel'));
-  modal.querySelector('.confirm-action').addEventListener('click', () => closeWith('confirm'));
-  attachLightDismissFallback(modal, () => closeWith(''));
-
-  modal.addEventListener('close', async () => {
-    const result = modal.returnValue;
-    modal.returnValue = '';
-    modal.remove();
-    if (result === 'confirm') await options.onConfirm?.();
-    else if (result === 'cancel') await options.onCancel?.();
+export async function openConfirmation(options) {
+  const confirmed = await openConfirmDialog({
+    title: options.title,
+    message: options.text,
+    confirmLabel: options.confirmText || 'Confirm',
+    cancelLabel: options.cancelText || 'Cancel',
+    tone: options.danger ? 'danger' : 'primary',
   });
-
-  try {
-    if (typeof modal.showModal === 'function') modal.showModal();
-    else modal.setAttribute('open', '');
-  } catch (_error) {
-    modal.setAttribute('open', '');
-  }
+  if (confirmed) await options.onConfirm?.();
+  else await options.onCancel?.();
 }
 
-export function openTextConfirmation(options) {
-  const modal = document.createElement('dialog');
-  modal.className = 'settings-dialog settings-confirm-dialog';
-  modal.setAttribute('aria-labelledby', 'settings-text-title');
-  modal.setAttribute('closedby', 'any');
-  modal.innerHTML = `<h1 id="settings-text-title"></h1><p></p><form method="dialog"><label class="settings-confirm-input"><span>${options.placeholder || 'Confirmation'}</span><input type="${options.password ? 'password' : 'text'}" autocomplete="off" autofocus /></label><div class="wallet-confirm-actions"><button class="button button-secondary cancel-confirm" type="button">Cancel</button><button class="button button-danger confirm-action" type="submit">${options.confirmText || 'Delete'}</button></div></form>`;
-  modal.querySelector('#settings-text-title').textContent = options.title;
-  modal.querySelector('p').textContent = options.text;
-  const form = modal.querySelector('form');
-  const input = modal.querySelector('input');
-  const confirm = modal.querySelector('.confirm-action');
+export async function openTextConfirmation(options) {
   const deleteType = options.title.includes('Delete all');
-  if (deleteType) input.placeholder = 'DELETE';
-  confirm.disabled = deleteType;
-  input.addEventListener('input', () => { confirm.disabled = deleteType ? input.value !== 'DELETE' : !input.value.trim(); });
-  document.body.appendChild(modal);
-
-  const closeWith = (value) => {
-    if (typeof modal.close === 'function' && modal.open) modal.close(value);
-    else modal.remove();
-  };
-
-  modal.querySelector('.cancel-confirm').addEventListener('click', () => closeWith(''));
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    if (!confirm.disabled) closeWith('confirm');
+  const value = await openPromptDialog({
+    title: options.title,
+    message: options.text,
+    label: options.placeholder || 'Confirmation',
+    placeholder: deleteType ? 'DELETE' : (options.placeholder || ''),
+    confirmLabel: options.confirmText || 'Delete',
+    cancelLabel: 'Cancel',
+    password: Boolean(options.password),
+    required: true,
+    expectedValue: deleteType ? 'DELETE' : '',
   });
-  attachLightDismissFallback(modal, () => closeWith(''));
-
-  modal.addEventListener('close', async () => {
-    const result = modal.returnValue;
-    const value = input.value;
-    modal.returnValue = '';
-    modal.remove();
-    if (result === 'confirm') await options.onConfirm?.(value);
-  });
-
-  try {
-    if (typeof modal.showModal === 'function') modal.showModal();
-    else modal.setAttribute('open', '');
-  } catch (_error) {
-    modal.setAttribute('open', '');
-  }
-  input.focus();
+  if (value !== null) await options.onConfirm?.(value);
 }
 
 export function mountDataSettingsHandlers(root, { refreshStorage, renderProviderList, markSaveError, notifyProvidersChanged }) {

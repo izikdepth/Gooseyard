@@ -6,9 +6,14 @@ import { fetchProviderModels } from '../api.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
 import * as providers from '../providers.js';
-import * as backup from '../backup.js';
 import * as keyVault from '../key-vault.js';
 import { openConfirmDialog, openPromptDialog } from '../ui/confirm-dialog.js';
+import {
+  attachLightDismissFallback,
+  buildDataSectionInnerMarkup,
+  mountDataSettingsHandlers,
+  renderStorageStatus,
+} from './settings-data.js';
 
 let saveTimer = null;
 let saveFadeTimer = null;
@@ -252,22 +257,23 @@ async function mountSettingsController(root, { signal } = {}) {
   await refreshStorage();
 
   if (await storage.get('providers.protection', 'session') === 'passphrase') {
-    openTextConfirmation({
+    openPromptDialog({
       title: 'Unlock saved provider keys',
-      text: 'Enter the passphrase for your saved provider keys.',
+      message: 'Enter the passphrase for your saved provider keys.',
+      label: 'Passphrase',
       placeholder: 'Passphrase',
       password: true,
-      confirmText: 'Unlock',
-      onConfirm: async (value) => {
-        if (value) {
-          try {
-            await keyVault.unlock(value);
-            await renderProviderList();
-            notifyProvidersChanged();
-          } catch (_error) {
-            markSaveError('Could not unlock provider keys.');
-          }
-        }
+      required: true,
+      confirmLabel: 'Unlock',
+      cancelLabel: 'Cancel',
+    }).then(async (value) => {
+      if (!value) return;
+      try {
+        await keyVault.unlock(value);
+        await renderProviderList();
+        notifyProvidersChanged();
+      } catch (_error) {
+        markSaveError('Could not unlock provider keys.');
       }
     });
   }
@@ -291,7 +297,10 @@ export function closeSettingsDrawer() {
   closeTopLayer(drawer);
 }
 
-export async function openSettingsDrawer({ section, trigger, toggle = false } = {}) {
+export async function openSettingsDrawer(options = {}) {
+  const { section, trigger, toggle = false } = typeof options === 'string'
+    ? { section: options }
+    : (options || {});
   const existing = document.querySelector('#settings-drawer');
   if (existing) {
     if (existing.open && !existing.hasAttribute('data-closing')) {
@@ -675,19 +684,19 @@ async function renderProviderListIn(root, refreshStorage) {
     edit.addEventListener('click', () => { menu.hidden = true; openProviderEditor(providerItem, rerender); });
     const del = document.createElement('button');
     del.type = 'button'; del.setAttribute('role', 'menuitem'); del.className = 'danger'; del.textContent = 'Delete';
-    del.addEventListener('click', () => {
+    del.addEventListener('click', async () => {
       menu.hidden = true;
-      openConfirmation({
+      const confirmed = await openConfirmDialog({
         title: 'Delete provider?',
-        text: `Delete “${name.textContent}”?`,
-        confirmText: 'Delete',
-        danger: true,
-        onConfirm: async () => {
-          await providers.deleteProvider(providerItem.id);
-          await rerender();
-          notifyProvidersChanged();
-        }
+        message: `Delete “${name.textContent}”?`,
+        confirmLabel: 'Delete',
+        cancelLabel: 'Cancel',
+        tone: 'danger',
       });
+      if (!confirmed) return;
+      await providers.deleteProvider(providerItem.id);
+      await rerender();
+      notifyProvidersChanged();
     });
     menu.append(edit, del);
 
@@ -715,14 +724,16 @@ function closeProviderMenus() {
   document.querySelectorAll('.provider-menu-button').forEach((button) => button.setAttribute('aria-expanded', 'false'));
 }
 
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  const openMenu = document.querySelector('.provider-menu:not([hidden])');
-  if (openMenu) {
-    event.stopPropagation();
-    closeProviderMenus();
-  }
-});
+if (typeof document !== 'undefined') {
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const openMenu = document.querySelector('.provider-menu:not([hidden])');
+    if (openMenu) {
+      event.stopPropagation();
+      closeProviderMenus();
+    }
+  });
+}
 
 // Provider presets: fixed endpoints plus a default model (prefilled in the
 // Advanced section, where the model can be overridden per provider).
@@ -1034,130 +1045,4 @@ function openProviderEditor(existing, onSave) {
   }
   if (isEditing) labelInput.focus();
   else kindSelect.focus();
-}
-
-async function openConfirmation(options) {
-  const confirmed = await openConfirmDialog({
-    title: options.title,
-    message: options.text,
-    confirmLabel: options.confirmText || 'Confirm',
-    cancelLabel: options.cancelText || 'Cancel',
-    tone: options.danger ? 'danger' : 'primary',
-  });
-  if (confirmed) await options.onConfirm?.();
-  else await options.onCancel?.();
-}
-
-async function openTextConfirmation(options) {
-  const deleteType = options.title.includes('Delete all');
-  const value = await openPromptDialog({
-    title: options.title,
-    message: options.text,
-    label: options.placeholder || 'Confirmation',
-    placeholder: deleteType ? 'DELETE' : (options.placeholder || ''),
-    confirmLabel: options.confirmText || 'Delete',
-    cancelLabel: 'Cancel',
-    password: Boolean(options.password),
-    required: true,
-    expectedValue: deleteType ? 'DELETE' : '',
-  });
-  if (value !== null) await options.onConfirm?.(value);
-}
-
-async function renderStorageStatus(root) {
-  const scope = root || document;
-  const status = scope.querySelector('#storage-status');
-  const details = scope.querySelector('#storage-details');
-  const summaryLine = scope.querySelector('#settings-data-summary');
-  if (!status || !details) return;
-  status.textContent = 'Checking storage...';
-
-  const timeout = new Promise((resolve) => window.setTimeout(() => resolve({ timeout: true }), 2500));
-  try {
-    const result = await Promise.race([storage.storageStatus(), timeout]);
-    if (result.timeout) throw new Error('Storage status timed out');
-
-    const [lastBackup, projects, providerItems] = await Promise.all([
-      storage.get('backup.lastBackupAt', ''),
-      storage.projects.list(),
-      providers.list()
-    ]);
-    const used = Number(result.usage || 0);
-    const quota = Number(result.quota || 0);
-    const usedText = used >= 1024 * 1024
-      ? `${(used / 1024 / 1024).toFixed(1)} MB`
-      : `${Math.max(0, Math.round(used / 1024))} KB`;
-    const projectCount = `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
-    const providerCount = `${providerItems.length} ${providerItems.length === 1 ? 'provider' : 'providers'}`;
-
-    let backupText = 'No backup yet';
-    if (lastBackup) {
-      const age = Math.max(0, Date.now() - new Date(lastBackup).getTime());
-      const minutes = Math.floor(age / 60000);
-      backupText = minutes < 1 ? 'Backup 1 minute ago' : minutes < 60
-        ? `Backup ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`
-        : age < 86400000
-          ? `Backup ${Math.floor(age / 3600000)} ${Math.floor(age / 3600000) === 1 ? 'hour' : 'hours'} ago`
-          : `Backup ${Math.floor(age / 86400000)} ${Math.floor(age / 86400000) === 1 ? 'day' : 'days'} ago`;
-    }
-
-    status.textContent = `${usedText} used`;
-    if (summaryLine) summaryLine.textContent = `${usedText} used · ${backupText} · ${projectCount}`;
-    const backupLine = scope.querySelector('#storage-backup-line');
-    if (backupLine) backupLine.textContent = `${backupText} · ${projectCount} · ${providerCount}`;
-    const usedLabel = scope.querySelector('#storage-used-label');
-    if (usedLabel) usedLabel.textContent = usedText;
-
-    const meterRow = scope.querySelector('.storage-meter-row');
-    const meter = scope.querySelector('.storage-meter');
-    if (meterRow && meter) {
-      if (quota > 0 && used / quota > 0.5) {
-        const percent = Math.min(100, Math.round((used / quota) * 100));
-        const quotaText = quota >= 1024 * 1024
-          ? `${Math.max(1, Math.round(quota / 1024 / 1024))} MB quota`
-          : `${Math.max(1, Math.round(quota / 1024))} KB quota`;
-        meterRow.querySelector('#storage-quota-label').textContent = quotaText;
-        meterRow.hidden = false;
-        meter.hidden = false;
-        meter.setAttribute('aria-valuenow', String(percent));
-        const fill = scope.querySelector('#storage-meter-fill');
-        if (fill) fill.style.width = `${percent}%`;
-      } else {
-        meterRow.hidden = true;
-        meter.hidden = true;
-      }
-    }
-
-    const protection = scope.querySelector('#storage-protection');
-    if (protection) {
-      protection.replaceChildren();
-      if (result.persisted === true) {
-        const badge = document.createElement('span');
-        badge.className = 'storage-protected-label';
-        badge.textContent = 'Protected';
-        protection.appendChild(badge);
-      } else {
-        const warning = document.createElement('div');
-        warning.className = 'storage-warning-note';
-        warning.innerHTML = '<span aria-hidden="true">⚠</span><span>Your browser may clear this data when space is low</span>';
-        const protect = document.createElement('button');
-        protect.type = 'button';
-        protect.className = 'button button-ghost button-small';
-        protect.textContent = 'Request protection';
-        protect.addEventListener('click', async () => {
-          let allowed = false;
-          try { allowed = await storage.requestPersistenceOnce(); } catch (_error) {}
-          const resultLabel = document.createElement('span');
-          resultLabel.className = allowed ? 'storage-protected-label' : 'storage-declined-label';
-          resultLabel.textContent = allowed ? 'Protected' : 'Your browser declined';
-          protection.replaceChildren(resultLabel);
-        });
-        protection.append(warning, protect);
-      }
-    }
-    details.hidden = false;
-  } catch (_error) {
-    status.textContent = "Storage information isn't available in this browser";
-    details.hidden = true;
-  }
 }
