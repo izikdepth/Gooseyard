@@ -5,10 +5,10 @@ import { icon } from '../icons.js';
 import { fetchProviderModels } from '../api.js';
 import * as wallet from '../wallet.js';
 import * as storage from '../storage.js';
-import * as providers from '../providers.js?v=20261209-v41';
-import * as backup from '../backup.js?v=20261209-v43';
-import * as keyVault from '../key-vault.js?v=20261209-v41';
-import { openConfirmDialog, openPromptDialog } from '../ui/confirm-dialog.js?v=20261209-v43';
+import * as providers from '../providers.js';
+import * as backup from '../backup.js';
+import * as keyVault from '../key-vault.js';
+import { openConfirmDialog, openPromptDialog } from '../ui/confirm-dialog.js';
 
 let saveTimer = null;
 let saveFadeTimer = null;

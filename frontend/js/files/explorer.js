@@ -13,8 +13,8 @@ import {
 } from "./model.js";
 import { fileIcon, folderForPath } from "./tree.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
-import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
+import { startInlineEdit } from "../ui/inline-edit.js";
+import { openConfirmDialog } from "../ui/confirm-dialog.js";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);

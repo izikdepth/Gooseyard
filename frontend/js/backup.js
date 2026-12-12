@@ -1,7 +1,7 @@
 // Creates, validates, and restores Gooseyard JSON backups.
 import * as storage from './storage.js';
-import * as providers from './providers.js?v=20261209-v41';
-import { openConfirmDialog } from './ui/confirm-dialog.js?v=20261209-v43';
+import * as providers from './providers.js';
+import { openConfirmDialog } from './ui/confirm-dialog.js';
 
 function validateImportedBackendUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return { url: '', external: false };

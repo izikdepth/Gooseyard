@@ -1,7 +1,7 @@
 import { getRoute, routePattern } from './js/router.js';
-import { renderLanding } from './js/views/landing.js?v=20261207-v17';
-import { acquireTabGuard, isMobileDevice, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js?v=20261207-v35';
-import { showToast } from './js/ui/toast.js?v=20261209-v43';
+import { renderLanding } from './js/views/landing.js';
+import { acquireTabGuard, isMobileDevice, MAX_ACTIVE_WORKSPACE_TABS } from './js/tab-guard.js';
+import { showToast } from './js/ui/toast.js';
 import * as persistence from './js/storage.js';
 
 const app = document.querySelector('#app');
@@ -76,8 +76,8 @@ async function renderRoute() {
     const openWorkspace = () => {
       const target =
         pattern === 'app'
-          ? import('./js/views/workspace.js?v=20261209-v43').then(({ renderWorkspace }) => renderWorkspace(app))
-          : import('./js/views/workspace.js?v=20261209-v43').then(({ renderWorkspace }) => {
+          ? import('./js/views/workspace.js').then(({ renderWorkspace }) => renderWorkspace(app))
+          : import('./js/views/workspace.js').then(({ renderWorkspace }) => {
               const projectId = decodeURIComponent(route.split('/').pop());
               return renderWorkspace(app, projectId);
             });
@@ -98,7 +98,7 @@ async function renderRoute() {
     activeWorkspaceGuard?.release();
     activeWorkspaceGuard = null;
     document.title = 'Settings — Gooseyard';
-    await import('./js/views/settings.js?v=20261209-v43').then(({ renderSettings }) => renderSettings(app));
+    await import('./js/views/settings.js').then(({ renderSettings }) => renderSettings(app));
   } else {
     app.innerHTML = '<main class="empty-page"><h1>Page not found</h1><p>The route does not exist.</p><a class="button button-primary" href="#/">Return home</a></main>';
   }
