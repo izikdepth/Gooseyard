@@ -13,7 +13,8 @@ import {
 } from "./model.js";
 import { fileIcon, folderForPath } from "./tree.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { startInlineEdit } from "../ui/inline-edit.js";
+import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
+import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
 
 export async function renderExplorer(container, project, editor, consolePanel) {
   ensureTree(project);
@@ -225,6 +226,19 @@ export async function renderExplorer(container, project, editor, consolePanel) {
       (el) => el.dataset.path === path,
     );
   }
+
+  const onActiveFile = (event) => {
+    if (!tree.isConnected) {
+      window.removeEventListener("gooseyard:active-file", onActiveFile);
+      return;
+    }
+    const nextPath = event.detail?.path;
+    if (!nextPath || (selectedPath === nextPath && !selectedIsFolder)) return;
+    selectedPath = nextPath;
+    selectedIsFolder = false;
+    syncSelectionInPlace(nextPath, false);
+  };
+  window.addEventListener("gooseyard:active-file", onActiveFile);
 
   function syncSelectionInPlace(targetPath, isFolder) {
     tree.querySelectorAll("[data-path]").forEach((row) => {
@@ -504,7 +518,14 @@ export async function renderExplorer(container, project, editor, consolePanel) {
   }
 
   async function deleteTarget(path, folder) {
-    if (!window.confirm(`Delete ${path}?`)) return;
+    const confirmed = await openConfirmDialog({
+      title: folder ? "Delete folder" : "Delete file",
+      message: `Delete ${path}? You can undo from the notification immediately after deleting.`,
+      confirmLabel: "Delete",
+      cancelLabel: "Cancel",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     const snapshot = JSON.stringify(project.tree);
     const tabsSnapshot = JSON.stringify(project.openTabs || []);
     const ok = await commit("Deleted", () => deletePath(project, path));

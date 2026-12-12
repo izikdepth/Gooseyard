@@ -47,3 +47,14 @@ export function createProject(name) {
     updatedAt: now,
   };
 }
+
+export function removeProjectFromList(projects, deletedId, activeProjectId) {
+  const remaining = (Array.isArray(projects) ? projects : []).filter(
+    (item) => item?.id !== deletedId,
+  );
+  const deletedWasActive = activeProjectId === deletedId;
+  const nextActiveProject = deletedWasActive
+    ? remaining[0] || null
+    : remaining.find((item) => item?.id === activeProjectId) || remaining[0] || null;
+  return { remaining, deletedWasActive, nextActiveProject };
+}

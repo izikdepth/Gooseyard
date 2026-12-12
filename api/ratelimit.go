@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,12 @@ func (s *Server) clientIP(r *http.Request) string {
 	}
 	if os.Getenv("TRUST_PROXY") == "1" {
 		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			return strings.TrimSpace(strings.Split(forwarded, ",")[0])
+			parts := strings.Split(forwarded, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if candidate := strings.TrimSpace(parts[i]); candidate != "" {
+					return candidate
+				}
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
@@ -32,6 +38,45 @@ func (s *Server) clientIP(r *http.Request) string {
 		return strings.TrimSpace(r.RemoteAddr)
 	}
 	return "unknown"
+}
+
+// allowWindowedHit applies a sliding-window per-key cap and evicts expired keys before
+// bounding total entries at maxRateLimitEntries.
+func allowWindowedHit(mu *sync.Mutex, buckets *map[string][]time.Time, key string, limit, windowSeconds int) bool {
+	now := time.Now()
+	cutoff := now.Add(-time.Duration(windowSeconds) * time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if *buckets == nil {
+		*buckets = make(map[string][]time.Time)
+	}
+	store := *buckets
+	if _, exists := store[key]; !exists && len(store) >= maxRateLimitEntries {
+		for existing, times := range store {
+			if len(times) == 0 || !times[len(times)-1].After(cutoff) {
+				delete(store, existing)
+			}
+		}
+		if len(store) >= maxRateLimitEntries {
+			for existing := range store {
+				delete(store, existing)
+				break
+			}
+		}
+	}
+	hits := store[key][:0]
+	for _, hit := range store[key] {
+		if hit.After(cutoff) {
+			hits = append(hits, hit)
+		}
+	}
+	if len(hits) >= limit {
+		store[key] = hits
+		return false
+	}
+	store[key] = append(hits, now)
+	return true
 }
 
 // allowAPIRequest applies a sliding-window per-IP cap across API routes so opening
@@ -48,32 +93,7 @@ func (s *Server) allowAPIRequest(r *http.Request) bool {
 	if windowSeconds < 1 {
 		windowSeconds = defaultAPIWindowSeconds
 	}
-	ip := s.clientIP(r)
-
-	s.apiLimitMu.Lock()
-	defer s.apiLimitMu.Unlock()
-	if s.apiHits == nil {
-		s.apiHits = make(map[string][]time.Time)
-	}
-	if _, exists := s.apiHits[ip]; !exists && len(s.apiHits) >= maxRateLimitEntries {
-		for existing := range s.apiHits {
-			delete(s.apiHits, existing)
-			break
-		}
-	}
-	cutoff := time.Now().Add(-time.Duration(windowSeconds) * time.Second)
-	hits := s.apiHits[ip][:0]
-	for _, hit := range s.apiHits[ip] {
-		if hit.After(cutoff) {
-			hits = append(hits, hit)
-		}
-	}
-	if len(hits) >= limit {
-		s.apiHits[ip] = hits
-		return false
-	}
-	s.apiHits[ip] = append(hits, time.Now())
-	return true
+	return allowWindowedHit(&s.apiLimitMu, &s.apiHits, s.clientIP(r), limit, windowSeconds)
 }
 
 // acquireHeavyRequestSlot bounds simultaneous SSE/Gno-heavy requests globally and per IP,

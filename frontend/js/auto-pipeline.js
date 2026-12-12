@@ -1,6 +1,6 @@
 // Post-generation pipeline: surface server analysis/test results and run the
 // AI audit automatically with the same credentials the generation used.
-import { chat } from "./api.js";
+import { chat } from "./api.js?v=20261209-v41";
 import { isBackendFailure } from "./backend-errors.js";
 import * as storage from "./storage.js";
 import { sourceHash } from "./source-state.js";

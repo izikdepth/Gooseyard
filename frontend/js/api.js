@@ -1,5 +1,5 @@
 // All backend communication lives here.
-import { getBackendBaseUrl } from "./config/backend.js";
+import { getBackendBaseUrl } from "./config/backend.js?v=20261209-v41";
 import { getClientId } from "./tab-guard.js";
 
 function clientHeaders() {
@@ -227,16 +227,20 @@ export function runStaticAudit({ pkgPath = "", path = "", source = "", files = u
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [providersModule, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js"),
+    import("./providers.js?v=20261209-v41"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
-  const active = await providersModule.getActive();
+  const savedList = await providersModule.list();
+  const active =
+    (payload.providerId && savedList.find((p) => p.id === payload.providerId)) ||
+    (payload.provider && savedList.find((p) => p.kind === payload.provider)) ||
+    (await providersModule.getActive());
   const providerKind = payload.provider || active?.kind || "claude";
   const apiKey = payload.apiKey || (active ? await providersModule.getKey(active.id) : "");
   if (!apiKey && !providersModule.isKeyOptionalProvider(providerKind))
     throw new Error(
-      "Enter an API key in AI provider settings for this request.",
+      "Enter an API key in AI provider settings or provide a session key for this request.",
     );
   const modelId = payload.model || active?.modelId || "";
   const failover = providersModule.buildFailoverPayload
@@ -268,6 +272,7 @@ export async function requestContractFix(payload) {
           }
         : null,
       test_failure: payload.testFailure || "",
+      instruction: payload.instruction || "",
       provider: providerKind,
       api_key: apiKey,
       model: modelId,
