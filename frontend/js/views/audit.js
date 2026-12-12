@@ -429,7 +429,13 @@ function renderFindings(container, findings, source, count, project) {
       fixButton.addEventListener("click", (event) => {
         event.stopPropagation();
         const file = (finding.path && project?.tree?.files?.find((f) => f.path === finding.path)) || primaryContractFile(project);
-        openFixReview({ project, source, file, finding });
+        openFixReview({
+          project,
+          source,
+          file,
+          finding,
+          onApplied: () => renderFindings(container, findings, source, count, project),
+        });
       });
       button.append(fixButton);
 

@@ -590,13 +590,18 @@ body:has(.workspace-shell) {
   font: 13px var(--font-ui);
 }
 
+.button:disabled,
+button.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .button-primary {
   background: var(--color-accent) !important;
   border-color: var(--color-accent) !important;
   color: #08090a !important;
   box-shadow: none !important;
 }
-.button-primary:hover {
+.button-primary:hover:not(:disabled) {
   background: var(--color-accent-hover) !important;
 }
 .button-secondary,
@@ -1291,7 +1296,8 @@ dialog.prompt-modal-backdrop:modal { overscroll-behavior: contain; }
 .prompt-modal textarea.form-control { height: auto; min-height: 112px; }
 .prompt-modal-actions .button { height: 36px; }
 .checkbox-chip { display: inline-flex !important; align-items: center; gap: 8px; cursor: pointer; }
-.prompt-empty-provider { display: flex; gap: 6px; margin: 12px 0; color: var(--color-text-muted); font-size: 12px; }
+.prompt-empty-provider { display: flex; align-items: center; gap: 6px; margin: 12px 0; color: var(--color-text-muted); font-size: 12px; }
+.prompt-empty-provider[hidden] { display: none !important; }
 .prompt-empty-provider a { color: var(--color-accent); }
 .prompt-key-status { min-height: 18px; margin-top: 8px; color: var(--color-text-muted); font-size: 12px; }
 .prompt-error { margin-top: 12px; padding: 10px; border: 1px solid var(--color-danger); border-radius: 7px; color: var(--color-danger); font-size: 12px; }
@@ -1464,6 +1470,7 @@ html:has(.workspace-shell), body:has(.workspace-shell) { height: 100dvh; max-hei
 
 dialog.settings-drawer {
   position: fixed;
+  z-index: 165;
   inset: 0 0 0 auto;
   width: min(460px, calc(100vw - 36px));
   max-width: none;

@@ -597,6 +597,30 @@ func TestFixEndpointPassesCustomInstruction(t *testing.T) {
 	}
 }
 
+func TestFixEndpointDisablesDiscoverAndAutoTestAndInfersPackageClause(t *testing.T) {
+	calls := 0
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		calls++
+		if req.Discover {
+			t.Fatalf("expected /api/contracts/fix to skip discovery phase, got Discover=true")
+		}
+		if req.PackagePath != "gno.land/r/demo/goose" {
+			t.Fatalf("expected inferred package path gno.land/r/demo/goose, got %q", req.PackagePath)
+		}
+		return Response{Message: `{"summary":"Guarded overflow","operations":[{"op":"update","path":"goose/counter.gno","content":"package goose\n// guarded","reason":"checked overflow"}]}`}, nil
+	})
+	payload := `{"path":"goose/counter.gno","source":"package goose\nfunc Inc() {}","provider":"gemini","api_key":"fake","finding":{"id":"f1","severity":"high","path":"goose/counter.gno","startLine":2,"endLine":2,"message":"Integer Overflow"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("expected single fast LLM call without auto-test repair loops, got %d calls", calls)
+	}
+}
+
 func TestGenerateProviderTimeoutMapping(t *testing.T) {
 	server := New(func (ctx context.Context, req Request) (Response, error) { <-ctx.Done(); return Response{}, ctx.Err() })
 	previous := os.Getenv("GOOSEYARD_GENERATE_TIMEOUT_SECONDS")

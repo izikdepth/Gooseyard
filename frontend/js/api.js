@@ -21,6 +21,7 @@ async function request(path, options = {}) {
       },
     });
   } catch (error) {
+    if (error?.name === "AbortError") throw error;
     const offlineError = new Error("Backend unreachable");
     offlineError.offline = true;
     offlineError.technical = error?.message || String(error);
@@ -225,7 +226,7 @@ export function runStaticAudit({ pkgPath = "", path = "", source = "", files = u
 // Fix-with-AI: POST /api/contracts/fix reuses the edit-mode generation
 // pipeline with one supplied file plus an audit finding or test failure.
 // Returns { proposedSource, explanation } for the review dialog.
-export async function requestContractFix(payload) {
+export async function requestContractFix(payload, { signal } = {}) {
   const [providersModule, storageModule, { getNetwork }] = await Promise.all([
     import("./providers.js"),
     import("./storage.js"),
@@ -254,6 +255,7 @@ export async function requestContractFix(payload) {
   const networkKey = await storageModule.get("settings.network", "testnet");
   const response = await request("/api/contracts/fix", {
     method: "POST",
+    ...(signal ? { signal } : {}),
     body: JSON.stringify({
       network: getNetwork(networkKey).chainId,
       package_path: payload.packagePath || "",
@@ -280,14 +282,23 @@ export async function requestContractFix(payload) {
     }),
   });
   const operations = Array.isArray(response.operations) ? response.operations : [];
-  const isUpdate = (op) => op.op === "update" || op.op === "create" || op.action === "update";
+  const isUpdate = (op) => op && (op.op === "update" || op.op === "create" || op.action === "update");
+  const isModuleMeta = (path) => {
+    const lower = String(path || "").trim().toLowerCase();
+    return lower === "gnomod.toml" || lower.endsWith("/gnomod.toml");
+  };
+  const isTargetOp = (op) => isUpdate(op) && !isModuleMeta(op.path) && typeof op.content === "string" && op.content.trim().length > 0;
+  const targetBase = String(payload.path || "").split("/").pop();
   const match =
-    operations.find((op) => isUpdate(op) && op.path === payload.path) ||
-    operations.find(isUpdate);
-  if (!match || !match.content)
+    operations.find((op) => isTargetOp(op) && op.path === payload.path) ||
+    operations.find((op) => isTargetOp(op) && targetBase && String(op.path || "").split("/").pop() === targetBase) ||
+    operations.find((op) => isTargetOp(op) && String(op.path || "").toLowerCase().endsWith(".gno")) ||
+    operations.find(isTargetOp);
+  const proposedSource = match?.content || (typeof response.source === "string" && response.source.trim() ? response.source : "");
+  if (!proposedSource)
     throw new Error("The AI returned no proposed fix for this file.");
   return {
-    proposedSource: match.content,
-    explanation: response.summary || match.reason || "",
+    proposedSource,
+    explanation: response.summary || match?.reason || "",
   };
 }
