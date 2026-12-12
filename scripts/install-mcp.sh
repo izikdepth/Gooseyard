@@ -229,15 +229,19 @@ else
 
     # 2. Try GitHub tarball endpoint (works for both public repos and private repos with Bearer token)
     if [ "$DOWNLOADED" -eq 0 ]; then
+      TARBALL_URLS=()
       if [ "$VERSION" = "latest" ]; then
-        TARBALL_URL="https://api.github.com/repos/$REPO/tarball/$BRANCH"
+        TARBALL_URLS+=("https://api.github.com/repos/$REPO/tarball/$BRANCH" "https://api.github.com/repos/$REPO/tarball")
       else
-        TARBALL_URL="https://api.github.com/repos/$REPO/tarball/$VERSION"
+        TARBALL_URLS+=("https://api.github.com/repos/$REPO/tarball/$VERSION")
       fi
-      echo "Fetching GitHub archive for $REPO ($BRANCH)..."
-      if curl -fsSL "${CURL_AUTH_ARGS[@]}" -H "Accept: application/vnd.github+json" "$TARBALL_URL" -o "$ARCHIVE" 2>/dev/null; then
-        DOWNLOADED=1
-      fi
+      for TARBALL_URL in "${TARBALL_URLS[@]}"; do
+        echo "Fetching GitHub archive for $REPO ($TARBALL_URL)..."
+        if curl -fsSL "${CURL_AUTH_ARGS[@]}" -H "Accept: application/vnd.github+json" "$TARBALL_URL" -o "$ARCHIVE" 2>/dev/null; then
+          DOWNLOADED=1
+          break
+        fi
+      done
     fi
   fi
 
