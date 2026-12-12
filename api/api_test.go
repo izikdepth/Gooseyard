@@ -15,6 +15,7 @@ import (
 
 	"Gooseyard/gno"
 	"Gooseyard/llm"
+	"Gooseyard/mcp"
 )
 
 func TestDeployContractEndpointAcceptsOnyxRequest(t *testing.T) {
@@ -1298,5 +1299,169 @@ func TestServeFrontendIndexAssetsAndHealth(t *testing.T) {
 	server.ServeHTTP(prefixedRec, prefixedReq)
 	if prefixedRec.Code != http.StatusOK || !strings.Contains(prefixedRec.Body.String(), "export const ready = true;") {
 		t.Fatalf("expected static asset at /frontend/js/app.js, got %d: %s", prefixedRec.Code, prefixedRec.Body.String())
+	}
+}
+
+func TestIndexerDiscoveryHelpersAndLiveMCPContext(t *testing.T) {
+	if q := indexerDiscoveryQuery("Create a GRC20 vault realm with escrow and fees"); q == "" {
+		t.Fatalf("expected non-empty indexer query")
+	}
+	if !isSecurityAuditPrompt(`Audit the following Gno smart contract source. Return {"findings":[]}`) {
+		t.Fatalf("expected security audit prompt detected")
+	}
+	if isSecurityAuditPrompt("Build a Gno token realm") {
+		t.Fatalf("did not expect authoring prompt flagged as audit")
+	}
+
+	rawJSON := `{"packages":[{"pkg_path":"gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook"},{"pkg_path":"gno.land/r/gnoland/wugnot"},{"pkg_path":"gno.land/p/nt/avl/v0"}]}`
+	picked := extractIndexedPackagePaths(rawJSON, []CatalogAsset{{ImportPath: "gno.land/p/g1qp5pt8cdq2f6kfdamn3yuxwg6quqnfpyewzz39/permbook"}}, 2)
+	if len(picked) != 2 || picked[0] != "gno.land/r/gnoland/wugnot" || picked[1] != "gno.land/p/nt/avl/v0" {
+		t.Fatalf("unexpected deduped package paths: %#v", picked)
+	}
+
+	snippet := extractCompactIndexerSnippet("CATALOG\n\nINDEXED MAINNET PACKAGES:\nfoo\n\nINDEXER PACKAGE BLUEPRINT (wugnot):\nwugnot details", 60)
+	if !strings.HasPrefix(snippet, "INDEXER PACKAGE BLUEPRINT") {
+		t.Fatalf("expected compact snippet starting at blueprint section, got %q", snippet)
+	}
+
+	if entry, err := mcp.ResolveGnomcpBinary(); err == nil {
+		client, connErr := mcp.Connect(context.Background(), entry)
+		if connErr == nil {
+			defer func() { _ = client.Close() }()
+			out := buildDiscoveryContext(context.Background(), "gnoland-1", "permissions escrow invoice", client)
+			if !strings.Contains(out, "LIVE MCP VERIFICATION") || !strings.Contains(out, "GOOSEYARD MCP DISCOVERY") {
+				t.Fatalf("expected live MCP + discovery output in buildDiscoveryContext, got:\n%s", out)
+			}
+		}
+	}
+}
+
+func TestModernStdlibReferenceAndIndexedSnippetExtraction(t *testing.T) {
+	ref := modernGnoStdlibReference()
+	for _, want := range []string{"chain/runtime/unsafe", "avl.NewTree()", "tree.Get(k)", "testing.SetRealm"} {
+		if !strings.Contains(ref, want) {
+			t.Fatalf("modernGnoStdlibReference missing %q:\n%s", want, ref)
+		}
+	}
+
+	rawPkgJSON := `{
+		"package": {
+			"pkg_path": "gno.land/r/demo/dao",
+			"kind": "realm",
+			"era": "modern_interrealm",
+			"security_model": "ownable",
+			"deployer_tier": "trusted",
+			"package_score": 92.5,
+			"imports": ["chain", "chain/runtime/unsafe", "gno.land/p/nt/avl/v0"],
+			"functions": [{"signature": "func Propose(cur realm, title string) int64"}],
+			"files": [
+				{"filename": "dao_test.gno", "is_test": true, "content": "package dao\nimport \"testing\""},
+				{"filename": "dao.gno", "is_test": false, "content": "// Copyright header\npackage dao\n\nimport (\n\t\"chain/runtime/unsafe\"\n\t\"gno.land/p/nt/avl/v0\"\n)\n\nvar proposals = avl.NewTree()\n\nfunc Propose(cur realm, title string) int64 {\n\t_ = unsafe.PreviousRealm()\n\treturn 1\n}\n"}
+			]
+		}
+	}`
+	summary := formatIndexedPackageContextSummary(rawPkgJSON, 1800)
+	for _, want := range []string{"Indexed Code Example (dao.gno):", "package dao", "\"gno.land/p/nt/avl/v0\"", "avl.NewTree()"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("formatIndexedPackageContextSummary missing %q:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "Copyright header") {
+		t.Fatalf("expected copyright header skipped before package clause:\n%s", summary)
+	}
+
+	compactPrompt := compactStreamPromptForRequest(Request{
+		Network:          "gnoland-1",
+		PackagePath:      "gno.land/r/demo/dao",
+		UserPrompt:       "Create a DAO proposal realm",
+		DiscoveryContext: "INDEXER PACKAGE BLUEPRINT (gno.land/r/demo/dao):\n" + summary,
+	}, "fallback")
+	if len(compactPrompt) > 8192 {
+		t.Fatalf("compact stream prompt exceeded 8KB budget: %d", len(compactPrompt))
+	}
+	for _, want := range []string{"chain/runtime/unsafe", "avl.NewTree()", "INDEXER PACKAGE BLUEPRINT"} {
+		if !strings.Contains(compactPrompt, want) {
+			t.Fatalf("compactStreamPromptForRequest missing %q:\n%s", want, compactPrompt)
+		}
+	}
+}
+
+func TestStreamingAutoRepairRecoversFailedVerification(t *testing.T) {
+	t.Setenv("GOOSEYARD_AUTO_TEST", "1")
+	t.Setenv("GOOSEYARD_AUTO_REPAIR", "1")
+
+	server := New(nil)
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		_ = onChunk(StreamChunk{Text: "{}"})
+		return Response{
+			Message: `{"summary":"initial dao","operations":[{"op":"create","path":"dao/dao.gno","content":"package dao\nimport \"chain\"\nvar m = avl.New()\nfunc Who() address { return chain.Origin() }","reason":"realm"},{"op":"create","path":"tests/dao_test.gno","content":"package dao\nimport \"testing\"\nfunc TestWho(t *testing.T) {}","reason":"tests"}]}`,
+		}, nil
+	}
+
+	verifyCalls := 0
+	server.verifyFunc = func(ctx context.Context, pkgPath string, ops []GenerationOperation) verificationOutcome {
+		verifyCalls++
+		for _, op := range ops {
+			if strings.Contains(op.Content, "chain.Origin()") {
+				return verificationOutcome{
+					Passed:     false,
+					Diagnostic: "Symbol errors:\n- chain.Origin does not exist",
+				}
+			}
+		}
+		return verificationOutcome{
+			Passed:     true,
+			TestResult: &gno.Result{Status: "passed", Output: "ok"},
+		}
+	}
+
+	var seenRepairPrompt string
+	server.repairCompleteFn = func(ctx context.Context, cfg llm.ProviderConfig, prompt string) (string, error) {
+		seenRepairPrompt = prompt
+		return `{"summary":"repaired dao","operations":[{"op":"create","path":"dao/dao.gno","content":"package dao\nimport \"chain/runtime/unsafe\"\nfunc Who(cur realm) address { return unsafe.PreviousRealm().Address() }","reason":"fixed"},{"op":"create","path":"tests/dao_test.gno","content":"package dao\nimport \"testing\"\nfunc TestWho(t *testing.T) {}","reason":"tests"}]}`, nil
+	}
+
+	payload := `{"network":"onyx-1","name":"dao","package_path":"gno.land/r/demo/dao","prompt":"Create DAO","provider":"gemini","api_key":"fake","discover":false,"auto_test":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	req.Header.Set("Accept", "text/event-stream")
+	res := httptest.NewRecorder()
+	server.handleGenerateContract(res, req)
+
+	body := res.Body.String()
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 SSE response, got %d: %s", res.Code, body)
+	}
+	if verifyCalls != 2 {
+		t.Fatalf("expected 2 verification calls (initial + recheck), got %d", verifyCalls)
+	}
+	if !strings.Contains(seenRepairPrompt, "chain.Origin does not exist") || !strings.Contains(seenRepairPrompt, "unsafe.PreviousRealm()") {
+		t.Fatalf("repair prompt missing expected error context/stdlib ref:\n%s", seenRepairPrompt)
+	}
+	for _, want := range []string{`"phase":"verifying"`, `"phase":"repairing"`, `unsafe.PreviousRealm().Address()`, `Auto-repaired generated contract`, `"status":"passed"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("SSE body missing %q:\n%s", want, body)
+		}
+	}
+
+	// Verify graceful fallback when repair provider call errors.
+	fallbackServer := New(nil)
+	fallbackServer.StreamHandler = server.StreamHandler
+	fallbackServer.verifyFunc = func(ctx context.Context, pkgPath string, ops []GenerationOperation) verificationOutcome {
+		return verificationOutcome{
+			Passed:     false,
+			Diagnostic: "compile failed",
+			TestResult: &gno.Result{Status: "failed", Output: "compile failed"},
+		}
+	}
+	fallbackServer.repairCompleteFn = func(ctx context.Context, cfg llm.ProviderConfig, prompt string) (string, error) {
+		return "", context.DeadlineExceeded
+	}
+	resFallback := httptest.NewRecorder()
+	reqFallback := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(payload))
+	reqFallback.Header.Set("Accept", "text/event-stream")
+	fallbackServer.handleGenerateContract(resFallback, reqFallback)
+	fallbackBody := resFallback.Body.String()
+	if !strings.Contains(fallbackBody, "event: done") || !strings.Contains(fallbackBody, `"status":"failed"`) {
+		t.Fatalf("expected graceful done fallback on repair error:\n%s", fallbackBody)
 	}
 }

@@ -2,10 +2,16 @@
 .gitignore
 .env
 .env.*
+.gooseyard-mcp
+.mcp.json
 node_modules
 gooseyard-mcp/node_modules
 dist
 tmp
 *.log
 *.out
+*.mp4
+*.webm
+*.zip
+*.tar.gz
 test

@@ -1,4 +1,4 @@
-import { ensureTree, validateProject } from './files/model.js?v=20261205-v12';
+import { ensureTree, validateProject } from './files/model.js';
 
 const PREFIX = 'gooseyard:v1:';
 const SCHEMA_KEY = `${PREFIX}schema`;

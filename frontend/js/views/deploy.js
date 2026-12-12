@@ -1,10 +1,10 @@
-import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js?v=20261207-v17";
-import { assertSavedCode } from "../generation-stream.js?v=20261205-v12";
+import { prepareDeploy, estimateFee, getBalance, getTx } from "../api.js";
+import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
-import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
 import {
   getAddressExplorerUrl,
   getNetwork,

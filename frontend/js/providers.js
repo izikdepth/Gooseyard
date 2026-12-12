@@ -4,19 +4,142 @@ import * as storage from "./storage.js";
 const PROVIDERS_KEY = "providers.list";
 const ACTIVE_KEY = "providers.active";
 const MODE_KEY = "providers.keyMode";
+const AUTO_SWITCH_KEY = "providers.autoSwitch";
 const memoryKeys = new Map();
 const sessionKeys = new Map();
+let syncedPresets = null;
+let syncPromise = null;
 
 export const PROVIDER_PRESETS = Object.freeze({
-  ollama: { baseUrl: "http://localhost:11434", model: "qwen2.5-coder:7b", label: "Ollama (Local · Free)", keyOptional: true },
-  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", label: "Gemini (Google AI)", keyOptional: false },
-  groq: { baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", label: "Groq", keyOptional: false },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", label: "OpenRouter", keyOptional: false },
-  deepseek: { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", label: "DeepSeek", keyOptional: false },
-  quavence: { baseUrl: "https://quavence.com/v1", model: "qwen/qwen3-vl-8b", label: "Quavence", keyOptional: false },
-  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-6.2-sol", label: "ChatGPT (OpenAI)", keyOptional: false },
-  claude: { baseUrl: "https://api.anthropic.com", model: "claude-sonnet-5-5", label: "Claude (Anthropic)", keyOptional: false },
+  ollama: {
+    baseUrl: "http://localhost:11434",
+    model: "qwen2.5-coder:7b",
+    models: ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "llama3.1:8b"],
+    label: "Ollama (Local · Free)",
+    keyOptional: true,
+  },
+  gemini: {
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    model: "gemini-2.5-flash",
+    models: ["gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+    label: "Gemini (Google AI)",
+    keyOptional: false,
+  },
+  groq: {
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "llama-3.3-70b-versatile",
+    models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "moonshotai/kimi-k2-instruct", "openai/gpt-oss-120b", "llama-3.1-8b-instant"],
+    label: "Groq",
+    keyOptional: false,
+  },
+  openrouter: {
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openrouter/free",
+    models: ["openrouter/free", "deepseek/deepseek-chat-v3-0324:free", "qwen/qwen3-coder:free", "meta-llama/llama-3.3-70b-instruct:free"],
+    label: "OpenRouter",
+    keyOptional: false,
+  },
+  deepseek: {
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    label: "DeepSeek",
+    keyOptional: false,
+  },
+  quavence: {
+    baseUrl: "https://quavence.com/v1",
+    model: "qwen/qwen3-vl-8b",
+    models: ["qwen/qwen3-vl-8b"],
+    label: "Quavence",
+    keyOptional: false,
+  },
+  openai: {
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-6.2-sol",
+    models: ["gpt-6.2-sol", "gpt-5", "gpt-4.1", "gpt-4o", "gpt-4.1-mini", "gpt-4o-mini"],
+    label: "ChatGPT (OpenAI)",
+    keyOptional: false,
+  },
+  claude: {
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-5-5",
+    models: ["claude-sonnet-5-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+    label: "Claude (Anthropic)",
+    keyOptional: false,
+  },
 });
+
+export function parseFallbackModels(input) {
+  const raw = Array.isArray(input)
+    ? input
+    : typeof input === "string"
+      ? input.split(/[\n,]+/)
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const trimmed = String(item || "").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function getPresets() {
+  return syncedPresets || PROVIDER_PRESETS;
+}
+
+export function getPreset(kind) {
+  const key = String(kind || "").trim().toLowerCase();
+  return getPresets()[key] || PROVIDER_PRESETS[key] || null;
+}
+
+// Sync ranked provider presets & model lists from the Go backend once per
+// session so Go (`llm.ProviderPresets`) stays the single source of truth.
+export async function syncPresets(force = false) {
+  if (syncedPresets && !force) return syncedPresets;
+  if (syncPromise && !force) return syncPromise;
+  syncPromise = (async () => {
+    try {
+      const { fetchProviderPresets } = await import("./api.js");
+      const data = await fetchProviderPresets();
+      const list = Array.isArray(data?.presets) ? data.presets : [];
+      if (!list.length) return getPresets();
+      const merged = { ...PROVIDER_PRESETS };
+      for (const item of list) {
+        const k = String(item?.kind || "").trim().toLowerCase();
+        if (!k) continue;
+        merged[k] = {
+          baseUrl: item.base_url || merged[k]?.baseUrl || "",
+          model: item.model || merged[k]?.model || "",
+          models: Array.isArray(item.models) && item.models.length ? item.models : merged[k]?.models || [],
+          label: item.label || merged[k]?.label || k,
+          keyOptional: Boolean(item.key_optional),
+        };
+      }
+      syncedPresets = Object.freeze(merged);
+      return syncedPresets;
+    } catch (_error) {
+      return getPresets();
+    } finally {
+      syncPromise = null;
+    }
+  })();
+  return syncPromise;
+}
+
+export function getRankedModels(kind, primaryModel = "", customFallback = []) {
+  const normalizedKind = String(kind || "").trim().toLowerCase();
+  const presetModels = getPresets()[normalizedKind]?.models || PROVIDER_PRESETS[normalizedKind]?.models || [];
+  return parseFallbackModels([
+    primaryModel,
+    ...(Array.isArray(customFallback) ? customFallback : parseFallbackModels(customFallback)),
+    ...presetModels,
+  ]);
+}
 
 export function isKeyOptionalProvider(kind) {
   const normalized = String(kind || "").trim().toLowerCase();
@@ -43,12 +166,17 @@ export async function saveProvider(provider) {
   const rawKind = String(provider.kind || "ollama").trim().toLowerCase();
   const kind = PROVIDER_PRESETS[rawKind] ? rawKind : String(provider.kind || "openai").trim();
   const preset = PROVIDER_PRESETS[kind];
+  const generatedId =
+    globalThis.crypto?.randomUUID?.()
+      ? `provider-${globalThis.crypto.randomUUID()}`
+      : `provider-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const saved = {
-    id: provider.id || `provider-${Date.now()}`,
+    id: provider.id || generatedId,
     label: String(provider.label || preset?.label || "Provider").trim(),
     kind: kind || "openai",
     baseUrl: String(provider.baseUrl || preset?.baseUrl || "").trim(),
     modelId: String(provider.modelId || preset?.model || "").trim(),
+    fallbackModels: parseFallbackModels(provider.fallbackModels),
   };
   const index = providers.findIndex((item) => item.id === saved.id);
   if (index >= 0) providers[index] = saved;
@@ -69,6 +197,81 @@ export async function deleteProvider(id) {
 
 export async function setActive(id) {
   await storage.set(ACTIVE_KEY, id);
+}
+
+export async function moveProvider(id, direction) {
+  const providers = [...(await list())];
+  const index = providers.findIndex((item) => item.id === id);
+  if (index < 0) return providers;
+  const delta = direction === "up" ? -1 : direction === "down" ? 1 : 0;
+  const targetIndex = index + delta;
+  if (delta === 0 || targetIndex < 0 || targetIndex >= providers.length) return providers;
+  const [moved] = providers.splice(index, 1);
+  providers.splice(targetIndex, 0, moved);
+  await storage.set(PROVIDERS_KEY, providers);
+  return providers;
+}
+
+export async function isAutoSwitchEnabled() {
+  const value = await storage.get(AUTO_SWITCH_KEY, true);
+  return value !== false;
+}
+
+export async function setAutoSwitchEnabled(enabled) {
+  await storage.set(AUTO_SWITCH_KEY, Boolean(enabled));
+}
+
+export async function buildFailoverPayload({
+  primaryId = "",
+  primaryKind = "",
+  primaryModel = "",
+  primaryKey = "",
+} = {}) {
+  const autoSwitch = await isAutoSwitchEnabled();
+  const all = await list();
+  const primaryRecord =
+    (primaryId && all.find((item) => item.id === primaryId)) ||
+    (primaryKind && all.find((item) => item.kind === primaryKind)) ||
+    (await getActive());
+  const effectiveKind = String(primaryKind || primaryRecord?.kind || "").trim().toLowerCase();
+  const effectiveModel = String(primaryModel || primaryRecord?.modelId || "").trim();
+  const fallbackModels = autoSwitch
+    ? getRankedModels(effectiveKind, effectiveModel, primaryRecord?.fallbackModels || [])
+        .filter((m) => m.toLowerCase() !== effectiveModel.toLowerCase())
+    : [];
+
+  if (!autoSwitch) {
+    return { auto_switch: false };
+  }
+
+  const fallbackProviders = [];
+  for (const item of all) {
+    if (primaryRecord && item.id === primaryRecord.id) continue;
+    const itemKey = (await getKey(item.id)) || "";
+    if (!itemKey && !isKeyOptionalProvider(item.kind)) continue;
+    if (
+      item.kind === effectiveKind &&
+      itemKey === primaryKey &&
+      itemKey !== ""
+    ) {
+      continue;
+    }
+    const itemFallbackModels = getRankedModels(item.kind, item.modelId || "", item.fallbackModels || [])
+      .filter((m) => m.toLowerCase() !== String(item.modelId || "").trim().toLowerCase());
+    fallbackProviders.push({
+      provider: item.kind,
+      api_key: itemKey,
+      model: item.modelId || "",
+      ...(itemFallbackModels.length ? { fallback_models: itemFallbackModels } : {}),
+      label: item.label || item.kind,
+    });
+  }
+
+  return {
+    auto_switch: true,
+    ...(fallbackModels.length ? { fallback_models: fallbackModels } : {}),
+    ...(fallbackProviders.length ? { fallback_providers: fallbackProviders } : {}),
+  };
 }
 
 export async function setKey(id, apiKey, mode = "session") {

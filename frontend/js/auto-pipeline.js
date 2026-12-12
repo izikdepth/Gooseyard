@@ -4,7 +4,7 @@ import { chat } from "./api.js";
 import { isBackendFailure } from "./backend-errors.js";
 import * as storage from "./storage.js";
 import { sourceHash } from "./source-state.js";
-import { isTestFile, primaryContractFile } from "./files/model.js?v=20261205-v12";
+import { isTestFile, primaryContractFile } from "./files/model.js";
 
 const AUDIT_PROMPT_HEADER = `Audit the following Gno smart contract source as a security reviewer.
 Return ONLY valid JSON in this exact shape:

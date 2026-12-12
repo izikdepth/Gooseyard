@@ -194,6 +194,19 @@ func stripUnsupportedSchemaKeys(node any) any {
 			switch k {
 			case "$schema", "additionalProperties", "default", "$defs", "definitions":
 				continue
+			case "type":
+				if list, ok := v.([]any); ok {
+					picked := "string"
+					for _, item := range list {
+						if s, ok := item.(string); ok && s != "" && s != "null" {
+							picked = s
+							break
+						}
+					}
+					cleaned[k] = picked
+					continue
+				}
+				cleaned[k] = stripUnsupportedSchemaKeys(v)
 			default:
 				cleaned[k] = stripUnsupportedSchemaKeys(v)
 			}
@@ -336,6 +349,9 @@ func (p Provider) discoverAvailableModel(ctx context.Context, failedModel string
 	preferred := []string{
 		"gemini-3.8-flash",
 		"gemini-3.6-flash",
+		"gemini-3.5-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-3-flash-preview",
 		"gemini-2.5-flash",
 		"gemini-2.0-flash",
 		"gemini-flash-latest",
@@ -437,7 +453,7 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 	resp, err := p.postGenerateContent(ctx, generateContentRequest{
 		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: DefaultSystemPrompt}}},
 		Contents:          []geminiContent{{Role: "user", Parts: []geminiPart{{Text: prompt}}}},
-		GenerationConfig:  &genConfig{MaxOutputTokens: 8192},
+		GenerationConfig:  &genConfig{MaxOutputTokens: 32768},
 	})
 	if err != nil {
 		return "", err
@@ -469,7 +485,7 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 			SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: DefaultSystemPrompt}}},
 			Contents:          contents,
 			Tools:             geminiTools,
-			GenerationConfig:  &genConfig{MaxOutputTokens: 8192},
+			GenerationConfig:  &genConfig{MaxOutputTokens: 32768},
 		})
 		if err != nil {
 			return "", err
@@ -530,7 +546,7 @@ func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(st
 	payload := generateContentRequest{
 		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: DefaultSystemPrompt}}},
 		Contents:          []geminiContent{{Role: "user", Parts: []geminiPart{{Text: prompt}}}},
-		GenerationConfig:  &genConfig{MaxOutputTokens: 8192},
+		GenerationConfig:  &genConfig{MaxOutputTokens: 32768},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

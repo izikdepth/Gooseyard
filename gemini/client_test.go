@@ -135,3 +135,34 @@ func TestChatMultiTurnToolLoopPreservesThoughtSignature(t *testing.T) {
 		t.Fatalf("expected thoughtSignature preserved across tool turn, got %#v", secondReqBody.Contents)
 	}
 }
+
+func TestStripUnsupportedSchemaKeysNormalizesTypeArrays(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"args": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": []any{"string", "number", "boolean"},
+				},
+			},
+			"files": map[string]any{
+				"type":                 "object",
+				"additionalProperties": map[string]any{"type": "string"},
+			},
+		},
+	}
+	cleaned, ok := stripUnsupportedSchemaKeys(schema).(map[string]any)
+	if !ok {
+		t.Fatalf("expected map output, got %T", cleaned)
+	}
+	props := cleaned["properties"].(map[string]any)
+	items := props["args"].(map[string]any)["items"].(map[string]any)
+	if items["type"] != "string" {
+		t.Fatalf("expected array type normalized to string, got %#v", items["type"])
+	}
+	filesProp := props["files"].(map[string]any)
+	if _, exists := filesProp["additionalProperties"]; exists {
+		t.Fatalf("expected additionalProperties stripped from Gemini schema")
+	}
+}

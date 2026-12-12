@@ -9,14 +9,14 @@ import {
   reconcileStaleGeneration,
   updateActiveGenerationController,
   clearActiveGeneration,
-} from "../generation-stream.js?v=20261205-v12";
+} from "../generation-stream.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261205-v12";
+import * as providers from "../providers.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
-import { slugName, resolveDeployPackagePath } from "../files/model.js?v=20261205-v12";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import { slugName, resolveDeployPackagePath } from "../files/model.js";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
 import * as wallet from "../wallet.js";
 import { openQuickSearch } from "../files/search.js";
 import { sourceHash } from "../source-state.js";
@@ -68,12 +68,12 @@ export async function renderCreate(container, project) {
     aiModule,
     storageModule,
   ] = await Promise.all([
-    import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261207-v18"),
-    import("../files/editor.js?v=20261207-v18"),
-    import("../files/console.js?v=20261207-v29"),
+    import("../files/model.js"),
+    import("../files/explorer.js"),
+    import("../files/editor.js"),
+    import("../files/console.js"),
     import("../files/tabs.js"),
-    import("../files/ai-ops.js?v=20261205-v12"),
+    import("../files/ai-ops.js"),
     import("../storage.js"),
   ]);
   modelModule.ensureTree(project);
@@ -234,7 +234,7 @@ export async function renderCreate(container, project) {
       try {
         const [{ generateContract }, providers] = await Promise.all([
           import("../api.js"),
-          import("../providers.js?v=20261205-v12"),
+          import("../providers.js"),
         ]);
       const allProviders = await providers.list();
       const active =
@@ -323,6 +323,12 @@ export async function renderCreate(container, project) {
         editor.showPreview(targetPath, draft.files[targetPath]);
       };
 
+      const failover = await providers.buildFailoverPayload({
+        primaryId: active?.id,
+        primaryKind: selectedKind,
+        primaryModel: selectedModel,
+        primaryKey: apiKey,
+      });
       await generateContractStream({
         network: getNetwork(networkKey).chainId,
         name: project.name,
@@ -332,6 +338,7 @@ export async function renderCreate(container, project) {
         provider: selectedKind,
         api_key: apiKey,
         model: selectedModel,
+        ...failover,
         ...(context ? { context } : {}),
       }, {
         onController: (controller) => {
@@ -341,6 +348,20 @@ export async function renderCreate(container, project) {
             controller.abort();
             setGenerationState(project, "cancelled", { code: "cancelled", message: "Generation cancelled. Partial draft kept; saved code unchanged." }, requestId);
           };
+        },
+        onStatus: (status) => {
+          if (project.generationDraft?.requestId !== requestId) return;
+          if (status?.reset_draft && project.generationDraft) {
+            project.generationDraft.raw = "";
+            project.generationDraft.files = {};
+            project.generationDraft.activeFile = "";
+            lastLoggedFile = "";
+            window.dispatchEvent(new CustomEvent("gooseyard:draft-changed", { detail: { project, draft: project.generationDraft } }));
+          }
+          if (status?.message) {
+            const level = status.phase === "switching" ? "warning" : "running";
+            consolePanel.add("AI", status.message, level);
+          }
         },
         onChunk: (chunk) => {
           const updated = appendDraft(project, { ...chunk, requestId });
@@ -464,7 +485,7 @@ export async function renderCreate(container, project) {
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261205-v12");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -495,7 +516,7 @@ export async function renderCreate(container, project) {
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261205-v12");
+      const { runAutoAudit } = await import("../auto-pipeline.js");
       await runAutoAudit({
         project,
         consolePanel,

@@ -1,5 +1,5 @@
 // All backend communication lives here.
-import { getBackendBaseUrl } from "./config/backend.js?v=20261205-v13";
+import { getBackendBaseUrl } from "./config/backend.js";
 import { getClientId } from "./tab-guard.js";
 
 function clientHeaders() {
@@ -119,6 +119,7 @@ export async function generateContractStream(payload, handlers = {}) {
     let data;
     try { data = JSON.parse(dataLines.join("\n")); } catch { errorSeen = true; handlers.onError?.({ code: "malformed_output", message: "The backend received malformed stream protocol data." }); return; }
     if (event === "chunk") handlers.onChunk?.(data);
+    if (event === "status") handlers.onStatus?.(data);
     if (event === "done") { doneSeen = true; handlers.onDone?.(data); }
     if (event === "error") { errorSeen = true; handlers.onError?.(data); }
   };
@@ -198,12 +199,35 @@ export function chat(payload) {
   });
 }
 
+export function fetchProviderPresets() {
+  return request("/api/providers/presets");
+}
+
+export function fetchProviderModels({ provider, apiKey, baseUrl = "" }) {
+  return request("/api/providers/models", {
+    method: "POST",
+    body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+  });
+}
+
+export function runStaticAudit({ pkgPath = "", path = "", source = "", files = undefined }) {
+  return request("/api/contracts/static-audit", {
+    method: "POST",
+    body: JSON.stringify({
+      pkg_path: pkgPath,
+      path,
+      source,
+      ...(files ? { files } : {}),
+    }),
+  });
+}
+
 // Fix-with-AI: POST /api/contracts/fix reuses the edit-mode generation
 // pipeline with one supplied file plus an audit finding or test failure.
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [providersModule, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js?v=20261205-v12"),
+    import("./providers.js"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
@@ -214,6 +238,15 @@ export async function requestContractFix(payload) {
     throw new Error(
       "Enter an API key in AI provider settings for this request.",
     );
+  const modelId = payload.model || active?.modelId || "";
+  const failover = providersModule.buildFailoverPayload
+    ? await providersModule.buildFailoverPayload({
+        primaryId: active?.id,
+        primaryKind: providerKind,
+        primaryModel: modelId,
+        primaryKey: apiKey,
+      })
+    : {};
   const networkKey = await storageModule.get("settings.network", "testnet");
   const response = await request("/api/contracts/fix", {
     method: "POST",
@@ -235,9 +268,10 @@ export async function requestContractFix(payload) {
           }
         : null,
       test_failure: payload.testFailure || "",
-      provider: payload.provider || active?.kind || "claude",
+      provider: providerKind,
       api_key: apiKey,
-      model: payload.model || active?.modelId || "",
+      model: modelId,
+      ...failover,
     }),
   });
   const operations = Array.isArray(response.operations) ? response.operations : [];

@@ -1,4 +1,4 @@
-import { renderBrandLogo } from '../tab-guard.js?v=20261205-v11';
+import { renderBrandLogo } from '../tab-guard.js';
 
 export function renderLanding(app) {
   app.innerHTML = `

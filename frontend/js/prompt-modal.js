@@ -1,9 +1,9 @@
 // Accessible AI prompt dialog. Provider data comes only from Settings storage.
 import * as storage from "./storage.js";
-import * as providers from "./providers.js?v=20261205-v12";
+import * as providers from "./providers.js";
 import { icon, shortcutLabel } from "./icons.js";
-import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js?v=20261205-v12";
-import { openSettingsDrawer } from "./views/settings.js?v=20261207-v19";
+import { isGenerationActive, reconcileStaleGeneration } from "./generation-stream.js";
+import { openSettingsDrawer } from "./views/settings.js";
 
 export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
@@ -29,7 +29,7 @@ export async function openPromptModal(project, onSubmit) {
       <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><button id="prompt-open-settings" class="text-button prompt-settings-link" type="button">Add a provider in Settings</button></div>
       <div class="prompt-options">
         <div class="field-stack"><label for="prompt-provider">Provider</label><select id="prompt-provider" class="form-control"></select></div>
-        <div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" class="form-control" type="text" placeholder="Provider default" /></div>
+        <div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" class="form-control" type="text" list="prompt-model-options" placeholder="Provider default" /><datalist id="prompt-model-options"></datalist></div>
       </div>
       <div id="prompt-key-status" class="prompt-key-status"></div>
       <div id="prompt-api-key-wrap" class="field-stack" hidden><label for="prompt-api-key">API key <span>(session only)</span></label><input id="prompt-api-key" class="form-control" type="password" autocomplete="off" /></div>
@@ -44,6 +44,7 @@ export async function openPromptModal(project, onSubmit) {
   const prompt = backdrop.querySelector("#ai-prompt");
   const providerSelect = backdrop.querySelector("#prompt-provider");
   const modelInput = backdrop.querySelector("#prompt-model");
+  const modelOptions = backdrop.querySelector("#prompt-model-options");
   const keyWrap = backdrop.querySelector("#prompt-api-key-wrap");
   const keyInput = backdrop.querySelector("#prompt-api-key");
   const keyStatus = backdrop.querySelector("#prompt-key-status");
@@ -101,6 +102,14 @@ export async function openPromptModal(project, onSubmit) {
     providerSelect.disabled = false;
     modelInput.disabled = false;
     modelInput.value = selected.modelId || "";
+    if (modelOptions) {
+      modelOptions.replaceChildren();
+      for (const candidate of providers.getRankedModels(selected.kind, selected.modelId || "", selected.fallbackModels || [])) {
+        const opt = document.createElement("option");
+        opt.value = candidate;
+        modelOptions.append(opt);
+      }
+    }
     const key = await providers.getKey(selected.id);
     if (key) {
       keyWrap.hidden = true;

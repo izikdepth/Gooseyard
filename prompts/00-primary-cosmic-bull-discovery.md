@@ -21,7 +21,7 @@ Search available sources, using only integrations that are actually configured:
 - Cosmic Bull website: https://cosmicbull.net/
 - Configured Cosmic Bull GitHub repositories and organization, if accessible.
 - The user's current local workspace and project files, if accessible.
-- Available Gno MCP tools at https://mcp.gno.dev/
+- Available Gooseyard Gno MCP tools (`https://github.com/izikdepth/gooseyard-mcp`) and Gno.land Mainnet Indexer (`https://github.com/izikdepth/gooseyard-indexer`)
 - Relevant official Gno documentation and examples.
 
 Do not assume that visiting the website provides access to all repository source code or on-chain packages. Do not assume the MCP can search GitHub or the website. Determine each integration's actual capabilities first.

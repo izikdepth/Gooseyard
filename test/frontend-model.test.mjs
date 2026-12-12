@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { getBackendBaseUrl } from '../frontend/js/config/backend.js?v=20261205-v13';
+import { getBackendBaseUrl } from '../frontend/js/config/backend.js';
 import {
   packageDirectories,
   packageFiles,
   slugName,
   validatePath,
-} from '../frontend/js/files/model.js?v=20261205-v12';
+} from '../frontend/js/files/model.js';
 import {
   beginGeneration,
   appendDraft,
@@ -19,7 +19,7 @@ import {
   isGenerationActive,
   reconcileStaleGeneration,
   clearActiveGeneration,
-} from '../frontend/js/generation-stream.js?v=20261205-v12';
+} from '../frontend/js/generation-stream.js';
 import { renderBrandLogo, MAX_ACTIVE_WORKSPACE_TABS } from '../frontend/js/tab-guard.js';
 import {
   PROVIDER_PRESETS,
@@ -30,7 +30,12 @@ import {
   setKey as setProviderKey,
   getKey as getProviderKey,
   deleteProvider,
-} from '../frontend/js/providers.js?v=20261205-v12';
+  moveProvider,
+  getRankedModels,
+  isAutoSwitchEnabled,
+  setAutoSwitchEnabled,
+  buildFailoverPayload,
+} from '../frontend/js/providers.js';
 
 const projectWith = (paths) => ({
   id: 'test',
@@ -277,9 +282,9 @@ import {
   testSuiteFiles,
   primaryContractFile,
   resolveDeployPackagePath,
-} from '../frontend/js/files/model.js?v=20261205-v12';
-import { buildTree } from '../frontend/js/files/tree.js?v=20261205-v12';
-import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js?v=20261205-v12';
+} from '../frontend/js/files/model.js';
+import { buildTree } from '../frontend/js/files/tree.js';
+import { saveDraftAtomically, recoverInterruptedDrafts } from '../frontend/js/generation-stream.js';
 
 const newProject = () => ensureTree({ id: 'files', name: 'Files', tree: { files: [], folders: [], expandedFolders: [''], openTabs: [] } });
 
@@ -591,7 +596,7 @@ test('deploy view omits duplicate wallet button, mainnet warning, bottom gate, h
   globalThis.localStorage = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
   globalThis.window = { localStorage: globalThis.localStorage, addEventListener() {}, dispatchEvent() {} };
   try {
-    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js?v=20261207-v19');
+    const { formatGnoBalance } = await import('../frontend/js/views/deploy.js');
     const encoded = Buffer.from('"1250000ugnot"', 'utf8').toString('base64');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: encoded } } } }), '1.25 GNOT');
     assert.equal(formatGnoBalance({ balance: { response: { ResponseBase: { Data: null, Error: null } } } }), '0 GNOT');
@@ -652,4 +657,110 @@ test('all workspace panels, dividers, and boxes expose adjustable resize handles
   assert.match(workspaceCss, /\.pane-resize-handle\.vertical/);
   assert.match(workspaceCss, /\.pane-resize-handle\.horizontal/);
   assert.match(workspaceCss, /\.test-results-wrap/);
+});
+
+test('providers support ranked model chains, priority reordering, and failover payload assembly', async () => {
+  const memLocal = new Map();
+  const memSession = new Map();
+  const makeStore = (map) => ({
+    get length() { return map.size; },
+    key(i) { return [...map.keys()][i] ?? null; },
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); },
+  });
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  globalThis.localStorage = makeStore(memLocal);
+  globalThis.sessionStorage = makeStore(memSession);
+  globalThis.window = {
+    localStorage: globalThis.localStorage,
+    sessionStorage: globalThis.sessionStorage,
+    addEventListener() {},
+    dispatchEvent() {},
+  };
+  try {
+    for (const existing of await listProviders()) {
+      await deleteProvider(existing.id);
+    }
+    const deepseekModels = getRankedModels('deepseek', 'deepseek-chat', ['deepseek-reasoner']);
+    assert.deepEqual(deepseekModels, ['deepseek-chat', 'deepseek-reasoner']);
+
+    const claude = await saveProvider({
+      id: 'p-claude',
+      kind: 'claude',
+      modelId: 'claude-sonnet-5-5',
+      fallbackModels: 'claude-opus-4-6, claude-sonnet-4-5',
+    });
+    const deepseek = await saveProvider({ id: 'p-ds', kind: 'deepseek', modelId: 'deepseek-chat' });
+    const unkeyedOpenAI = await saveProvider({ id: 'p-oa', kind: 'openai', modelId: 'gpt-5' });
+
+    await setProviderKey(claude.id, 'sk-ant-1234', 'session');
+    await setProviderKey(deepseek.id, 'sk-ds-5678', 'session');
+
+    // Move DeepSeek up above Claude in priority order.
+    await moveProvider(deepseek.id, 'up');
+    const ordered = await listProviders();
+    assert.deepEqual(ordered.map((p) => p.id), [deepseek.id, claude.id, unkeyedOpenAI.id]);
+
+    assert.equal(await isAutoSwitchEnabled(), true);
+    const payload = await buildFailoverPayload({
+      primaryId: claude.id,
+      primaryKind: claude.kind,
+      primaryModel: claude.modelId,
+      primaryKey: 'sk-ant-1234',
+    });
+    assert.equal(payload.auto_switch, true);
+    assert.equal(payload.fallback_models[0], 'claude-opus-4-6');
+    // Only keyed backup DeepSeek is included (unkeyed OpenAI skipped).
+    assert.equal(payload.fallback_providers.length, 1);
+    assert.equal(payload.fallback_providers[0].provider, 'deepseek');
+    assert.equal(payload.fallback_providers[0].api_key, 'sk-ds-5678');
+
+    await setAutoSwitchEnabled(false);
+    assert.equal(await isAutoSwitchEnabled(), false);
+    const disabledPayload = await buildFailoverPayload({
+      primaryId: claude.id,
+      primaryKind: claude.kind,
+      primaryModel: claude.modelId,
+      primaryKey: 'sk-ant-1234',
+    });
+    assert.deepEqual(disabledPayload, { auto_switch: false });
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+
+  const settingsSource = fs.readFileSync(new URL('../frontend/js/views/settings.js', import.meta.url), 'utf8');
+  const createSource = fs.readFileSync(new URL('../frontend/js/views/create.js', import.meta.url), 'utf8');
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  assert.match(settingsSource, /id="provider-auto-switch"/);
+  assert.match(settingsSource, /id="provider-fallback-models"/);
+  assert.match(settingsSource, /moveProvider/);
+  assert.match(createSource, /buildFailoverPayload/);
+  assert.match(createSource, /onStatus:/);
+  assert.match(auditSource, /buildFailoverPayload/);
+  assert.match(auditSource, /runStaticAudit/);
+  assert.match(settingsSource, /id="provider-test-models"/);
+  assert.match(settingsSource, /settings-data\.js/);
+
+  // Ensure internal JS modules contain zero drifted ?v= cache-buster imports.
+  const jsFiles = [
+    '../frontend/app.js',
+    '../frontend/js/api.js',
+    '../frontend/js/providers.js',
+    '../frontend/js/prompt-modal.js',
+    '../frontend/js/views/settings.js',
+    '../frontend/js/views/settings-data.js',
+    '../frontend/js/views/create.js',
+    '../frontend/js/views/audit.js',
+    '../frontend/js/views/deploy.js',
+    '../frontend/js/views/workspace.js',
+  ];
+  for (const rel of jsFiles) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(/\?v=/.test(src), false, `Found drifted ?v= import in ${rel}`);
+  }
 });
