@@ -22,12 +22,12 @@ func TestDeterministicUnusedImportCleanupAndSurgicalRepair(t *testing.T) {
 	cleanServer := New(nil)
 	cleanServer.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
 		return Response{
-			Message: `{"summary":"ok","operations":[{"op":"create","path":"dao/dao.gno","content":"package dao\n\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n\nfunc Ping() string { return strings.TrimSpace(\"ok\") }","reason":"realm"}]}`,
+			Message: `{"summary":"ok","operations":[{"op":"create","path":"dao/dao.gno","content":"package dao\n\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n\nfunc Ping() string { _ = \"strconv\"; return strings.TrimSpace(\"ok\") }","reason":"realm"}]}`,
 		}, nil
 	}
 	cleanServer.verifyFunc = func(ctx context.Context, pkgPath string, ops []GenerationOperation) verificationOutcome {
 		for _, op := range ops {
-			if strings.Contains(op.Content, `"strconv"`) {
+			if strings.Contains(op.Content, "\t\"strconv\"") {
 				return verificationOutcome{
 					Passed:     false,
 					Diagnostic: `dao.gno:4:2: "strconv" imported and not used (code=gnoTypeCheckError)`,

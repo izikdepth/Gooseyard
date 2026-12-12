@@ -1,25 +1,25 @@
-import { checkBackend } from "../api.js?v=20261209-v41";
+import { checkBackend } from "../api.js";
 import { renderBrandLogo } from "../tab-guard.js";
-import { getBackendBaseUrl } from "../config/backend.js?v=20261209-v41";
-import { createProject, removeProjectFromList } from "../state.js?v=20261209-v39";
+import { getBackendBaseUrl } from "../config/backend.js";
+import { createProject, removeProjectFromList } from "../state.js";
 import { navigate } from "../router.js";
-import { renderCreate, disposeCreate } from "./create.js?v=20261209-v43";
-import { renderTest } from "./test.js?v=20261209-v43";
-import { renderAudit } from "./audit.js?v=20261209-v43";
-import { renderDeploy } from "./deploy.js?v=20261209-v43";
-import { openConfirmDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
-import { showToast } from "../ui/toast.js?v=20261209-v43";
-import { mountWalletHeader } from "../ui/wallet-header.js?v=20261207-v30";
-import { openSettingsDrawer } from "./settings.js?v=20261209-v43";
+import { renderCreate, disposeCreate } from "./create.js";
+import { renderTest } from "./test.js";
+import { renderAudit } from "./audit.js";
+import { renderDeploy } from "./deploy.js";
+import { openConfirmDialog } from "../ui/confirm-dialog.js";
+import { showToast } from "../ui/toast.js";
+import { mountWalletHeader } from "../ui/wallet-header.js";
+import { openSettingsDrawer } from "./settings.js";
 import * as storage from "../storage.js";
 import * as wallet from "../wallet.js";
-import * as providers from "../providers.js?v=20261209-v41";
+import * as providers from "../providers.js";
 import { sourceHash, truncateAddress } from "../source-state.js";
-import { openPromptModal } from "../prompt-modal.js?v=20261209-v41";
-import { ensureTree, packageDirectories } from "../files/model.js?v=20261205-v12";
-import { renderExplorer } from "../files/explorer.js?v=20261205-v12";
-import { ProjectEditor } from "../files/editor.js?v=20261209-v42";
-import { WorkspaceConsole } from "../files/console.js?v=20261209-v42";
+import { openPromptModal } from "../prompt-modal.js";
+import { ensureTree, packageDirectories } from "../files/model.js";
+import { renderExplorer } from "../files/explorer.js";
+import { ProjectEditor } from "../files/editor.js";
+import { WorkspaceConsole } from "../files/console.js";
 import { bindEditorKeys } from "../files/tabs.js";
 import {
   adaptLegacyGeneration,
@@ -27,9 +27,9 @@ import {
   undoLastAI,
 } from "../files/ai-ops.js";
 import { icon, shortcutLabel } from "../icons.js";
-import { startInlineEdit } from "../ui/inline-edit.js?v=20261207-v18";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
-import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts, getContinuationPayload } from "../generation-stream.js?v=20261209-v42";
+import { startInlineEdit } from "../ui/inline-edit.js";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
+import { cancelGeneration, discardDraft, saveDraftAtomically, isGenerationActive, reconcileStaleGeneration, recoverInterruptedDrafts, getContinuationPayload } from "../generation-stream.js";
 
 // Re-render cleanup: aborts stale window listeners and unsubscribes stores.
 let workspaceController = null;

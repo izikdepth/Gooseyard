@@ -1,5 +1,5 @@
 // All backend communication lives here.
-import { getBackendBaseUrl } from "./config/backend.js?v=20261209-v41";
+import { getBackendBaseUrl } from "./config/backend.js";
 import { getClientId } from "./tab-guard.js";
 
 function clientHeaders() {
@@ -227,7 +227,7 @@ export function runStaticAudit({ pkgPath = "", path = "", source = "", files = u
 // Returns { proposedSource, explanation } for the review dialog.
 export async function requestContractFix(payload) {
   const [providersModule, storageModule, { getNetwork }] = await Promise.all([
-    import("./providers.js?v=20261209-v41"),
+    import("./providers.js"),
     import("./storage.js"),
     import("./config/networks.js"),
   ]);

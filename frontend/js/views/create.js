@@ -1,4 +1,4 @@
-import { generateContractStream } from "../api.js?v=20261209-v41";
+import { generateContractStream } from "../api.js";
 import {
   beginGeneration,
   appendDraft,
@@ -10,9 +10,9 @@ import {
   updateActiveGenerationController,
   clearActiveGeneration,
   buildContinuationPrompt,
-} from "../generation-stream.js?v=20261209-v42";
+} from "../generation-stream.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261209-v41";
+import * as providers from "../providers.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import { icon } from "../icons.js";
 import { getNetwork } from "../config/networks.js";
@@ -74,10 +74,10 @@ export async function renderCreate(container, project) {
     aiModule,
     storageModule,
   ] = await Promise.all([
-    import("../files/model.js?v=20261205-v12"),
-    import("../files/explorer.js?v=20261209-v40"),
-    import("../files/editor.js?v=20261209-v42"),
-    import("../files/console.js?v=20261209-v42"),
+    import("../files/model.js"),
+    import("../files/explorer.js"),
+    import("../files/editor.js"),
+    import("../files/console.js"),
     import("../files/tabs.js"),
     import("../files/ai-ops.js"),
     import("../storage.js"),
@@ -523,7 +523,7 @@ export async function renderCreate(container, project) {
 
       // Show the planning-phase analysis in the console.
       if (result.analysis) {
-        const { summarizeAnalysis } = await import("../auto-pipeline.js?v=20261209-v37");
+        const { summarizeAnalysis } = await import("../auto-pipeline.js");
         const summary = summarizeAnalysis(result.analysis);
         if (summary) consolePanel.add("Plan", summary, "info");
       }
@@ -554,7 +554,7 @@ export async function renderCreate(container, project) {
       }
 
       // Auto-audit with the same credentials the generation used.
-      const { runAutoAudit } = await import("../auto-pipeline.js?v=20261209-v37");
+      const { runAutoAudit } = await import("../auto-pipeline.js");
       await runAutoAudit({
         project,
         consolePanel,

@@ -1,12 +1,12 @@
-import { chat } from "../api.js?v=20261209-v41";
-import { assertSavedCode } from "../generation-stream.js?v=20261209-v42";
+import { chat, runStaticAudit } from "../api.js";
+import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
-import * as providers from "../providers.js?v=20261209-v41";
-import { openFixReview } from "../fix-review.js?v=20261209-v43";
-import { openPromptDialog } from "../ui/confirm-dialog.js?v=20261209-v43";
-import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js?v=20261205-v12";
-import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js?v=20261207-v26";
+import * as providers from "../providers.js";
+import { openFixReview } from "../fix-review.js";
+import { openPromptDialog } from "../ui/confirm-dialog.js";
+import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js";
+import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
 
 export function renderAudit(container, project) {
   ensureTree(project);
@@ -197,6 +197,29 @@ export function renderAudit(container, project) {
       '<div class="test-skeleton"></div><div class="test-skeleton short"></div><p>Checking source for security findings…</p>';
 
     const currentPath = auditedFile?.path || "realm.gno";
+    const contractFilesMap = Object.fromEntries(
+      project.tree.files
+        .filter((f) => !isTestFile(f.path) && /\.gno$/i.test(f.path))
+        .map((f) => [f.path, f.content]),
+    );
+    let staticFindings = [];
+    try {
+      const staticRes = await runStaticAudit({
+        pkgPath: project.packagePath || "",
+        path: currentPath,
+        source: source.value,
+        files: contractFilesMap,
+      });
+      if (Array.isArray(staticRes?.findings)) {
+        staticFindings = staticRes.findings;
+      }
+    } catch (_error) {}
+
+    const staticSection = staticFindings.length
+      ? `\n\nDeterministic indexer static analyzer already flagged these ${staticFindings.length} finding(s) (verify severity/lines and focus your audit on business logic, access control, accounting invariants, and edge cases):\n` +
+        staticFindings.slice(0, 12).map((f) => `- [${f.severity}] line ${f.line || 0}: ${f.title} — ${f.description}`).join("\n")
+      : "";
+
     const testContext = project.tree.files
       .filter((file) => isTestFile(file.path) && /\.gno$/i.test(file.path))
       .map((file) => `// --- ${file.path} ---\n${file.content}`)
@@ -209,13 +232,32 @@ Return ONLY valid JSON in this exact shape:
 {"findings":[{"severity":"critical|high|medium|low|info","title":"short title","description":"specific explanation","line":12,"suggested_fix":"recommended fix"}]}
 Use line 0 if no line is known. Do not include markdown fences or any text outside the JSON object.
 
-Contract Source (${currentPath}):\n${source.value}${testSection}`;
+Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}`;
 
     try {
+      await providers.syncPresets();
       const model = selectedSaved?.modelId || "";
-      const response = await chat({ provider, api_key: apiKey, model, prompt });
+      const failover = await providers.buildFailoverPayload({
+        primaryId: selectedSaved?.id,
+        primaryKind: provider,
+        primaryModel: model,
+        primaryKey: apiKey,
+      });
+      const response = await chat({ provider, api_key: apiKey, model, prompt, ...failover });
+      if (response.switch_notice) {
+        window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: response.switch_notice }));
+      }
       const raw = typeof response.message === "string" ? response.message : "";
-      const findings = extractFindings(raw);
+      const aiFindings = extractFindings(raw);
+      const seenKey = new Set(aiFindings.map((f) => `${Number(f.line) || 0}:${String(f.title || "").toLowerCase()}`));
+      const findings = [...aiFindings];
+      for (const sf of staticFindings) {
+        const key = `${Number(sf.line) || 0}:${String(sf.title || "").toLowerCase()}`;
+        if (!seenKey.has(key)) {
+          seenKey.add(key);
+          findings.push(sf);
+        }
+      }
       const normalizedFindings = findings.map((finding, index) => ({
         ...finding,
         id:

@@ -295,7 +295,7 @@ export async function getKey(id) {
     const mode = await storage.get(MODE_KEY, "session");
     const protection = await storage.get("providers.protection", "session");
     if (mode === "passphrase" || protection === "passphrase") {
-      const { loadEncryptedKey } = await import("./key-vault.js?v=20261209-v41");
+      const { loadEncryptedKey } = await import("./key-vault.js");
       const vaultKey = await loadEncryptedKey(id);
       if (vaultKey) {
         sessionKeys.set(id, vaultKey);
