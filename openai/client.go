@@ -81,6 +81,7 @@ type Provider struct {
 	BaseURL         string
 	OptionalAPIKey  bool
 	CompactPrompt   bool
+	FastMode        bool
 	Label           string
 	PreferredModels []string
 }
@@ -88,7 +89,25 @@ type Provider struct {
 var (
 	resolvedModelMu sync.Mutex
 	resolvedModels  = make(map[string]string)
+
+	sharedHTTPTransport = &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	sharedDiscoveryClient = &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: sharedHTTPTransport,
+	}
 )
+
+func pooledHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: sharedHTTPTransport,
+	}
+}
 
 func (p Provider) Name() string {
 	model := strings.TrimSpace(p.Model)
@@ -150,18 +169,20 @@ func (p Provider) ExecuteTool(ctx context.Context, client *mcp.Client, call llm.
 }
 
 type chatRequest struct {
-	Model      string        `json:"model"`
-	Messages   []chatMessage `json:"messages"`
-	Tools      []chatTool    `json:"tools,omitempty"`
-	ToolChoice string        `json:"tool_choice,omitempty"`
-	Stream     bool          `json:"stream,omitempty"`
+	Model           string        `json:"model"`
+	Messages        []chatMessage `json:"messages"`
+	Tools           []chatTool    `json:"tools,omitempty"`
+	ToolChoice      string        `json:"tool_choice,omitempty"`
+	Stream          bool          `json:"stream,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
 
 type chatMessage struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content,omitempty"`
-	ToolCalls  []toolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role             string     `json:"role"`
+	Content          string     `json:"content,omitempty"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []toolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
 }
 
 type chatTool struct {
@@ -193,15 +214,85 @@ type chatResponse struct {
 	} `json:"error,omitempty"`
 }
 
+// SanitizeToolSchema strips unsupported JSON Schema meta-keys and normalizes
+// nullable array types (e.g. ["string", "null"] -> "string") so MCP schemas
+// validate cleanly across OpenAI, Groq, OpenRouter, DeepSeek, and Ollama.
+func SanitizeToolSchema(schema any) any {
+	if schema == nil {
+		return nil
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil || len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var node any
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return schema
+	}
+	return cleanSchemaNode(node)
+}
+
+func cleanSchemaNode(node any) any {
+	switch typed := node.(type) {
+	case map[string]any:
+		cleaned := make(map[string]any, len(typed))
+		for k, v := range typed {
+			switch k {
+			case "$schema", "additionalProperties", "default", "$defs", "definitions":
+				continue
+			case "type":
+				if list, ok := v.([]any); ok {
+					picked := "string"
+					for _, item := range list {
+						if s, ok := item.(string); ok && s != "" && s != "null" {
+							picked = s
+							break
+						}
+					}
+					cleaned[k] = picked
+					continue
+				}
+				cleaned[k] = cleanSchemaNode(v)
+			default:
+				cleaned[k] = cleanSchemaNode(v)
+			}
+		}
+		return cleaned
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cleanSchemaNode(item)
+		}
+		return out
+	default:
+		return node
+	}
+}
+
 func ConvertTools(tools []llm.Tool) []chatTool {
 	converted := make([]chatTool, 0, len(tools))
 	for _, tool := range tools {
 		converted = append(converted, chatTool{
 			Type:     "function",
-			Function: toolFunction{Name: tool.Name, Description: tool.Description, Parameters: tool.InputSchema},
+			Function: toolFunction{Name: tool.Name, Description: tool.Description, Parameters: SanitizeToolSchema(tool.InputSchema)},
 		})
 	}
 	return converted
+}
+
+func supportsReasoningEffort(baseURL, model string) bool {
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	lowerBase := strings.ToLower(baseURL)
+	if strings.HasPrefix(lowerModel, "o1") || strings.HasPrefix(lowerModel, "o3") ||
+		strings.HasPrefix(lowerModel, "o4") || strings.HasPrefix(lowerModel, "gpt-5") ||
+		strings.HasPrefix(lowerModel, "gpt-6") {
+		return true
+	}
+	if (strings.Contains(lowerBase, "groq.com") || strings.Contains(lowerBase, "openrouter.ai")) &&
+		(strings.Contains(lowerModel, "qwen3") || strings.Contains(lowerModel, "gpt-oss")) {
+		return true
+	}
+	return false
 }
 
 func (p Provider) Validate() error {
@@ -367,8 +458,7 @@ func (p Provider) discoverFallbackModel(ctx context.Context, failedModel string)
 	}
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := sharedDiscoveryClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -405,12 +495,13 @@ func (p Provider) discoverFallbackModel(ctx context.Context, failedModel string)
 	preferred := p.PreferredModels
 	if len(preferred) == 0 {
 		preferred = []string{
+			"gpt-5",
+			"gpt-4.1",
+			"gpt-4o",
 			"openrouter/free",
 			"deepseek-chat",
 			"llama-3.3-70b-versatile",
 			"llama-3.1-8b-instant",
-			"gpt-4o",
-			"gpt-4.1",
 			"qwen2.5-coder:7b",
 		}
 	}
@@ -432,6 +523,16 @@ func (p Provider) postChatRequest(ctx context.Context, payload chatRequest) ([]b
 	raw, statusCode, err := p.postChatWithStatus(ctx, body)
 	if err == nil {
 		return raw, nil
+	}
+	if payload.ReasoningEffort != "" && (statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) &&
+		strings.Contains(strings.ToLower(string(raw)), "reasoning_effort") {
+		payload.ReasoningEffort = ""
+		if retryBody, mErr := json.Marshal(payload); mErr == nil {
+			raw, statusCode, err = p.postChatWithStatus(ctx, retryBody)
+			if err == nil {
+				return raw, nil
+			}
+		}
 	}
 	if IsModelNotFound(statusCode, raw) {
 		if fallback, discErr := p.discoverFallbackModel(ctx, payload.Model); discErr == nil && fallback != "" {
@@ -457,7 +558,7 @@ func (p Provider) postChat(ctx context.Context, body []byte) ([]byte, error) {
 }
 
 func (p Provider) postChatWithStatus(ctx context.Context, body []byte) ([]byte, int, error) {
-	httpClient := &http.Client{Timeout: providerHTTPTimeout()}
+	httpClient := pooledHTTPClient(providerHTTPTimeout())
 	var raw []byte
 	var lastStatus int
 
@@ -518,12 +619,16 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
+	model := p.effectiveModel()
 	payload := chatRequest{
-		Model: p.effectiveModel(),
+		Model: model,
 		Messages: []chatMessage{
 			{Role: "system", Content: DefaultSystemPrompt},
 			{Role: "user", Content: prompt},
 		},
+	}
+	if p.FastMode && supportsReasoningEffort(p.base(), model) {
+		payload.ReasoningEffort = "low"
 	}
 	raw, err := p.postChatRequest(ctx, payload)
 	if err != nil {
@@ -555,14 +660,12 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 		return "", err
 	}
 	model := p.effectiveModel()
-	streamClient := &http.Client{
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: providerHTTPTimeout(),
-		},
-	}
+	streamClient := pooledHTTPClient(providerHTTPTimeout())
 
 	var resp *http.Response
-	for attempt := 0; attempt < 2; attempt++ {
+	disableReasoningEffort := false
+	triedDiscovery := false
+	for attempt := 0; attempt < 3; attempt++ {
 		payload := chatRequest{
 			Model: model,
 			Messages: []chatMessage{
@@ -570,6 +673,9 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 				{Role: "user", Content: prompt},
 			},
 			Stream: true,
+		}
+		if p.FastMode && !disableReasoningEffort && supportsReasoningEffort(p.base(), model) {
+			payload.ReasoningEffort = "low"
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -595,7 +701,14 @@ func (p Provider) StreamChat(ctx context.Context, prompt string, onChunk func(st
 		}
 		limited, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
 		r.Body.Close()
-		if attempt == 0 && IsModelNotFound(r.StatusCode, limited) {
+		if payload.ReasoningEffort != "" && !disableReasoningEffort &&
+			(r.StatusCode == http.StatusBadRequest || r.StatusCode == http.StatusUnprocessableEntity) &&
+			strings.Contains(strings.ToLower(string(limited)), "reasoning_effort") {
+			disableReasoningEffort = true
+			continue
+		}
+		if !triedDiscovery && IsModelNotFound(r.StatusCode, limited) {
+			triedDiscovery = true
 			if fallback, discErr := p.discoverFallbackModel(ctx, model); discErr == nil && fallback != "" {
 				p.rememberModel(fallback)
 				model = fallback
@@ -757,33 +870,57 @@ func initOpenAICompatibleProvider(label, apiKey, model, overrideBase, envKey, de
 }
 
 func QuavenceProvider(apiKey, model string) (Provider, error) {
-	return initOpenAICompatibleProvider("quavence", apiKey, model, "", "GOOSEYARD_QUAVENCE_BASE_URL", QuavenceBaseURL, QuavenceDefaultModel, false, true)
+	p, err := initOpenAICompatibleProvider("quavence", apiKey, model, "", "GOOSEYARD_QUAVENCE_BASE_URL", QuavenceBaseURL, QuavenceDefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("quavence")
+	}
+	return p, err
 }
 
 func OpenAIProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("openai", apiKey, model, baseURL, "GOOSEYARD_OPENAI_BASE_URL", DefaultBaseURL, DefaultModel, false, false)
+	p, err := initOpenAICompatibleProvider("openai", apiKey, model, baseURL, "GOOSEYARD_OPENAI_BASE_URL", DefaultBaseURL, DefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("openai")
+	}
+	return p, err
 }
 
 func OllamaProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("ollama", apiKey, model, baseURL, "GOOSEYARD_OLLAMA_BASE_URL", OllamaBaseURL, OllamaDefaultModel, true, true)
+	p, err := initOpenAICompatibleProvider("ollama", apiKey, model, baseURL, "GOOSEYARD_OLLAMA_BASE_URL", OllamaBaseURL, OllamaDefaultModel, true, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("ollama")
+	}
+	return p, err
 }
 
 func GeminiProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("gemini", apiKey, model, baseURL, "GOOSEYARD_GEMINI_BASE_URL", GeminiBaseURL, GeminiDefaultModel, false, true)
+	p, err := initOpenAICompatibleProvider("gemini", apiKey, model, baseURL, "GOOSEYARD_GEMINI_BASE_URL", GeminiBaseURL, GeminiDefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("gemini")
+	}
+	return p, err
 }
 
 func GroqProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("groq", apiKey, model, baseURL, "GOOSEYARD_GROQ_BASE_URL", GroqBaseURL, GroqDefaultModel, false, true)
+	p, err := initOpenAICompatibleProvider("groq", apiKey, model, baseURL, "GOOSEYARD_GROQ_BASE_URL", GroqBaseURL, GroqDefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("groq")
+	}
+	return p, err
 }
 
 func OpenRouterProvider(apiKey, model, baseURL string) (Provider, error) {
 	p, err := initOpenAICompatibleProvider("openrouter", apiKey, model, baseURL, "GOOSEYARD_OPENROUTER_BASE_URL", OpenRouterBaseURL, OpenRouterDefaultModel, false, true)
 	if err == nil {
-		p.PreferredModels = []string{"openrouter/free", "deepseek/deepseek-chat-v3-0324:free", "qwen/qwen3-coder:free"}
+		p.PreferredModels = llm.DefaultRankedModels("openrouter")
 	}
 	return p, err
 }
 
 func DeepSeekProvider(apiKey, model, baseURL string) (Provider, error) {
-	return initOpenAICompatibleProvider("deepseek", apiKey, model, baseURL, "GOOSEYARD_DEEPSEEK_BASE_URL", DeepSeekBaseURL, DeepSeekDefaultModel, false, true)
+	p, err := initOpenAICompatibleProvider("deepseek", apiKey, model, baseURL, "GOOSEYARD_DEEPSEEK_BASE_URL", DeepSeekBaseURL, DeepSeekDefaultModel, false, true)
+	if err == nil {
+		p.PreferredModels = llm.DefaultRankedModels("deepseek")
+	}
+	return p, err
 }

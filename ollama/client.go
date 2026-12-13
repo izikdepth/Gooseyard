@@ -18,7 +18,51 @@ import (
 	"Gooseyard/claude"
 	"Gooseyard/llm"
 	"Gooseyard/mcp"
+	openaiprovider "Gooseyard/openai"
 )
+
+var (
+	sharedTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	defaultStreamTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 180 * time.Second,
+	}
+	defaultStreamClient = &http.Client{Transport: defaultStreamTransport}
+)
+
+func pooledHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: sharedTransport,
+		Timeout:   timeout,
+	}
+}
+
+func pooledStreamClient() *http.Client {
+	if t := httpTimeout(); t != 180*time.Second {
+		return &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				MaxIdleConns:          16,
+				MaxIdleConnsPerHost:   8,
+				IdleConnTimeout:       90 * time.Second,
+				ResponseHeaderTimeout: t,
+			},
+		}
+	}
+	return defaultStreamClient
+}
 
 const (
 	DefaultBaseURL = "http://localhost:11434"
@@ -39,6 +83,7 @@ type Provider struct {
 	Model         string
 	BaseURL       string
 	CompactPrompt bool
+	FastMode      bool
 }
 
 func resolveOllamaBase(override string) string {
@@ -166,7 +211,16 @@ type ollamaChatRequest struct {
 	Model    string          `json:"model"`
 	Messages []ollamaMessage `json:"messages"`
 	Tools    []ollamaTool    `json:"tools,omitempty"`
+	Think    *bool           `json:"think,omitempty"`
 	Stream   bool            `json:"stream"`
+}
+
+func (p Provider) thinkParam() *bool {
+	if !p.FastMode {
+		return nil
+	}
+	v := false
+	return &v
 }
 
 type ollamaChatResponse struct {
@@ -185,7 +239,7 @@ func (p Provider) ConvertTools(tools []llm.Tool) any {
 			Function: ollamaToolFunction{
 				Name:        t.Name,
 				Description: t.Description,
-				Parameters:  t.InputSchema,
+				Parameters:  openaiprovider.SanitizeToolSchema(t.InputSchema),
 			},
 		})
 	}
@@ -257,7 +311,7 @@ func isNonChatOllamaModel(id string) bool {
 // DiscoverLocalModels queries GET {BaseURL}/api/tags (falling back to /v1/models)
 // to list locally installed Ollama models.
 func (p Provider) DiscoverLocalModels(ctx context.Context) ([]string, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := pooledHTTPClient(15 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.tagsURL(), nil)
 	if err != nil {
 		return nil, err
@@ -362,14 +416,24 @@ func (p Provider) discoverFallbackModel(ctx context.Context, failedModel string)
 	return candidates[0], nil
 }
 
+func isUnsupportedThinkError(statusCode int, raw []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	lower := strings.ToLower(string(raw))
+	return strings.Contains(lower, "think") && (strings.Contains(lower, "does not support") || strings.Contains(lower, "unsupported") || strings.Contains(lower, "unknown"))
+}
+
 func (p Provider) postChat(ctx context.Context, payload ollamaChatRequest) (ollamaChatResponse, error) {
 	model := payload.Model
 	if model == "" {
 		model = p.effectiveModel()
 	}
-	httpClient := &http.Client{Timeout: httpTimeout()}
+	httpClient := pooledHTTPClient(httpTimeout())
+	retriedModel := false
+	retriedThink := false
 
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		payload.Model = model
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -400,7 +464,13 @@ func (p Provider) postChat(ctx context.Context, payload ollamaChatRequest) (olla
 			}
 			return parsed, nil
 		}
-		if attempt == 0 && isOllamaModelNotFound(resp.StatusCode, raw) {
+		if !retriedThink && payload.Think != nil && isUnsupportedThinkError(resp.StatusCode, raw) {
+			retriedThink = true
+			payload.Think = nil
+			continue
+		}
+		if !retriedModel && isOllamaModelNotFound(resp.StatusCode, raw) {
+			retriedModel = true
 			if fallback, discErr := p.discoverFallbackModel(ctx, model); discErr == nil && fallback != "" {
 				p.rememberModel(fallback)
 				model = fallback
@@ -429,6 +499,7 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 			{Role: "system", Content: DefaultSystemPrompt},
 			{Role: "user", Content: prompt},
 		},
+		Think:  p.thinkParam(),
 		Stream: false,
 	})
 	if err != nil {
@@ -456,6 +527,7 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 			Model:    p.effectiveModel(),
 			Messages: messages,
 			Tools:    ollamaTools,
+			Think:    p.thinkParam(),
 			Stream:   false,
 		})
 		if err != nil {
@@ -502,20 +574,20 @@ func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(st
 		return "", err
 	}
 	model := p.effectiveModel()
-	streamClient := &http.Client{
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: httpTimeout(),
-		},
-	}
+	streamClient := pooledStreamClient()
+	think := p.thinkParam()
+	retriedModel := false
+	retriedThink := false
 
 	var resp *http.Response
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		body, err := json.Marshal(ollamaChatRequest{
 			Model: model,
 			Messages: []ollamaMessage{
 				{Role: "system", Content: DefaultSystemPrompt},
 				{Role: "user", Content: prompt},
 			},
+			Think:  think,
 			Stream: true,
 		})
 		if err != nil {
@@ -537,7 +609,13 @@ func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(st
 		}
 		rawErr, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
 		r.Body.Close()
-		if attempt == 0 && isOllamaModelNotFound(r.StatusCode, rawErr) {
+		if !retriedThink && think != nil && isUnsupportedThinkError(r.StatusCode, rawErr) {
+			retriedThink = true
+			think = nil
+			continue
+		}
+		if !retriedModel && isOllamaModelNotFound(r.StatusCode, rawErr) {
+			retriedModel = true
 			if fallback, discErr := p.discoverFallbackModel(ctx, model); discErr == nil && fallback != "" {
 				p.rememberModel(fallback)
 				model = fallback

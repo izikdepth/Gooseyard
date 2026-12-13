@@ -338,7 +338,7 @@ func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Reque
 		)
 		source, tests = primaryLegacyFiles(packagePath, operations)
 	}
-	writeSSE(w, "done", map[string]any{
+	donePayload := map[string]any{
 		"status":       "generated",
 		"package_path": packagePath,
 		"summary":      summary,
@@ -348,7 +348,17 @@ func (s *Server) processStreamingGeneration(w http.ResponseWriter, r *http.Reque
 		"source":       source,
 		"tests":        tests,
 		"test":         testResult,
-	})
+	}
+	if response.SwitchedProvider != "" {
+		donePayload["switched_provider"] = response.SwitchedProvider
+	}
+	if response.SwitchedModel != "" {
+		donePayload["switched_model"] = response.SwitchedModel
+	}
+	if response.SwitchNotice != "" {
+		donePayload["switch_notice"] = response.SwitchNotice
+	}
+	writeSSE(w, "done", donePayload)
 }
 
 // handleFixContract applies an audit finding or test failure to one supplied
@@ -825,10 +835,28 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseSlot()
-	resp, err := s.Handler(r.Context(), req)
+	chatTimeout := envInt("GOOSEYARD_CHAT_TIMEOUT_SECONDS", 55)
+	if chatTimeout < 10 {
+		chatTimeout = 55
+	}
+	chatCtx, cancel := context.WithTimeout(r.Context(), time.Duration(chatTimeout)*time.Second)
+	defer cancel()
+
+	resp, err := s.Handler(chatCtx, req)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		setNoStoreHeaders(w)
+		if errors.Is(chatCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_ = json.NewEncoder(w).Encode(Response{Error: "The AI provider took too long to respond. Please retry or switch to a faster model/provider."})
+			return
+		}
+		lowerErr := strings.ToLower(err.Error())
+		if strings.Contains(lowerErr, "rate") || strings.Contains(lowerErr, "429") || strings.Contains(lowerErr, "quota") {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(Response{Error: err.Error()})
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(Response{Error: err.Error()})
 		return
@@ -839,15 +867,36 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+func claudeMaxTokens(fast bool) int64 {
+	if fast {
+		return 4096
+	}
+	return 16384
+}
+
 func claudeComplete(ctx context.Context, provider claude.Provider, prompt string) (string, error) {
 	client := provider.Client()
-	resp, err := client.Messages.New(ctx, anthropic.MessageNewParams{
-		Model:     provider.Name(),
-		MaxTokens: 4096,
-		System:    []anthropic.TextBlockParam{{Text: claude.DefaultSystemPrompt}},
-		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))},
-	})
-	if err != nil {
+	model := provider.EffectiveModel()
+	maxTokens := claudeMaxTokens(provider.FastMode)
+	var resp *anthropic.Message
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err = client.Messages.New(ctx, anthropic.MessageNewParams{
+			Model:     model,
+			MaxTokens: maxTokens,
+			System:    []anthropic.TextBlockParam{{Text: claude.DefaultSystemPrompt}},
+			Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))},
+		})
+		if err == nil {
+			break
+		}
+		if attempt == 0 && claude.IsModelNotFoundError(err) {
+			if fallback, discErr := provider.DiscoverAvailableModel(ctx, model); discErr == nil && fallback != "" {
+				provider.RememberModel(fallback)
+				model = fallback
+				continue
+			}
+		}
 		return "", fmt.Errorf("call anthropic messages API: %w", err)
 	}
 	var b strings.Builder
@@ -872,17 +921,33 @@ func truncateForResponse(text string, limit int) string {
 
 func executeClaudeLoop(ctx context.Context, provider claude.Provider, prompt string, modelTools []llm.Tool, client *mcp.Client) (Response, error) {
 	anthropicClient := provider.Client()
+	model := provider.EffectiveModel()
+	maxTokens := claudeMaxTokens(provider.FastMode)
+	var tools []anthropic.ToolUnionParam
+	if len(modelTools) > 0 {
+		tools, _ = provider.ConvertTools(modelTools).([]anthropic.ToolUnionParam)
+	}
 	messages := []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))}
+	retriedModel := false
 
 	for turn := 0; turn < DefaultMaxToolTurns; turn++ {
 		resp, err := anthropicClient.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     provider.Name(),
-			MaxTokens: 4096,
+			Model:     model,
+			MaxTokens: maxTokens,
 			System:    []anthropic.TextBlockParam{{Text: claude.DefaultSystemPrompt}},
 			Messages:  messages,
-			Tools:     provider.ConvertTools(modelTools).([]anthropic.ToolUnionParam),
+			Tools:     tools,
 		})
 		if err != nil {
+			if !retriedModel && turn == 0 && claude.IsModelNotFoundError(err) {
+				retriedModel = true
+				if fallback, discErr := provider.DiscoverAvailableModel(ctx, model); discErr == nil && fallback != "" {
+					provider.RememberModel(fallback)
+					model = fallback
+					turn--
+					continue
+				}
+			}
 			return Response{}, fmt.Errorf("call anthropic messages API: %w", err)
 		}
 

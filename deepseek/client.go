@@ -26,6 +26,7 @@ type Provider struct {
 	Model         string
 	BaseURL       string
 	CompactPrompt bool
+	FastMode      bool
 }
 
 // NewProvider initializes a DeepSeek client, honoring GOOSEYARD_DEEPSEEK_BASE_URL
@@ -77,6 +78,7 @@ func (p Provider) Client() openaiprovider.Provider {
 		Model:           p.Name(),
 		BaseURL:         openaiprovider.PresetBaseURL(p.BaseURL, "GOOSEYARD_DEEPSEEK_BASE_URL", DefaultBaseURL),
 		CompactPrompt:   p.CompactPrompt,
+		FastMode:        p.FastMode,
 		Label:           "deepseek",
 		PreferredModels: []string{"deepseek-chat", "deepseek-reasoner"},
 	}

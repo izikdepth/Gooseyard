@@ -57,6 +57,18 @@ func isNonChatModelCandidate(id string) bool {
 	return false
 }
 
+var providerModelsHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
+
 func fetchLiveModelsForProvider(ctx context.Context, req providerModelsRequest) ([]string, int, error) {
 	kind := llm.NormalizeProviderKind(req.Provider)
 	key := strings.TrimSpace(req.APIKey)
@@ -64,7 +76,7 @@ func fetchLiveModelsForProvider(ctx context.Context, req providerModelsRequest) 
 		return nil, http.StatusBadRequest, fmt.Errorf("%s API key is required", req.Provider)
 	}
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := providerModelsHTTPClient
 
 	switch kind {
 	case "ollama":

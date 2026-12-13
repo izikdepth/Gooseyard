@@ -143,7 +143,7 @@ export function getRankedModels(kind, primaryModel = "", customFallback = []) {
 
 export function isKeyOptionalProvider(kind) {
   const normalized = String(kind || "").trim().toLowerCase();
-  return Boolean(PROVIDER_PRESETS[normalized]?.keyOptional);
+  return Boolean(getPreset(normalized)?.keyOptional);
 }
 
 export async function list() {

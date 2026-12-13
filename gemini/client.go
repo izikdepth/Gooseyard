@@ -31,7 +31,48 @@ const DefaultSystemPrompt = "You are Gooseyard, an expert Gno smart contract eng
 var (
 	resolvedModelMu sync.Mutex
 	resolvedModels  = make(map[string]string)
+
+	sharedTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	defaultStreamTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 180 * time.Second,
+	}
+	defaultStreamClient = &http.Client{Transport: defaultStreamTransport}
 )
+
+func pooledHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: sharedTransport,
+		Timeout:   timeout,
+	}
+}
+
+func pooledStreamClient() *http.Client {
+	if t := httpTimeout(); t != 180*time.Second {
+		return &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				MaxIdleConns:          16,
+				MaxIdleConnsPerHost:   8,
+				IdleConnTimeout:       90 * time.Second,
+				ResponseHeaderTimeout: t,
+			},
+		}
+	}
+	return defaultStreamClient
+}
 
 type Provider struct {
 	APIKey        string
@@ -317,7 +358,7 @@ func (p Provider) discoverAvailableModel(ctx context.Context, failedModel string
 	req.Header.Set("X-goog-api-key", p.APIKey)
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := pooledHTTPClient(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -417,7 +458,7 @@ func (p Provider) postGenerateContent(ctx context.Context, payload generateConte
 		return generateContentResponse{}, err
 	}
 	model := p.effectiveModel()
-	httpClient := &http.Client{Timeout: httpTimeout()}
+	httpClient := pooledHTTPClient(httpTimeout())
 
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.actionURL(model, "generateContent", false), bytes.NewReader(body))
@@ -571,22 +612,18 @@ func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(st
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
+	model := p.effectiveModel()
 	payload := generateContentRequest{
 		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: DefaultSystemPrompt}}},
 		Contents:          []geminiContent{{Role: "user", Parts: []geminiPart{{Text: prompt}}}},
-		GenerationConfig:  &genConfig{MaxOutputTokens: 32768},
+		GenerationConfig:  p.buildGenConfig(model),
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
 
-	model := p.effectiveModel()
-	streamClient := &http.Client{
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: httpTimeout(),
-		},
-	}
+	streamClient := pooledStreamClient()
 
 	var resp *http.Response
 	for attempt := 0; attempt < 2; attempt++ {
