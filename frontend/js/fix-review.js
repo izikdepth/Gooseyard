@@ -7,6 +7,122 @@ import { openSettingsDrawer } from "./views/settings.js";
 import { enableLightDismiss } from "./ui/confirm-dialog.js";
 import { icon } from "./icons.js";
 
+export function extractAffectedRegion(fullSource, { line = 0, finding = null, testFailure = "" } = {}) {
+  const sourceText = String(fullSource ?? "");
+  const lines = [];
+  let cursor = 0;
+  for (const part of sourceText.split("\n")) {
+    const startOffset = cursor;
+    const cleanText = part.endsWith("\r") ? part.slice(0, -1) : part;
+    const endOffset = startOffset + part.length;
+    lines.push({ text: cleanText, startOffset, endOffset });
+    cursor = endOffset + 1;
+  }
+  if (!lines.length) {
+    return { startLine: 1, endLine: 1, startOffset: 0, endOffset: 0, snippet: "", isFullFile: true };
+  }
+
+  const fullRegion = () => ({
+    startLine: 1,
+    endLine: lines.length,
+    startOffset: 0,
+    endOffset: sourceText.length,
+    snippet: sourceText,
+    isFullFile: true,
+  });
+
+  let targetLine = Number(line) || Number(finding?.line) || 0;
+  if (targetLine <= 0 && testFailure) {
+    const match = String(testFailure).match(/(?:^|[\s(])[^\s:]+\.gno:(\d+)(?::\d+)?\b|:(\d+)(?::\d+)?:/);
+    if (match) targetLine = Number(match[1] || match[2]) || 0;
+  }
+  if (targetLine <= 0 && finding) {
+    const haystack = `${finding.title || ""} ${finding.description || ""} ${finding.suggested_fix || ""}`;
+    for (let i = 0; i < lines.length; i++) {
+      const decl = lines[i].text.match(/^(?:func\s+(?:\([^)]+\)\s+)?|type\s+)([A-Za-z_][A-Za-z0-9_]*)\b/);
+      if (decl && new RegExp(`\\b${decl[1]}\\b`).test(haystack)) {
+        targetLine = i + 1;
+        break;
+      }
+    }
+  }
+  if (targetLine <= 0 || targetLine > lines.length) {
+    return fullRegion();
+  }
+
+  const targetIdx = targetLine - 1;
+  let startIdx = -1;
+  let endIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^(?:func|type|const|var)\b/.test(lines[i].text)) continue;
+    let depth = 0;
+    let sawOpenBrace = false;
+    let blockEnd = i;
+    for (let j = i; j < lines.length; j++) {
+      if (j > i && !sawOpenBrace && /^(?:func|type|const|var)\b/.test(lines[j].text)) {
+        blockEnd = j - 1;
+        break;
+      }
+      const lineText = lines[j].text.replace(/\/\/.*$/, "");
+      for (const ch of lineText) {
+        if (ch === "{") {
+          depth++;
+          sawOpenBrace = true;
+        } else if (ch === "}") {
+          depth = Math.max(0, depth - 1);
+        }
+      }
+      blockEnd = j;
+      if (sawOpenBrace && depth === 0) break;
+    }
+    if (targetIdx >= i && targetIdx <= blockEnd) {
+      startIdx = i;
+      endIdx = blockEnd;
+      break;
+    }
+    i = blockEnd;
+  }
+
+  if (startIdx >= 0 && (endIdx - startIdx + 1) <= 60) {
+    let commentLookback = 0;
+    while (startIdx > 0 && commentLookback < 3 && /^\s*\/\//.test(lines[startIdx - 1].text)) {
+      startIdx--;
+      commentLookback++;
+    }
+  } else {
+    startIdx = Math.max(0, targetIdx - 8);
+    endIdx = Math.min(lines.length - 1, targetIdx + 8);
+  }
+
+  if (startIdx === 0 && endIdx === lines.length - 1) {
+    return fullRegion();
+  }
+
+  const startOffset = lines[startIdx].startOffset;
+  const endOffset = lines[endIdx].endOffset;
+  return {
+    startLine: startIdx + 1,
+    endLine: endIdx + 1,
+    startOffset,
+    endOffset,
+    snippet: sourceText.slice(startOffset, endOffset),
+    isFullFile: false,
+  };
+}
+
+export function applyAffectedPatch(fullSource, region, editedSnippet) {
+  const sourceText = String(fullSource ?? "");
+  if (!region || region.isFullFile) {
+    return String(editedSnippet ?? "");
+  }
+  let patch = String(editedSnippet ?? "");
+  if (!/\r?\n$/.test(region.snippet)) {
+    patch = patch.replace(/\r?\n$/, "");
+  }
+  return sourceText.slice(0, region.startOffset) + patch + sourceText.slice(region.endOffset);
+}
+
 export async function openFixReview({
   project,
   source = null,
@@ -53,8 +169,8 @@ export async function openFixReview({
         <p id="fix-status" class="fix-review-status" role="status"></p>
       </div>
       <div id="fix-diff" class="diff-grid">
-        <div class="diff-pane"><label for="fix-original">Original</label><textarea id="fix-original" spellcheck="false" readonly></textarea></div>
-        <div class="diff-pane"><label for="fix-proposed">Proposed</label><textarea id="fix-proposed" spellcheck="false"></textarea></div>
+        <div class="diff-pane"><label id="fix-original-label" for="fix-original">Original</label><textarea id="fix-original" spellcheck="false" readonly></textarea></div>
+        <div class="diff-pane"><label id="fix-proposed-label" for="fix-proposed">Proposed</label><textarea id="fix-proposed" spellcheck="false"></textarea></div>
       </div>
       <footer class="fix-review-actions"><button id="reject-fix" class="button button-secondary" type="button" autofocus>Reject</button><button id="accept-fix" class="button button-primary" type="button" disabled>Accept fix</button></footer>
     </div>
@@ -75,6 +191,8 @@ export async function openFixReview({
   const regenerateBtn = q("#regenerate-fix");
   const statusLine = q("#fix-status");
   const subtitle = q("#fix-review-subtitle");
+  const originalLabel = q("#fix-original-label");
+  const proposedLabel = q("#fix-proposed-label");
   const original = q("#fix-original");
   const proposed = q("#fix-proposed");
   const acceptBtn = q("#accept-fix");
@@ -116,20 +234,45 @@ export async function openFixReview({
   let runSeq = 0;
   let picker = null;
   let activeController = null;
+  let activeRegion = extractAffectedRegion(currentFileSource(), {
+    line: finding?.line || 0,
+    finding,
+    testFailure,
+  });
+
+  const syncPaneLabels = (region) => {
+    if (originalLabel) {
+      originalLabel.textContent = region.isFullFile
+        ? "Original (full file)"
+        : `Original (Lines ${region.startLine}–${region.endLine})`;
+    }
+    if (proposedLabel) {
+      proposedLabel.textContent = region.isFullFile
+        ? "Proposed (editable)"
+        : `Proposed (Lines ${region.startLine}–${region.endLine} · editable)`;
+    }
+  };
 
   async function runFixRequest() {
     const seq = ++runSeq;
     activeController?.abort();
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     activeController = controller;
-    const affectedCode = currentFileSource();
-    original.value = affectedCode;
+    const fullSource = currentFileSource();
+    const matchesTargetFinding = finding && (!finding.path || finding.path === activeFile?.path);
+    activeRegion = extractAffectedRegion(fullSource, {
+      line: matchesTargetFinding ? finding.line : 0,
+      finding: matchesTargetFinding ? finding : null,
+      testFailure,
+    });
+    syncPaneLabels(activeRegion);
+    original.value = activeRegion.snippet;
     updateSubtitle();
 
     const creds = await picker?.resolveCredentials();
     if (!creds) {
       if (activeController === controller) activeController = null;
-      proposed.value = affectedCode;
+      proposed.value = activeRegion.snippet;
       setStatus("Add an AI provider in Settings to generate fixes.", "error");
       syncAcceptState();
       return;
@@ -138,7 +281,7 @@ export async function openFixReview({
       if (activeController === controller) activeController = null;
       keyWrap.hidden = false;
       keyInput.focus();
-      proposed.value = affectedCode;
+      proposed.value = activeRegion.snippet;
       setStatus("Enter a session API key or pick another provider.", "error");
       syncAcceptState();
       return;
@@ -155,16 +298,33 @@ export async function openFixReview({
         projectId: project.id,
         packagePath: project.packagePath || "",
         path: activeFile?.path || "realm.gno",
-        fullFile: affectedCode,
-        affectedCode,
-        finding: finding || null,
+        fullFile: fullSource,
+        affectedCode: activeRegion.snippet,
+        startLine: activeRegion.startLine,
+        endLine: activeRegion.endLine,
+        finding: matchesTargetFinding ? finding : null,
         testFailure: testFailure || "",
         instruction: instructionInput.value.trim(),
         ...creds,
       }, { signal: controller?.signal });
       if (seq !== runSeq || !dialog.isConnected) return;
-      proposed.value = typeof response.proposedSource === "string" ? response.proposedSource : affectedCode;
-      if (!proposed.value.trim() || proposed.value === affectedCode) {
+      let nextProposed = typeof response.proposedSource === "string" ? response.proposedSource : activeRegion.snippet;
+      if (
+        !activeRegion.isFullFile &&
+        !activeRegion.snippet.trimStart().startsWith("package ") &&
+        nextProposed.trimStart().startsWith("package ")
+      ) {
+        const narrowed = extractAffectedRegion(nextProposed, {
+          line: activeRegion.startLine,
+          finding: matchesTargetFinding ? finding : null,
+          testFailure,
+        });
+        if (!narrowed.isFullFile && narrowed.snippet.trim()) {
+          nextProposed = narrowed.snippet;
+        }
+      }
+      proposed.value = nextProposed;
+      if (!proposed.value.trim() || proposed.value === activeRegion.snippet) {
         setStatus(
           response.explanation
             ? `${response.explanation} (No code edits returned; edit Proposed or click Regenerate.)`
@@ -172,7 +332,7 @@ export async function openFixReview({
           "error",
         );
       } else {
-        setStatus(response.explanation || "Fix ready.", "success");
+        setStatus(response.explanation || "Fix ready. Edit Proposed if needed, then click Accept fix.", "success");
       }
     } catch (error) {
       if (error?.name === "AbortError" || seq !== runSeq || !dialog.isConnected) return;
@@ -187,7 +347,8 @@ export async function openFixReview({
     }
   }
 
-  original.value = currentFileSource();
+  syncPaneLabels(activeRegion);
+  original.value = activeRegion.snippet;
   updateSubtitle();
 
   const onProvidersChanged = () => {
@@ -226,8 +387,16 @@ export async function openFixReview({
 
   fileSelect.addEventListener("change", () => {
     activeFile = editableFiles.find((entry) => entry.path === fileSelect.value) || activeFile;
-    original.value = currentFileSource();
-    proposed.value = original.value;
+    const fullSource = currentFileSource();
+    const matchesTargetFinding = finding && (!finding.path || finding.path === activeFile?.path);
+    activeRegion = extractAffectedRegion(fullSource, {
+      line: matchesTargetFinding ? finding.line : 0,
+      finding: matchesTargetFinding ? finding : null,
+      testFailure,
+    });
+    syncPaneLabels(activeRegion);
+    original.value = activeRegion.snippet;
+    proposed.value = activeRegion.snippet;
     updateSubtitle();
     setStatus("Switched target file. Click Regenerate to request a fix.");
     syncAcceptState();
@@ -239,7 +408,7 @@ export async function openFixReview({
   });
   acceptBtn.addEventListener("click", async () => {
     if (acceptBtn.disabled) return;
-    const nextValue = proposed.value;
+    const nextValue = applyAffectedPatch(currentFileSource(), activeRegion, proposed.value);
     if (activeFile) {
       activeFile.content = nextValue;
       activeFile.modified = true;

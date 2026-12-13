@@ -53,7 +53,12 @@ async function request(path, options = {}) {
           message += ` (${backendError.details.join("; ")})`;
       }
     } else if (typeof data === "string" && data.trim()) {
-      message = data.trim();
+      const trimmed = data.trim();
+      if ((response.status === 502 || response.status === 504) && /^upstream (error|request timeout)$/i.test(trimmed)) {
+        message = `Upstream gateway timed out or failed (${response.status}). Please retry or switch provider/model in Settings.`;
+      } else {
+        message = trimmed;
+      }
     }
     const error = new Error(message);
     error.status = response.status;
@@ -261,6 +266,9 @@ export async function requestContractFix(payload, { signal } = {}) {
       package_path: payload.packagePath || "",
       path: payload.path,
       source: payload.fullFile,
+      affected_code: payload.affectedCode || "",
+      start_line: Number(payload.startLine) || 0,
+      end_line: Number(payload.endLine) || 0,
       finding: payload.finding
         ? {
             id: payload.finding.id || "finding",
