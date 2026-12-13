@@ -325,6 +325,21 @@ func executeAttemptWithFailover[T any](
 		}
 	}
 
+	// Pre-count warm candidates so multi-attempt queues reserve time for backups.
+	totalCandidates := 0
+	for _, target := range targets {
+		models := target.Models
+		if len(models) == 0 {
+			models = []string{""}
+		}
+		for _, model := range models {
+			if hasWarmCandidate && failoverCooldowns.isActive(target.Provider, target.APIKey, model) {
+				continue
+			}
+			totalCandidates++
+		}
+	}
+
 	for tIdx, target := range targets {
 		models := target.Models
 		if len(models) == 0 {
@@ -366,7 +381,26 @@ func executeAttemptWithFailover[T any](
 			}
 
 			attemptCount++
-			res, emittedOutput, err := runOne(ctx, target, model)
+			attemptCtx := ctx
+			var attemptCancel context.CancelFunc
+			if remainingAttempts := totalCandidates - attemptCount; remainingAttempts > 0 {
+				if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+					rem := time.Until(deadline)
+					if rem > 8*time.Second {
+						slice := rem / 2
+						if slice > 22*time.Second {
+							slice = 22 * time.Second
+						}
+						if slice >= 5*time.Second {
+							attemptCtx, attemptCancel = context.WithTimeout(ctx, slice)
+						}
+					}
+				}
+			}
+			res, emittedOutput, err := runOne(attemptCtx, target, model)
+			if attemptCancel != nil {
+				attemptCancel()
+			}
 			if err == nil {
 				failoverCooldowns.clear(target.Provider, target.APIKey, model)
 				switched := tIdx > 0 || mIdx > 0

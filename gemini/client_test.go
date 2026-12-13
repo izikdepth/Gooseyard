@@ -166,3 +166,19 @@ func TestStripUnsupportedSchemaKeysNormalizesTypeArrays(t *testing.T) {
 		t.Fatalf("expected additionalProperties stripped from Gemini schema")
 	}
 }
+
+func TestBuildGenConfigFastModeSetsThinkingBudget(t *testing.T) {
+	p := Provider{APIKey: "fake", Model: "gemini-2.5-flash", FastMode: true}
+	cfg := p.buildGenConfig("gemini-2.5-flash")
+	if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != 0 {
+		t.Fatalf("expected thinkingBudget=0 for 2.5-flash in FastMode, got %#v", cfg.ThinkingConfig)
+	}
+	proCfg := p.buildGenConfig("gemini-2.5-pro")
+	if proCfg.ThinkingConfig == nil || proCfg.ThinkingConfig.ThinkingBudget == nil || *proCfg.ThinkingConfig.ThinkingBudget != 512 {
+		t.Fatalf("expected thinkingBudget=512 for 2.5-pro in FastMode, got %#v", proCfg.ThinkingConfig)
+	}
+	stdCfg := (Provider{APIKey: "fake", Model: "gemini-2.5-flash", FastMode: false}).buildGenConfig("gemini-2.5-flash")
+	if stdCfg.ThinkingConfig != nil {
+		t.Fatalf("expected nil ThinkingConfig when FastMode=false")
+	}
+}

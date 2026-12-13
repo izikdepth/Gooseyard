@@ -1116,6 +1116,10 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 			response.Analysis = analysis
 			return response, false, nil
 		case chatStreamProvider:
+			if gp, ok := typedProvider.(gemini.Provider); ok && req.DisableTools {
+				gp.FastMode = true
+				typedProvider = gp
+			}
 			planText := ""
 			if req.Discover && isAuthoring {
 				planCtx, planCancel := context.WithTimeout(attemptCtx, 150*time.Second)

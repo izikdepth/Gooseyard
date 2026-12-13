@@ -38,6 +38,7 @@ type Provider struct {
 	Model         string
 	BaseURL       string
 	CompactPrompt bool
+	FastMode      bool
 }
 
 func NewProvider(apiKey, model, overrideBase string) (Provider, error) {
@@ -163,8 +164,28 @@ type generateContentRequest struct {
 	GenerationConfig  *genConfig      `json:"generationConfig,omitempty"`
 }
 
+type thinkingConfig struct {
+	ThinkingBudget *int `json:"thinkingBudget,omitempty"`
+}
+
 type genConfig struct {
-	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
+	MaxOutputTokens int             `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *thinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+func (p Provider) buildGenConfig(model string) *genConfig {
+	cfg := &genConfig{MaxOutputTokens: 32768}
+	if p.FastMode {
+		lower := strings.ToLower(model)
+		if strings.Contains(lower, "2.5-flash") {
+			zero := 0
+			cfg.ThinkingConfig = &thinkingConfig{ThinkingBudget: &zero}
+		} else if strings.Contains(lower, "2.5-pro") {
+			budget := 512
+			cfg.ThinkingConfig = &thinkingConfig{ThinkingBudget: &budget}
+		}
+	}
+	return cfg
 }
 
 type generateContentResponse struct {
@@ -423,6 +444,13 @@ func (p Provider) postGenerateContent(ctx context.Context, payload generateConte
 			}
 			return parsed, nil
 		}
+		if resp.StatusCode == http.StatusBadRequest && payload.GenerationConfig != nil && payload.GenerationConfig.ThinkingConfig != nil {
+			payload.GenerationConfig.ThinkingConfig = nil
+			if retryBody, mErr := json.Marshal(payload); mErr == nil {
+				body = retryBody
+				continue
+			}
+		}
 		if attempt == 0 && isModelNotFound(resp.StatusCode, raw) {
 			if fallback, discErr := p.discoverAvailableModel(ctx, model); discErr == nil && fallback != "" {
 				p.rememberModel(fallback)
@@ -453,7 +481,7 @@ func (p Provider) Complete(ctx context.Context, prompt string) (string, error) {
 	resp, err := p.postGenerateContent(ctx, generateContentRequest{
 		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: DefaultSystemPrompt}}},
 		Contents:          []geminiContent{{Role: "user", Parts: []geminiPart{{Text: prompt}}}},
-		GenerationConfig:  &genConfig{MaxOutputTokens: 32768},
+		GenerationConfig:  p.buildGenConfig(p.effectiveModel()),
 	})
 	if err != nil {
 		return "", err
