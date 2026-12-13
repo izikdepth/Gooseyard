@@ -150,7 +150,7 @@ export const projects = {
   save: projectsSave,
   delete: projectsDelete,
   versions: async (projectId) => {
-    const project = await readProjectsFromDb().then((items) => items.find((item) => item.id === projectId));
+    const project = await projects.get(projectId);
     return project?.history || memoryGet(`gooseyard:v1:project:${projectId}`)?.history || [];
   }
 };

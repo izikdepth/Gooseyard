@@ -194,7 +194,7 @@ export function renderLanding(app) {
             <a class="partner-card" href="https://quavence.com" target="_blank" rel="noopener noreferrer">
               <picture class="partner-logo-wrap">
                 <source srcset="assets/quavence-partner-64.webp" type="image/webp" />
-                <img class="partner-logo-img" src="assets/quavence_partner.jpg" alt="" width="32" height="32" loading="lazy" decoding="async" />
+                <img class="partner-logo-img" src="assets/quavence-partner-64.webp" alt="" width="32" height="32" loading="lazy" decoding="async" />
               </picture>
               <span class="partner-meta">
                 <strong>Quavence</strong>

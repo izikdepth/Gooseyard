@@ -90,16 +90,12 @@ export function appendDraft(project, chunk) {
   const delta = typeof chunk?.text === "string" ? chunk.text : "";
   if (delta) {
     draft.raw += delta;
-    const parsed = parseDraftFiles(draft.raw);
-    const paths = Object.keys(parsed);
-    for (const [path, content] of Object.entries(parsed)) {
-      if (!validatePath(path)) draft.files[path] = content;
-    }
+    const latestPath = appendIncrementalDraftFiles(draft);
     const hinted = typeof chunk?.file === "string" && !validatePath(chunk.file) ? chunk.file : "";
     if (hinted && draft.files[hinted] !== undefined) {
       draft.activeFile = hinted;
-    } else if (paths.length > 0) {
-      draft.activeFile = paths[paths.length - 1];
+    } else if (latestPath) {
+      draft.activeFile = latestPath;
     } else if (hinted) {
       draft.activeFile = hinted;
     }
@@ -194,6 +190,110 @@ export function assertSavedCode(project, action = "Test, review, or deploy") {
   }
 }
 
+const incrementalStreamStates = new WeakMap();
+
+function appendIncrementalDraftFiles(draft) {
+  const raw = draft.raw;
+  let state = incrementalStreamStates.get(draft);
+  if (!state || raw.length < state.lastRawLen) {
+    state = {
+      lastRawLen: 0,
+      settledOffset: 0,
+      activeKind: "",
+      activePath: "",
+      activeCursor: 0,
+      activeOut: "",
+      delimitedStart: 0,
+      latestPath: "",
+    };
+    incrementalStreamStates.set(draft, state);
+  }
+  state.lastRawLen = raw.length;
+
+  while (true) {
+    if (state.activeKind === "json") {
+      const { value, closed, nextIndex } = decodePartialJsonStringSlice(raw, state.activeCursor);
+      if (value) state.activeOut += value;
+      state.activeCursor = nextIndex;
+      draft.files[state.activePath] = state.activeOut;
+      state.latestPath = state.activePath;
+      if (!closed) break;
+      state.settledOffset = nextIndex;
+      state.activeKind = "";
+      state.activePath = "";
+      state.activeOut = "";
+      continue;
+    }
+
+    if (state.activeKind === "delimited") {
+      const scanFrom = Math.max(state.delimitedStart, state.activeCursor - 32);
+      const tail = raw.slice(scanFrom);
+      const endMatch = tail.match(/===\s*END FILE\s*===/i);
+      const nextHeaderMatch = tail.match(/=== FILE:\s*([^\n|]+?)(?:\s*\|\s*reason:[^\n]*)?\s*===/i);
+      let closeAt = -1;
+      let nextSettled = raw.length;
+      if (endMatch && (!nextHeaderMatch || endMatch.index < nextHeaderMatch.index)) {
+        closeAt = scanFrom + endMatch.index;
+        nextSettled = closeAt + endMatch[0].length;
+      } else if (nextHeaderMatch) {
+        closeAt = scanFrom + nextHeaderMatch.index;
+        nextSettled = closeAt;
+      }
+      const sliceEnd = closeAt >= 0 ? closeAt : raw.length;
+      draft.files[state.activePath] = stripFence(raw.slice(state.delimitedStart, sliceEnd));
+      state.latestPath = state.activePath;
+      state.activeCursor = raw.length;
+      if (closeAt < 0) break;
+      state.settledOffset = nextSettled;
+      state.activeKind = "";
+      state.activePath = "";
+      state.activeOut = "";
+      continue;
+    }
+
+    // Look only in the unsettled tail for either a delimited header or JSON "content":" start.
+    const tail = raw.slice(state.settledOffset);
+    const delimMatch = tail.match(/=== FILE:\s*([^\n|]+?)(?:\s*\|\s*reason:[^\n]*)?\s*===/i);
+    const contentMatch = tail.match(/"content"\s*:\s*"/);
+
+    if (delimMatch && (!contentMatch || delimMatch.index <= contentMatch.index)) {
+      const filePath = delimMatch[1].trim();
+      const bodyStart = state.settledOffset + delimMatch.index + delimMatch[0].length;
+      if (!validatePath(filePath)) {
+        state.activeKind = "delimited";
+        state.activePath = filePath;
+        state.delimitedStart = bodyStart;
+        state.activeCursor = bodyStart;
+        continue;
+      }
+      state.settledOffset = bodyStart;
+      continue;
+    }
+
+    if (contentMatch) {
+      const contentStart = state.settledOffset + contentMatch.index + contentMatch[0].length;
+      const beforeContent = tail.slice(0, contentMatch.index);
+      const pathHits = [...beforeContent.matchAll(/"path"\s*:\s*"((?:\\.|[^"\\])*)"/g)];
+      const lastHit = pathHits.length ? decodeJsonString(pathHits[pathHits.length - 1][1]) : "";
+      if (lastHit && !validatePath(lastHit)) {
+        state.activeKind = "json";
+        state.activePath = lastHit;
+        state.activeCursor = contentStart;
+        state.activeOut = "";
+        continue;
+      }
+      const skipped = decodePartialJsonStringSlice(raw, contentStart);
+      if (!skipped.closed) break;
+      state.settledOffset = skipped.nextIndex;
+      continue;
+    }
+
+    break;
+  }
+
+  return state.latestPath;
+}
+
 export function parseDraftFiles(raw) {
   const files = {};
   if (typeof raw !== "string") return files;
@@ -232,7 +332,7 @@ export function parseDraftFiles(raw) {
     const owner = pathHits[pathCursor];
     if (!owner || owner.index > hit.index) continue;
     // Skip if another complete/partial operation started after this "path".
-    const { value } = decodePartialJsonString(raw, contentOffset);
+    const { value } = decodePartialJsonStringSlice(raw, contentOffset);
     files[owner.path] = value;
   }
 
@@ -243,40 +343,56 @@ function decodeJsonString(value) {
   try { return JSON.parse(`"${value}"`); } catch { return null; }
 }
 
-function decodePartialJsonString(raw, startIndex) {
+function decodePartialJsonStringSlice(raw, startIndex) {
   let out = "";
-  for (let i = startIndex; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '"') {
-      return { value: out, closed: true };
+  let i = startIndex;
+  const len = raw.length;
+  while (i < len) {
+    const nextQuote = raw.indexOf('"', i);
+    const nextSlash = raw.indexOf("\\", i);
+    let nextSpecial;
+    if (nextQuote < 0) nextSpecial = nextSlash;
+    else if (nextSlash < 0) nextSpecial = nextQuote;
+    else nextSpecial = nextQuote < nextSlash ? nextQuote : nextSlash;
+
+    if (nextSpecial < 0) {
+      out += raw.slice(i);
+      return { value: out, closed: false, nextIndex: len };
     }
-    if (ch !== "\\") {
-      out += ch;
-      continue;
+    if (nextSpecial > i) {
+      out += raw.slice(i, nextSpecial);
     }
-    if (i + 1 >= raw.length) {
-      return { value: out, closed: false };
+    if (raw.charCodeAt(nextSpecial) === 34) {
+      return { value: out, closed: true, nextIndex: nextSpecial + 1 };
     }
-    const next = raw[++i];
-    if (next === "n") out += "\n";
-    else if (next === "r") out += "\r";
-    else if (next === "t") out += "\t";
-    else if (next === "b") out += "\b";
-    else if (next === "f") out += "\f";
-    else if (next === '"' || next === "\\" || next === "/") out += next;
-    else if (next === "u") {
-      const hex = raw.slice(i + 1, i + 5);
+    if (nextSpecial + 1 >= len) {
+      return { value: out, closed: false, nextIndex: nextSpecial };
+    }
+    const esc = raw[nextSpecial + 1];
+    if (esc === "n") { out += "\n"; i = nextSpecial + 2; }
+    else if (esc === "r") { out += "\r"; i = nextSpecial + 2; }
+    else if (esc === "t") { out += "\t"; i = nextSpecial + 2; }
+    else if (esc === "b") { out += "\b"; i = nextSpecial + 2; }
+    else if (esc === "f") { out += "\f"; i = nextSpecial + 2; }
+    else if (esc === '"' || esc === "\\" || esc === "/") { out += esc; i = nextSpecial + 2; }
+    else if (esc === "u") {
+      if (nextSpecial + 6 > len) {
+        return { value: out, closed: false, nextIndex: nextSpecial };
+      }
+      const hex = raw.slice(nextSpecial + 2, nextSpecial + 6);
       if (/^[0-9a-fA-F]{4}$/.test(hex)) {
         out += String.fromCharCode(parseInt(hex, 16));
-        i += 4;
+        i = nextSpecial + 6;
       } else {
-        return { value: out, closed: false };
+        out += "u";
+        i = nextSpecial + 2;
       }
     } else {
-      out += next;
+      out += esc;
+      i = nextSpecial + 2;
     }
   }
-  return { value: out, closed: false };
+  return { value: out, closed: false, nextIndex: len };
 }
 
 function stripFence(text) {

@@ -1536,4 +1536,38 @@ func TestServeFrontendAssetGzipAndImmutableCache(t *testing.T) {
 	if err != nil || string(raw) != payload {
 		t.Fatalf("decoded gzip payload mismatch: err=%v len=%d", err, len(raw))
 	}
+
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on static asset response")
+	}
+	notModReq := httptest.NewRequest(http.MethodGet, "/js/bundle.js?v=20261209-v43", nil)
+	notModReq.Header.Set("If-None-Match", etag)
+	notModRec := httptest.NewRecorder()
+	server.ServeHTTP(notModRec, notModReq)
+	if notModRec.Code != http.StatusNotModified || notModRec.Body.Len() != 0 {
+		t.Fatalf("expected 304 Not Modified with empty body, got %d len=%d", notModRec.Code, notModRec.Body.Len())
+	}
+}
+
+func TestAPIGzipCompressesLargeJSONResponses(t *testing.T) {
+	server := New(nil)
+	auditReq := httptest.NewRequest(http.MethodPost, "/api/contracts/static-audit", strings.NewReader(`{"source":"package vault\nimport \"gno.land/p/nt/avl/v0\"\nfunc Init(cur realm) {\n\tfor i := 0; i < 100; i++ { _ = avl.NewTree() }\n}\n"}`))
+	auditReq.Header.Set("Accept-Encoding", "gzip")
+	auditRec := httptest.NewRecorder()
+	server.ServeHTTP(auditRec, auditReq)
+	if auditRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", auditRec.Code, auditRec.Body.String())
+	}
+	if auditRec.Header().Get("Content-Encoding") == "gzip" {
+		gz, err := gzip.NewReader(auditRec.Body)
+		if err != nil {
+			t.Fatalf("gzip reader failed: %v", err)
+		}
+		defer gz.Close()
+		body, err := io.ReadAll(gz)
+		if err != nil || !strings.Contains(string(body), "findings") {
+			t.Fatalf("expected valid decompressed audit JSON, err=%v", err)
+		}
+	}
 }

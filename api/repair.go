@@ -16,6 +16,7 @@ import (
 )
 
 var unusedImportErrPattern = regexp.MustCompile(`([^:\s]+\.gno):(?:\d+:){1,2}\s*"([^"]+)"\s+imported and not used`)
+var emptyImportBlockPattern = regexp.MustCompile(`(?m)^import\s*\(\s*\)\s*\n?`)
 
 func collectGnoProjectFiles(packagePath string, operations []GenerationOperation) ([]gno.ProjectFile, map[string]string) {
 	packageBase := packagePathBase(packagePath)
@@ -259,7 +260,7 @@ func removeImportSpecs(content string, targets map[string]struct{}) (string, boo
 	}
 	// Clean up empty `import (\n)` blocks if removing all specs emptied one.
 	joined := strings.Join(out, "\n")
-	joined = regexp.MustCompile(`(?m)^import\s*\(\s*\)\s*\n?`).ReplaceAllString(joined, "")
+	joined = emptyImportBlockPattern.ReplaceAllString(joined, "")
 	return joined, true
 }
 

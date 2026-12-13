@@ -65,17 +65,22 @@ func allowWindowedHit(mu *sync.Mutex, buckets *map[string][]time.Time, key strin
 			}
 		}
 	}
-	hits := store[key][:0]
-	for _, hit := range store[key] {
-		if hit.After(cutoff) {
-			hits = append(hits, hit)
+	raw := store[key]
+	start := 0
+	if len(raw) > 0 && !raw[0].After(cutoff) {
+		for start < len(raw) && !raw[start].After(cutoff) {
+			start++
+		}
+		if start > 0 {
+			copy(raw, raw[start:])
+			raw = raw[:len(raw)-start]
 		}
 	}
-	if len(hits) >= limit {
-		store[key] = hits
+	if len(raw) >= limit {
+		store[key] = raw
 		return false
 	}
-	store[key] = append(hits, now)
+	store[key] = append(raw, now)
 	return true
 }
 

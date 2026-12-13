@@ -1160,3 +1160,23 @@ test('extractAffectedRegion and applyAffectedPatch scope fixes and splice edited
   assert.equal(fromTest.startLine, 10);
   assert.equal(fromTest.endLine, 12);
 });
+
+test('incremental appendDraft matches full parseDraftFiles across split escapes and multi-file streams', async () => {
+  const { beginGeneration, appendDraft, parseDraftFiles } = await import('../frontend/js/generation-stream.js');
+  const fullPayload = JSON.stringify({
+    summary: 'ok',
+    operations: [
+      { op: 'create', path: 'vault/vault.gno', content: 'package vault\n// Escaped \\u0041\nfunc Ping() string { return "ok" }\n', reason: 'main' },
+      { op: 'create', path: 'tests/vault_test.gno', content: 'package vault\nimport "testing"\nfunc TestPing(t *testing.T) {}\n', reason: 'test' },
+    ],
+  });
+  const p = { id: 'stream-par-test', tree: { files: [] } };
+  beginGeneration(p, 'req-stream-par');
+  // Split at 5-byte chunks so escapes like \n and \u0041 split across boundaries.
+  for (let i = 0; i < fullPayload.length; i += 5) {
+    appendDraft(p, { requestId: 'req-stream-par', text: fullPayload.slice(i, i + 5) });
+  }
+  const incremental = p.generationDraft.files;
+  const parsed = parseDraftFiles(p.generationDraft.raw);
+  assert.deepEqual(incremental, parsed);
+});
