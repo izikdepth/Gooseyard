@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -13,8 +14,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"Gooseyard/claude"
@@ -459,10 +462,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setSecurityHeaders(w)
+
+	if s.FrontendDir != "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if r.URL.Path == "/" && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+			s.serveFrontend(w, r)
+			return
+		}
+		if !isAPIRoutePath(r.URL.Path) && s.tryServeFrontendAsset(w, r) {
+			return
+		}
+	}
+
 	if !s.allowAPIRequest(r) {
 		w.Header().Set("Retry-After", "5")
 		s.writeStructuredError(w, http.StatusTooManyRequests, "rate_limited", "Too many API requests from this client. Close extra tabs and retry shortly.")
 		return
+	}
+
+	if r.Method != http.MethodHead &&
+		r.Header.Get("Range") == "" &&
+		r.URL.Query().Get("stream") != "1" &&
+		r.URL.Path != "/api/assets/catalog" &&
+		r.URL.Path != "/assets/catalog" &&
+		!strings.Contains(r.Header.Get("Accept"), "text/event-stream") &&
+		strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		gzw := newGzipAPIResponseWriter(w)
+		defer gzw.Close()
+		w = gzw
 	}
 
 	switch r.URL.Path {
@@ -568,7 +594,25 @@ func (s *Server) serveFrontend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setNoStoreHeaders(w)
-	http.ServeFile(w, r, filepath.Join(s.FrontendDir, "index.html"))
+	indexPath := filepath.Join(s.FrontendDir, "index.html")
+	if info, err := os.Stat(indexPath); err == nil && !info.IsDir() {
+		serveAssetMaybeGzip(w, r, indexPath, info)
+		return
+	}
+	http.ServeFile(w, r, indexPath)
+}
+
+func isAPIRoutePath(urlPath string) bool {
+	if strings.HasPrefix(urlPath, "/api/") || strings.HasPrefix(urlPath, "/chain/") {
+		return true
+	}
+	switch urlPath {
+	case "/health", "/chat", "/contracts/deploy", "/contracts/generate", "/contracts/fix",
+		"/contracts/static-audit", "/providers/presets", "/providers/models",
+		"/gno/build", "/gno/test", "/gno/preview", "/fees/estimate", "/deploy/prepare", "/assets/catalog":
+		return true
+	}
+	return false
 }
 
 func (s *Server) tryServeFrontendAsset(w http.ResponseWriter, r *http.Request) bool {
@@ -601,11 +645,12 @@ func (s *Server) tryServeFrontendAsset(w http.ResponseWriter, r *http.Request) b
 	}
 	if info.IsDir() {
 		index := filepath.Join(fullAbs, "index.html")
-		if _, idxErr := os.Stat(index); idxErr != nil {
+		idxInfo, idxErr := os.Stat(index)
+		if idxErr != nil || idxInfo.IsDir() {
 			return false
 		}
 		setNoStoreHeaders(w)
-		http.ServeFile(w, r, index)
+		serveAssetMaybeGzip(w, r, index, idxInfo)
 		return true
 	}
 	if r.URL.Query().Get("v") != "" {
@@ -616,7 +661,7 @@ func (s *Server) tryServeFrontendAsset(w http.ResponseWriter, r *http.Request) b
 			w.Header().Set("Cache-Control", "no-cache")
 		}
 	}
-	serveAssetMaybeGzip(w, r, fullAbs, info.Size())
+	serveAssetMaybeGzip(w, r, fullAbs, info)
 	return true
 }
 
@@ -629,29 +674,232 @@ func isCompressibleAsset(ext string) bool {
 	}
 }
 
-func serveAssetMaybeGzip(w http.ResponseWriter, r *http.Request, fullPath string, size int64) {
-	ext := filepath.Ext(fullPath)
-	if r.Method != http.MethodGet || r.Header.Get("Range") != "" || size < 512 || !isCompressibleAsset(ext) || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		http.ServeFile(w, r, fullPath)
-		return
+type cachedStaticAsset struct {
+	modTimeNano int64
+	size        int64
+	contentType string
+	etag        string
+	raw         []byte
+	gzipped     []byte
+}
+
+const maxCachedAssetBytes = 2 << 20
+
+var (
+	staticAssetCache      sync.Map
+	staticAssetCacheCount atomic.Int64
+	gzipWriterPool        = sync.Pool{
+		New: func() any {
+			gz, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			return gz
+		},
 	}
+)
+
+func loadOrBuildStaticAsset(fullPath string, info os.FileInfo) (*cachedStaticAsset, bool) {
+	size := info.Size()
+	if size <= 0 || size > maxCachedAssetBytes {
+		return nil, false
+	}
+	modNano := info.ModTime().UnixNano()
+	if v, ok := staticAssetCache.Load(fullPath); ok {
+		entry := v.(*cachedStaticAsset)
+		if entry.modTimeNano == modNano && entry.size == size {
+			return entry, true
+		}
+	}
+
 	data, err := os.ReadFile(fullPath)
 	if err != nil {
+		return nil, false
+	}
+	ext := filepath.Ext(fullPath)
+	ct := mime.TypeByExtension(ext)
+	if ct == "" {
+		ct = http.DetectContentType(data)
+	}
+	var gzipped []byte
+	if size >= 256 && isCompressibleAsset(ext) {
+		var buf bytes.Buffer
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(&buf)
+		_, writeErr := gz.Write(data)
+		closeErr := gz.Close()
+		gzipWriterPool.Put(gz)
+		if writeErr == nil && closeErr == nil && buf.Len() < len(data) {
+			gzipped = buf.Bytes()
+		}
+	}
+	etag := `W/"` + strconv.FormatInt(size, 10) + `-` + strconv.FormatInt(modNano, 36) + `"`
+	entry := &cachedStaticAsset{
+		modTimeNano: modNano,
+		size:        size,
+		contentType: ct,
+		etag:        etag,
+		raw:         data,
+		gzipped:     gzipped,
+	}
+	if staticAssetCacheCount.Load() < 512 {
+		if _, loaded := staticAssetCache.LoadOrStore(fullPath, entry); !loaded {
+			staticAssetCacheCount.Add(1)
+		}
+	} else {
+		staticAssetCache.Store(fullPath, entry)
+	}
+	return entry, true
+}
+
+func serveAssetMaybeGzip(w http.ResponseWriter, r *http.Request, fullPath string, info os.FileInfo) {
+	if r.Header.Get("Range") != "" || info == nil {
 		http.ServeFile(w, r, fullPath)
 		return
 	}
-	if ct := mime.TypeByExtension(ext); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Content-Encoding", "gzip")
-	w.Header().Set("Vary", "Accept-Encoding")
-	gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	if err != nil {
+	entry, ok := loadOrBuildStaticAsset(fullPath, info)
+	if !ok {
 		http.ServeFile(w, r, fullPath)
 		return
 	}
-	_, _ = gz.Write(data)
-	_ = gz.Close()
+	if entry.etag != "" {
+		w.Header().Set("ETag", entry.etag)
+		if r.Header.Get("If-None-Match") == entry.etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	if entry.contentType != "" {
+		w.Header().Set("Content-Type", entry.contentType)
+	}
+	if len(entry.gzipped) > 0 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(len(entry.gzipped)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(entry.gzipped)
+		}
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(entry.raw)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(entry.raw)
+	}
+}
+
+type gzipAPIResponseWriter struct {
+	w           http.ResponseWriter
+	statusCode  int
+	wroteHeader bool
+	bypass      bool
+	gzipping    bool
+	buf         bytes.Buffer
+	gz          *gzip.Writer
+}
+
+func newGzipAPIResponseWriter(w http.ResponseWriter) *gzipAPIResponseWriter {
+	return &gzipAPIResponseWriter{w: w, statusCode: http.StatusOK}
+}
+
+func (g *gzipAPIResponseWriter) Header() http.Header {
+	return g.w.Header()
+}
+
+func (g *gzipAPIResponseWriter) shouldBypass() bool {
+	h := g.w.Header()
+	if h.Get("Content-Encoding") != "" {
+		return true
+	}
+	ct := strings.ToLower(h.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") {
+		return true
+	}
+	return ct != "" && !strings.Contains(ct, "json") && !strings.HasPrefix(ct, "text/") && !strings.Contains(ct, "svg")
+}
+
+func (g *gzipAPIResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	g.statusCode = code
+	if g.shouldBypass() || code == http.StatusNoContent || code == http.StatusNotModified {
+		g.bypass = true
+		g.w.WriteHeader(code)
+	}
+}
+
+func (g *gzipAPIResponseWriter) startGzip() {
+	g.gzipping = true
+	h := g.w.Header()
+	h.Del("Content-Length")
+	h.Set("Content-Encoding", "gzip")
+	h.Add("Vary", "Accept-Encoding")
+	g.w.WriteHeader(g.statusCode)
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.w)
+	g.gz = gz
+}
+
+func (g *gzipAPIResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.bypass {
+		return g.w.Write(p)
+	}
+	if g.gzipping {
+		return g.gz.Write(p)
+	}
+	if g.buf.Len()+len(p) < 512 {
+		return g.buf.Write(p)
+	}
+	g.startGzip()
+	if g.buf.Len() > 0 {
+		if _, err := g.gz.Write(g.buf.Bytes()); err != nil {
+			return 0, err
+		}
+		g.buf.Reset()
+	}
+	return g.gz.Write(p)
+}
+
+func (g *gzipAPIResponseWriter) Flush() {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.bypass {
+		if f, ok := g.w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
+	if g.gzipping && g.gz != nil {
+		_ = g.gz.Flush()
+	} else if g.buf.Len() > 0 {
+		g.bypass = true
+		g.w.WriteHeader(g.statusCode)
+		_, _ = g.w.Write(g.buf.Bytes())
+		g.buf.Reset()
+	}
+	if f, ok := g.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipAPIResponseWriter) Close() {
+	if g.gzipping && g.gz != nil {
+		_ = g.gz.Close()
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+		return
+	}
+	if !g.bypass && g.wroteHeader && g.statusCode != http.StatusNoContent && g.statusCode != http.StatusNotModified {
+		g.w.WriteHeader(g.statusCode)
+		if g.buf.Len() > 0 {
+			_, _ = g.w.Write(g.buf.Bytes())
+			g.buf.Reset()
+		}
+	}
 }
 
 func (s *Server) HandleHealth() http.HandlerFunc {

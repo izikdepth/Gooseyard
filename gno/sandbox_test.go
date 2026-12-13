@@ -221,6 +221,7 @@ func TestResolveGnoBinaryRespectsExplicitMissingAndFallsBackToHomeBin(t *testing
 		t.Fatal(err)
 	}
 	t.Setenv("GNO_BINARY", "")
+	t.Setenv("GOPATH", "")
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", "")
 	got, err := resolveGnoBinary()
@@ -401,5 +402,38 @@ func TestWriteFilesRejectsRelativeTraversal(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "invalid project file name") {
 			t.Fatalf("writeFiles(%q) should fail traversal guard, got dir=%q err=%v", bad, dir, err)
 		}
+	}
+}
+
+func TestGnoBuildResultCacheDeduplicatesIdenticalRuns(t *testing.T) {
+	tmp := t.TempDir()
+	counterFile := filepath.Join(tmp, "count.txt")
+	fakeGno := filepath.Join(tmp, "gno")
+	fakeGnoRoot := filepath.Join(tmp, "gnoroot")
+	if err := os.MkdirAll(filepath.Join(fakeGnoRoot, "gnovm", "stdlibs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho x >> " + counterFile + "\necho 'ok'\n"
+	if err := os.WriteFile(fakeGno, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GNO_BINARY", fakeGno)
+	t.Setenv("GNOROOT", fakeGnoRoot)
+	t.Setenv("GNO_SANDBOX_BACKEND", "rlimit")
+	t.Setenv("GOOSEYARD_CONTAINER", "1")
+	t.Setenv("GOOSEYARD_REQUIRE_CGROUP", "0")
+	t.Setenv("GNO_DISABLE_RESULT_CACHE", "")
+
+	res1 := Build(context.Background(), "cachecheck", "package cachecheck\nfunc Ping() int { return 1 }\n")
+	res2 := Build(context.Background(), "cachecheck", "package cachecheck\nfunc Ping() int { return 1 }\n")
+	if res1.Status != "passed" || res2.Status != "passed" {
+		t.Fatalf("expected cached builds to pass, got res1=%+v res2=%+v", res1, res2)
+	}
+	rawCount, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(rawCount), "x"); got != 1 {
+		t.Fatalf("expected identical Build to execute sandbox once via cache, got %d executions", got)
 	}
 }

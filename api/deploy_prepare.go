@@ -128,13 +128,18 @@ func normalizedDeployFiles(req DeployPrepareRequest) []DeployProjectFile {
 	if name == "" {
 		name = "gooseyard-contract"
 	}
-	name = strings.ToLower(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(name, "-"))
+	name = strings.ToLower(deploySlugPattern.ReplaceAllString(name, "-"))
 	name = strings.Trim(name, "-")
 	if name == "" {
 		name = "gooseyard-contract"
 	}
 	return []DeployProjectFile{{Name: name + ".gno", Body: req.Source}}
 }
+
+var (
+	deploySlugPattern   = regexp.MustCompile(`[^a-z0-9]+`)
+	deployModulePattern = regexp.MustCompile(`(?m)^(\s*module\s*=\s*)"[^"]*"`)
+)
 
 func packageNamespace(packagePath string) string {
 	parts := strings.Split(strings.TrimSpace(packagePath), "/")
@@ -151,14 +156,13 @@ func syncDeployModFile(files []DeployProjectFile, packagePath string) []DeployPr
 	if pkgPath == "" {
 		return files
 	}
-	modulePattern := regexp.MustCompile(`(?m)^(\s*module\s*=\s*)"[^"]*"`)
 	hasMod := false
 	out := make([]DeployProjectFile, 0, len(files)+1)
 	for _, f := range files {
 		if strings.EqualFold(f.Name, "gnomod.toml") {
 			hasMod = true
-			if modulePattern.MatchString(f.Body) {
-				f.Body = modulePattern.ReplaceAllString(f.Body, `${1}"`+pkgPath+`"`)
+			if deployModulePattern.MatchString(f.Body) {
+				f.Body = deployModulePattern.ReplaceAllString(f.Body, `${1}"`+pkgPath+`"`)
 			} else {
 				f.Body = fmt.Sprintf("module = %q\n%s", pkgPath, strings.TrimSpace(f.Body)+"\n")
 			}

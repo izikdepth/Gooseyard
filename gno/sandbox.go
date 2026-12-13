@@ -78,6 +78,12 @@ var (
 	sandboxSemLimit    int
 	sandboxSem         chan struct{}
 	rlimitFallbackOnce sync.Once
+	gnoRootCacheMu     sync.Mutex
+	gnoRootCache       = make(map[string]string)
+	goRootCacheMu      sync.Mutex
+	goRootCache        = make(map[string]string)
+	modCacheMu         sync.Mutex
+	modCacheDirsCache  = make(map[string][]string)
 )
 
 func isContainerized() bool {
@@ -759,9 +765,20 @@ func isValidGnoRoot(dir string) bool {
 }
 
 func resolveGnoRoot(binary string) string {
-	if configured := strings.TrimSpace(os.Getenv("GNOROOT")); configured != "" {
+	configured := strings.TrimSpace(os.Getenv("GNOROOT"))
+	if configured != "" {
 		return configured
 	}
+	cwd, _ := os.Getwd()
+	cacheKey := binary + "|" + cwd
+	gnoRootCacheMu.Lock()
+	if cached, ok := gnoRootCache[cacheKey]; ok {
+		gnoRootCacheMu.Unlock()
+		return cached
+	}
+	gnoRootCacheMu.Unlock()
+
+	var resolved string
 	if binary != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		out, err := exec.CommandContext(ctx, binary, "env").Output()
@@ -772,55 +789,80 @@ func resolveGnoRoot(binary string) string {
 				if strings.HasPrefix(line, "GNOROOT=") {
 					val := strings.Trim(strings.TrimPrefix(line, "GNOROOT="), `"'`)
 					if isValidGnoRoot(val) {
-						return val
+						resolved = val
+						break
 					}
 				}
 			}
 		}
 	}
-	var candidates []string
-	candidates = append(candidates, "/gnoroot", "/usr/local/gno", "/opt/gno")
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, "gno"),
-			filepath.Join(home, "gno-src"),
-		)
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		for dir := cwd; ; dir = filepath.Dir(dir) {
-			candidates = append(candidates, filepath.Join(dir, "gno-root"), filepath.Join(dir, "gno"))
-			parent := filepath.Dir(dir)
-			if parent == dir {
+	if resolved == "" {
+		var candidates []string
+		candidates = append(candidates, "/gnoroot", "/usr/local/gno", "/opt/gno")
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, "gno"),
+				filepath.Join(home, "gno-src"),
+			)
+		}
+		if cwd != "" {
+			for dir := cwd; ; dir = filepath.Dir(dir) {
+				candidates = append(candidates, filepath.Join(dir, "gno-root"), filepath.Join(dir, "gno"))
+				parent := filepath.Dir(dir)
+				if parent == dir {
+					break
+				}
+			}
+		}
+		for _, candidate := range candidates {
+			if isValidGnoRoot(candidate) {
+				resolved = candidate
 				break
 			}
 		}
 	}
-	for _, candidate := range candidates {
-		if isValidGnoRoot(candidate) {
-			return candidate
-		}
-	}
-	return ""
+	gnoRootCacheMu.Lock()
+	gnoRootCache[cacheKey] = resolved
+	gnoRootCacheMu.Unlock()
+	return resolved
 }
 
 func resolveGoRoot() string {
+	envKey := os.Getenv("GOROOT") + "|" + os.Getenv("GO_GOROOT") + "|" + os.Getenv("PATH")
+	goRootCacheMu.Lock()
+	if cached, ok := goRootCache[envKey]; ok {
+		goRootCacheMu.Unlock()
+		return cached
+	}
+	goRootCacheMu.Unlock()
+
+	var resolved string
 	for _, envName := range []string{"GOROOT", "GO_GOROOT"} {
 		if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
-			return val
+			resolved = val
+			break
 		}
 	}
-	if goExe, err := exec.LookPath("go"); err == nil && goExe != "" {
-		root := filepath.Dir(filepath.Dir(goExe))
-		if info, statErr := os.Stat(filepath.Join(root, "bin", "go")); statErr == nil && !info.IsDir() {
-			return root
+	if resolved == "" {
+		if goExe, err := exec.LookPath("go"); err == nil && goExe != "" {
+			root := filepath.Dir(filepath.Dir(goExe))
+			if info, statErr := os.Stat(filepath.Join(root, "bin", "go")); statErr == nil && !info.IsDir() {
+				resolved = root
+			}
 		}
 	}
-	for _, candidate := range []string{"/usr/local/go", "/usr/lib/golang", "/sandbox-tools/go"} {
-		if info, err := os.Stat(filepath.Join(candidate, "bin", "go")); err == nil && !info.IsDir() {
-			return candidate
+	if resolved == "" {
+		for _, candidate := range []string{"/usr/local/go", "/usr/lib/golang", "/sandbox-tools/go"} {
+			if info, err := os.Stat(filepath.Join(candidate, "bin", "go")); err == nil && !info.IsDir() {
+				resolved = candidate
+				break
+			}
 		}
 	}
-	return ""
+	goRootCacheMu.Lock()
+	goRootCache[envKey] = resolved
+	goRootCacheMu.Unlock()
+	return resolved
 }
 
 func resolveCosmicBullModCache() string {
@@ -861,6 +903,18 @@ func resolveCosmicBullModCache() string {
 // (vendored Cosmic Bull cache, shared cache, and host GNOHOME/pkg/mod) in
 // priority order without duplicates.
 func resolveModCacheDirs() []string {
+	cwd, _ := os.Getwd()
+	envKey := os.Getenv("GNO_MOD_CACHE") + "|" + os.Getenv("GNO_SHARED_MOD_CACHE") + "|" +
+		os.Getenv("GNOHOME") + "|" + os.Getenv("XDG_CONFIG_HOME") + "|" + os.Getenv("HOME") + "|" + cwd
+
+	modCacheMu.Lock()
+	if cached, ok := modCacheDirsCache[envKey]; ok {
+		out := append([]string(nil), cached...)
+		modCacheMu.Unlock()
+		return out
+	}
+	modCacheMu.Unlock()
+
 	var raw []string
 	if cosmic := resolveCosmicBullModCache(); cosmic != "" {
 		raw = append(raw, cosmic)
@@ -894,6 +948,9 @@ func resolveModCacheDirs() []string {
 			dirs = append(dirs, abs)
 		}
 	}
+	modCacheMu.Lock()
+	modCacheDirsCache[envKey] = append([]string(nil), dirs...)
+	modCacheMu.Unlock()
 	return dirs
 }
 
@@ -933,15 +990,45 @@ func sharedMergedModCache(sources []string) (string, error) {
 }
 
 // prepareSandboxGnoHome populates a per-run writable GNOHOME/pkg/mod tree from
-// the vendored Cosmic Bull module cache and any host-cached shared packages so
-// offline sandbox runs never need to re-download shared packages.
+// the vendored Cosmic Bull module cache and any host-cached shared packages using
+// top-level symlinks into a shared merged cache (zero file copies per run),
+// falling back to mergeDir if symlinks are unsupported.
 func prepareSandboxGnoHome(sandboxRoot string) (string, error) {
 	sources := resolveModCacheDirs()
 	if len(sources) == 0 {
 		return "", nil
 	}
+	sharedSrc := sources[0]
+	if len(sources) > 1 {
+		merged, err := sharedMergedModCache(sources)
+		if err != nil {
+			return "", err
+		}
+		if merged != "" {
+			sharedSrc = merged
+		}
+	}
+
 	gnoHome := filepath.Join(sandboxRoot, "gnohome")
 	modDst := filepath.Join(gnoHome, "pkg", "mod")
+	if err := os.MkdirAll(modDst, 0o755); err != nil {
+		return "", err
+	}
+	entries, readErr := os.ReadDir(sharedSrc)
+	if readErr == nil && len(entries) > 0 {
+		allLinked := true
+		for _, entry := range entries {
+			srcEntry := filepath.Join(sharedSrc, entry.Name())
+			dstEntry := filepath.Join(modDst, entry.Name())
+			if err := os.Symlink(srcEntry, dstEntry); err != nil {
+				allLinked = false
+				break
+			}
+		}
+		if allLinked {
+			return gnoHome, nil
+		}
+	}
 	for _, src := range sources {
 		if err := mergeDir(src, modDst); err != nil {
 			return "", err

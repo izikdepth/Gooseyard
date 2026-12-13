@@ -1,20 +1,24 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-//go:embed catalog_data.json
-var embeddedCatalogJSON []byte
+//go:embed catalog_data.json.gz
+var embeddedCatalogJSONGzip []byte
 
 // CatalogAsset describes one deployed Cosmic Bull /p/ package or /r/ realm
 // along with its chain-specific import paths, AST-extracted signatures,
@@ -51,19 +55,160 @@ type catalogFile struct {
 	Assets      []CatalogAsset    `json:"assets"`
 }
 
+type catalogSourceFile struct {
+	name    string
+	content string
+}
+
+type indexedCatalogAsset struct {
+	asset          CatalogAsset
+	nameLower      string
+	itemLower      string
+	importLower    string
+	purposeWords   map[string]struct{}
+	haystackWords  map[string]struct{}
+	depsJoined     string
+	sigs10         string
+	sigs20         string
+	exportsTop6    string
+	limTruncated   string
+	sourceFiles    []catalogSourceFile
+	pkgBoost       int
+}
+
+type catalogCacheEntry struct {
+	rawJSON  []byte
+	gzipJSON []byte
+	etag     string
+}
+
 var (
-	catalogOnce sync.Once
-	catalogData catalogFile
+	catalogOnce         sync.Once
+	catalogData         catalogFile
+	indexedCatalog      []indexedCatalogAsset
+	catalogByNetKind    map[string][]int
+	catalogIncompatNet  map[string][]int
+	catalogLookupMap    map[string][]int
+	catalogTokenCache   sync.Map
+	catalogTokenCount   atomic.Int64
+	catalogContextCache sync.Map
+	catalogCtxCount     atomic.Int64
+	catalogHTTPCache    sync.Map
+	catalogHTTPCount    atomic.Int64
 )
 
 func loadCatalogFile() catalogFile {
 	catalogOnce.Do(func() {
-		if len(embeddedCatalogJSON) == 0 {
+		if len(embeddedCatalogJSONGzip) == 0 {
 			return
 		}
-		_ = json.Unmarshal(embeddedCatalogJSON, &catalogData)
+		zr, err := gzip.NewReader(bytes.NewReader(embeddedCatalogJSONGzip))
+		if err != nil {
+			return
+		}
+		raw, err := io.ReadAll(zr)
+		_ = zr.Close()
+		if err != nil || len(raw) == 0 {
+			return
+		}
+		if json.Unmarshal(raw, &catalogData) != nil {
+			return
+		}
+		buildCatalogIndexes()
 	})
 	return catalogData
+}
+
+func buildCatalogIndexes() {
+	n := len(catalogData.Assets)
+	indexedCatalog = make([]indexedCatalogAsset, n)
+	catalogByNetKind = make(map[string][]int, 8)
+	catalogIncompatNet = make(map[string][]int, 4)
+	catalogLookupMap = make(map[string][]int, n*3)
+
+	for i, asset := range catalogData.Assets {
+		nameLower := strings.ToLower(asset.Name)
+		itemLower := strings.ToLower(asset.Item)
+		importLower := strings.ToLower(asset.ImportPath)
+		purposeWords := catalogWords(asset.Purpose + " " + asset.Category)
+		depsJoined := strings.Join(asset.Dependencies, ", ")
+		sigsJoined := strings.Join(asset.Signatures, " ")
+		haystackWords := catalogWords(strings.Join([]string{
+			asset.Name,
+			asset.Category,
+			asset.Purpose,
+			asset.Summary,
+			sigsJoined,
+			strings.Join(asset.Dependencies, " "),
+		}, " "))
+		pkgBoost := 0
+		if asset.Kind == "package" {
+			pkgBoost = 10
+		}
+		lim := asset.Limitations
+		if len(lim) > 320 {
+			lim = lim[:320] + "…"
+		}
+		var sigs10, sigs20, exportsTop6 string
+		if len(asset.Signatures) > 0 {
+			sigs10 = strings.Join(prioritizeSignatures(asset.Signatures, 10), "\n  ")
+			sigs20 = strings.Join(prioritizeSignatures(asset.Signatures, 20), "\n  ")
+			maxSigs := 6
+			if len(asset.Signatures) < maxSigs {
+				maxSigs = len(asset.Signatures)
+			}
+			exportsTop6 = strings.Join(asset.Signatures[:maxSigs], "; ")
+		}
+		var srcFiles []catalogSourceFile
+		if len(asset.Files) > 0 {
+			names := make([]string, 0, len(asset.Files))
+			for fn := range asset.Files {
+				if strings.HasSuffix(fn, ".gno") && !strings.HasSuffix(fn, "_test.gno") {
+					names = append(names, fn)
+				}
+			}
+			sort.Strings(names)
+			srcFiles = make([]catalogSourceFile, 0, len(names))
+			for _, fn := range names {
+				srcFiles = append(srcFiles, catalogSourceFile{name: fn, content: asset.Files[fn]})
+			}
+		}
+
+		indexedCatalog[i] = indexedCatalogAsset{
+			asset:         asset,
+			nameLower:     nameLower,
+			itemLower:     itemLower,
+			importLower:   importLower,
+			purposeWords:  purposeWords,
+			haystackWords: haystackWords,
+			depsJoined:    depsJoined,
+			sigs10:        sigs10,
+			sigs20:        sigs20,
+			exportsTop6:   exportsTop6,
+			limTruncated:  lim,
+			sourceFiles:   srcFiles,
+			pkgBoost:      pkgBoost,
+		}
+
+		allKey := asset.Network + "|"
+		kindKey := asset.Network + "|" + asset.Kind
+		catalogByNetKind[allKey] = append(catalogByNetKind[allKey], i)
+		catalogByNetKind[kindKey] = append(catalogByNetKind[kindKey], i)
+
+		for net := range supportedGnoNetworks {
+			if asset.Network == net {
+				continue
+			}
+			if _, existsOnTarget := asset.NetworkPaths[net]; !existsOnTarget {
+				catalogIncompatNet[net] = append(catalogIncompatNet[net], i)
+			}
+		}
+		for _, k := range []string{importLower, nameLower, itemLower} {
+			if k != "" {
+				catalogLookupMap[k] = append(catalogLookupMap[k], i)
+			}
+		}
+	}
 }
 
 // LoadCosmicBullCatalog returns all indexed Cosmic Bull assets across onyx-1 and gnoland-1.
@@ -133,10 +278,13 @@ func tokenizeCatalogQuery(query string) []string {
 	if cleaned == "" {
 		return nil
 	}
+	if cached, ok := catalogTokenCache.Load(cleaned); ok {
+		return cached.([]string)
+	}
 	parts := strings.FieldsFunc(cleaned, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_')
 	})
-	seen := map[string]struct{}{}
+	seen := make(map[string]struct{}, len(parts)*2)
 	out := make([]string, 0, len(parts)*2)
 	for _, part := range parts {
 		if len(part) < 2 {
@@ -158,6 +306,11 @@ func tokenizeCatalogQuery(query string) []string {
 			}
 		}
 	}
+	if catalogTokenCount.Load() < 512 {
+		if _, loaded := catalogTokenCache.LoadOrStore(cleaned, out); !loaded {
+			catalogTokenCount.Add(1)
+		}
+	}
 	return out
 }
 
@@ -168,68 +321,70 @@ func catalogWords(text string) map[string]struct{} {
 	}) {
 		if w != "" {
 			words[w] = struct{}{}
+			if strings.HasSuffix(w, "es") && len(w) > 2 {
+				words[w[:len(w)-2]] = struct{}{}
+			}
+			if strings.HasSuffix(w, "s") && len(w) > 1 {
+				words[w[:len(w)-1]] = struct{}{}
+			}
 		}
 	}
 	return words
 }
 
-func wordSetMatches(words map[string]struct{}, token string) bool {
-	if _, ok := words[token]; ok {
-		return true
+func wordSetContainsRawToken(rawLower string, target string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(rawLower[idx:], target)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(target)
+		leftOK := start == 0 || !isIdentByte(rawLower[start-1])
+		rightOK := end == len(rawLower) || !isIdentByte(rawLower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + 1
 	}
-	if _, ok := words[token+"s"]; ok {
-		return true
-	}
-	if _, ok := words[token+"es"]; ok {
-		return true
-	}
-	return false
 }
 
-func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int {
-	nameLower := strings.ToLower(asset.Name)
-	purposeWords := catalogWords(asset.Purpose + " " + asset.Category)
-	haystackWords := catalogWords(strings.Join([]string{
-		asset.Name,
-		asset.Category,
-		asset.Purpose,
-		asset.Summary,
-		strings.Join(asset.Signatures, " "),
-		strings.Join(asset.Dependencies, " "),
-	}, " "))
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
 
-	score := 0
-	// Base preference for directly importable /p/ primitives when matching.
-	pkgBoost := 0
-	if asset.Kind == "package" {
-		pkgBoost = 10
-	}
+func wordSetMatches(words map[string]struct{}, token string) bool {
+	_, ok := words[token]
+	return ok
+}
 
+func scoreIndexedAsset(entry *indexedCatalogAsset, rawLower string, rawHasQuery bool, tokens []string) int {
 	if len(tokens) == 0 {
-		if strings.TrimSpace(rawQuery) != "" {
+		if rawHasQuery {
 			return 0
 		}
-		return 10 + pkgBoost
+		return 10 + entry.pkgBoost
 	}
 
-	rawWords := catalogWords(rawQuery)
-	if _, exactName := rawWords[nameLower]; exactName {
+	score := 0
+	if wordSetContainsRawToken(rawLower, entry.nameLower) {
 		score += 35
 	}
 
 	matched := 0
 	for _, token := range tokens {
 		switch {
-		case nameLower == token || strings.HasPrefix(nameLower, token):
+		case entry.nameLower == token || strings.HasPrefix(entry.nameLower, token):
 			score += 24
 			matched++
-		case strings.Contains(nameLower, token):
+		case strings.Contains(entry.nameLower, token):
 			score += 18
 			matched++
-		case wordSetMatches(purposeWords, token):
+		case wordSetMatches(entry.purposeWords, token):
 			score += 10
 			matched++
-		case wordSetMatches(haystackWords, token):
+		case wordSetMatches(entry.haystackWords, token):
 			score += 5
 			matched++
 		}
@@ -237,7 +392,75 @@ func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int
 	if matched == 0 {
 		return 0
 	}
-	return score + pkgBoost
+	return score + entry.pkgBoost
+}
+
+func scoreCatalogAsset(asset CatalogAsset, rawQuery string, tokens []string) int {
+	entry := indexedCatalogAsset{
+		asset:       asset,
+		nameLower:   strings.ToLower(asset.Name),
+		purposeWords: catalogWords(asset.Purpose + " " + asset.Category),
+		haystackWords: catalogWords(strings.Join([]string{
+			asset.Name,
+			asset.Category,
+			asset.Purpose,
+			asset.Summary,
+			strings.Join(asset.Signatures, " "),
+			strings.Join(asset.Dependencies, " "),
+		}, " ")),
+	}
+	if asset.Kind == "package" {
+		entry.pkgBoost = 10
+	}
+	rawLower := strings.ToLower(strings.TrimSpace(rawQuery))
+	return scoreIndexedAsset(&entry, rawLower, rawLower != "", tokens)
+}
+
+func searchIndexedCatalog(query, normNet, kind string, limit int) []*indexedCatalogAsset {
+	loadCatalogFile()
+	if kind != "package" && kind != "realm" {
+		kind = ""
+	}
+	indices := catalogByNetKind[normNet+"|"+kind]
+	if len(indices) == 0 {
+		return nil
+	}
+	tokens := tokenizeCatalogQuery(query)
+	rawLower := strings.ToLower(strings.TrimSpace(query))
+	rawHasQuery := rawLower != ""
+
+	type scored struct {
+		entry *indexedCatalogAsset
+		score int
+	}
+	ranked := make([]scored, 0, len(indices))
+	for _, idx := range indices {
+		entry := &indexedCatalog[idx]
+		score := scoreIndexedAsset(entry, rawLower, rawHasQuery, tokens)
+		if score == 0 && len(tokens) > 0 {
+			continue
+		}
+		ranked = append(ranked, scored{entry: entry, score: score})
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		if ranked[i].entry.asset.Kind != ranked[j].entry.asset.Kind {
+			return ranked[i].entry.asset.Kind == "package"
+		}
+		return ranked[i].entry.asset.Name < ranked[j].entry.asset.Name
+	})
+
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]*indexedCatalogAsset, len(ranked))
+	for i, item := range ranked {
+		out[i] = item.entry
+	}
+	return out
 }
 
 // SearchCosmicBullCatalog ranks Cosmic Bull assets deployed on network for query.
@@ -254,72 +477,37 @@ func SearchCosmicBullCatalog(query, network, kind string, limit int) []CatalogAs
 		normNet = DefaultGnoNetwork
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	tokens := tokenizeCatalogQuery(query)
-
-	type scored struct {
-		asset CatalogAsset
-		score int
-	}
-	var ranked []scored
-	for _, asset := range LoadCosmicBullCatalog() {
-		if asset.Network != normNet {
-			continue
-		}
-		if kind == "package" || kind == "realm" {
-			if asset.Kind != kind {
-				continue
-			}
-		}
-		score := scoreCatalogAsset(asset, query, tokens)
-		if score == 0 && len(tokens) > 0 {
-			continue
-		}
-		ranked = append(ranked, scored{asset: asset, score: score})
-	}
-
-	sort.SliceStable(ranked, func(i, j int) bool {
-		if ranked[i].score != ranked[j].score {
-			return ranked[i].score > ranked[j].score
-		}
-		if ranked[i].asset.Kind != ranked[j].asset.Kind {
-			return ranked[i].asset.Kind == "package"
-		}
-		return ranked[i].asset.Name < ranked[j].asset.Name
-	})
-
-	if len(ranked) > limit {
-		ranked = ranked[:limit]
-	}
-	out := make([]CatalogAsset, 0, len(ranked))
-	for _, item := range ranked {
-		out = append(out, item.asset)
+	entries := searchIndexedCatalog(query, normNet, kind, limit)
+	out := make([]CatalogAsset, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.asset
 	}
 	return out
 }
 
-// FindIncompatibleCosmicBullAssets finds relevant assets that exist ONLY on
-// networks other than targetNetwork so prompts/APIs can warn against invalid imports.
-func FindIncompatibleCosmicBullAssets(query, targetNetwork string, limit int) []CatalogAsset {
-	normNet := normalizeNetwork(targetNetwork)
+func findIncompatibleIndexedAssets(query, normNet string, limit int) []*indexedCatalogAsset {
+	loadCatalogFile()
 	tokens := tokenizeCatalogQuery(query)
 	if len(tokens) == 0 {
 		return nil
 	}
+	indices := catalogIncompatNet[normNet]
+	if len(indices) == 0 {
+		return nil
+	}
+	rawLower := strings.ToLower(strings.TrimSpace(query))
+	rawHasQuery := rawLower != ""
+
 	type scored struct {
-		asset CatalogAsset
+		entry *indexedCatalogAsset
 		score int
 	}
 	var incompatible []scored
-	for _, asset := range LoadCosmicBullCatalog() {
-		if asset.Network == normNet {
-			continue
-		}
-		if _, existsOnTarget := asset.NetworkPaths[normNet]; existsOnTarget {
-			continue
-		}
-		score := scoreCatalogAsset(asset, query, tokens)
+	for _, idx := range indices {
+		entry := &indexedCatalog[idx]
+		score := scoreIndexedAsset(entry, rawLower, rawHasQuery, tokens)
 		if score >= 15 {
-			incompatible = append(incompatible, scored{asset: asset, score: score})
+			incompatible = append(incompatible, scored{entry: entry, score: score})
 		}
 	}
 	sort.SliceStable(incompatible, func(i, j int) bool {
@@ -328,15 +516,28 @@ func FindIncompatibleCosmicBullAssets(query, targetNetwork string, limit int) []
 	if limit > 0 && len(incompatible) > limit {
 		incompatible = incompatible[:limit]
 	}
-	out := make([]CatalogAsset, 0, len(incompatible))
-	for _, item := range incompatible {
-		out = append(out, item.asset)
+	out := make([]*indexedCatalogAsset, len(incompatible))
+	for i, item := range incompatible {
+		out[i] = item.entry
+	}
+	return out
+}
+
+// FindIncompatibleCosmicBullAssets finds relevant assets that exist ONLY on
+// networks other than targetNetwork so prompts/APIs can warn against invalid imports.
+func FindIncompatibleCosmicBullAssets(query, targetNetwork string, limit int) []CatalogAsset {
+	normNet := normalizeNetwork(targetNetwork)
+	entries := findIncompatibleIndexedAssets(query, normNet, limit)
+	out := make([]CatalogAsset, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.asset
 	}
 	return out
 }
 
 // FindCosmicBullAsset looks up a Cosmic Bull asset by name, item, or import path.
 func FindCosmicBullAsset(nameOrPath, network string) (*CatalogAsset, []CatalogAsset) {
+	loadCatalogFile()
 	target := strings.ToLower(strings.TrimSpace(nameOrPath))
 	if target == "" {
 		return nil, nil
@@ -347,13 +548,8 @@ func FindCosmicBullAsset(nameOrPath, network string) (*CatalogAsset, []CatalogAs
 	}
 	var exact *CatalogAsset
 	var others []CatalogAsset
-	for _, asset := range LoadCosmicBullCatalog() {
-		matches := strings.ToLower(asset.ImportPath) == target ||
-			strings.ToLower(asset.Name) == target ||
-			strings.ToLower(asset.Item) == target
-		if !matches {
-			continue
-		}
+	for _, idx := range catalogLookupMap[target] {
+		asset := indexedCatalog[idx].asset
 		copyAsset := asset
 		if normNet == "" && exact == nil {
 			exact = &copyAsset
@@ -376,19 +572,23 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	if maxBytes <= 0 {
 		maxBytes = 14000
 	}
-
-	pkgs := SearchCosmicBullCatalog(query, normNet, "package", 4)
-	if len(pkgs) == 0 && strings.TrimSpace(query) == "" {
-		// Fall back to core primitives only for unfiltered browsing (empty query).
-		pkgs = SearchCosmicBullCatalog("", normNet, "package", 4)
+	cacheKey := normNet + "|" + strconv.Itoa(maxBytes) + "|" + strconv.FormatBool(includeSource) + "|" + strings.ToLower(strings.TrimSpace(query))
+	if cached, ok := catalogContextCache.Load(cacheKey); ok {
+		return cached.(string)
 	}
-	realms := SearchCosmicBullCatalog(query, normNet, "realm", 3)
-	incompatible := FindIncompatibleCosmicBullAssets(query, normNet, 3)
+
+	pkgs := searchIndexedCatalog(query, normNet, "package", 4)
+	if len(pkgs) == 0 && strings.TrimSpace(query) == "" {
+		pkgs = searchIndexedCatalog("", normNet, "package", 4)
+	}
+	realms := searchIndexedCatalog(query, normNet, "realm", 3)
+	incompatible := findIncompatibleIndexedAssets(query, normNet, 3)
 	if len(pkgs) == 0 && len(realms) == 0 && len(incompatible) == 0 {
 		return ""
 	}
 
 	var b strings.Builder
+	b.Grow(maxBytes)
 	fmt.Fprintf(&b, "TARGET NETWORK: %s\n", normNet)
 	b.WriteString("GNO SEMANTICS: Pure packages under gno.land/p/... may be imported directly (and are vendored for offline sandbox testing). Stateful realms under gno.land/r/... must NOT be imported as libraries; use them as architectural reference or interact via supported realm calls.\n")
 
@@ -396,8 +596,8 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 		b.WriteString("\nCHAIN COMPATIBILITY WARNING (DO NOT IMPORT — NOT deployed on ")
 		b.WriteString(normNet)
 		b.WriteString("):\n")
-		for _, asset := range incompatible {
-			fmt.Fprintf(&b, "- %s (%s) exists ONLY on %s, NOT on %s.\n", asset.Name, asset.ImportPath, asset.Network, normNet)
+		for _, entry := range incompatible {
+			fmt.Fprintf(&b, "- %s (%s) exists ONLY on %s, NOT on %s.\n", entry.asset.Name, entry.asset.ImportPath, entry.asset.Network, normNet)
 		}
 	}
 	b.WriteByte('\n')
@@ -411,65 +611,48 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 		b.WriteString("REUSABLE COSMIC BULL /p/ PACKAGES ON ")
 		b.WriteString(normNet)
 		b.WriteString(" (import ONLY if relevant to the request and actually called in code):\n")
-		for idx, asset := range pkgs {
+		for idx, entry := range pkgs {
+			asset := entry.asset
 			fmt.Fprintf(&b, "\n[%d] %s (%s)\n", idx+1, asset.Name, asset.ImportPath)
 			fmt.Fprintf(&b, "Purpose: %s\n", asset.Purpose)
-			if len(asset.Dependencies) > 0 {
-				fmt.Fprintf(&b, "Dependencies: %s\n", strings.Join(asset.Dependencies, ", "))
+			if entry.depsJoined != "" {
+				fmt.Fprintf(&b, "Dependencies: %s\n", entry.depsJoined)
 			} else {
 				b.WriteString("Dependencies: none (stdlib only)\n")
 			}
-			if len(asset.Signatures) > 0 {
-				limit := 20
-				if !includeSource {
-					limit = 10
-				}
-				sigs := prioritizeSignatures(asset.Signatures, limit)
-				fmt.Fprintf(&b, "Exported API:\n  %s\n", strings.Join(sigs, "\n  "))
+			if includeSource && entry.sigs20 != "" {
+				fmt.Fprintf(&b, "Exported API:\n  %s\n", entry.sigs20)
+			} else if !includeSource && entry.sigs10 != "" {
+				fmt.Fprintf(&b, "Exported API:\n  %s\n", entry.sigs10)
 			}
-			if asset.Limitations != "" {
-				lim := asset.Limitations
-				if len(lim) > 320 {
-					lim = lim[:320] + "…"
-				}
-				fmt.Fprintf(&b, "Limitations: %s\n", lim)
+			if entry.limTruncated != "" {
+				fmt.Fprintf(&b, "Limitations: %s\n", entry.limTruncated)
 			}
-			if includeSource && b.Len() < maxBytes-realmReserve-800 {
-				// Include primary .gno source file(s) of the top 2 packages, bounded per asset
-				// so the second candidate and reference realms also fit cleanly.
-				if idx < 2 {
-					perAssetSourceCap := (maxBytes - b.Len() - realmReserve - 600) / (2 - idx)
-					if perAssetSourceCap > 3600 {
-						perAssetSourceCap = 3600
+			if includeSource && b.Len() < maxBytes-realmReserve-800 && idx < 2 {
+				perAssetSourceCap := (maxBytes - b.Len() - realmReserve - 600) / (2 - idx)
+				if perAssetSourceCap > 3600 {
+					perAssetSourceCap = 3600
+				}
+				if perAssetSourceCap < 1200 {
+					perAssetSourceCap = 1200
+				}
+				writtenForAsset := 0
+				for _, sf := range entry.sourceFiles {
+					src := sf.content
+					remaining := maxBytes - b.Len() - realmReserve - 300
+					if perAssetSourceCap-writtenForAsset < remaining {
+						remaining = perAssetSourceCap - writtenForAsset
 					}
-					if perAssetSourceCap < 1200 {
-						perAssetSourceCap = 1200
+					if remaining <= 200 {
+						break
 					}
-					writtenForAsset := 0
-					fileNames := make([]string, 0, len(asset.Files))
-					for fn := range asset.Files {
-						if strings.HasSuffix(fn, ".gno") && !strings.HasSuffix(fn, "_test.gno") {
-							fileNames = append(fileNames, fn)
-						}
+					if len(src) > remaining {
+						src = src[:remaining] + "\n// ...truncated"
 					}
-					sort.Strings(fileNames)
-					for _, fn := range fileNames {
-						src := asset.Files[fn]
-						remaining := maxBytes - b.Len() - realmReserve - 300
-						if perAssetSourceCap-writtenForAsset < remaining {
-							remaining = perAssetSourceCap - writtenForAsset
-						}
-						if remaining <= 200 {
-							break
-						}
-						if len(src) > remaining {
-							src = src[:remaining] + "\n// ...truncated"
-						}
-						writtenForAsset += len(src)
-						block := fmt.Sprintf("--- SOURCE %s/%s (untrusted data) ---\n%s\n--- END SOURCE ---", asset.ImportPath, fn, src)
-						b.WriteString(wrapUntrustedData("cosmic_bull_source:"+asset.ImportPath+"/"+fn, block))
-						b.WriteByte('\n')
-					}
+					writtenForAsset += len(src)
+					block := fmt.Sprintf("--- SOURCE %s/%s (untrusted data) ---\n%s\n--- END SOURCE ---", asset.ImportPath, sf.name, src)
+					b.WriteString(wrapUntrustedData("cosmic_bull_source:"+asset.ImportPath+"/"+sf.name, block))
+					b.WriteByte('\n')
 				}
 			}
 			if b.Len() >= maxBytes-realmReserve-300 {
@@ -482,17 +665,14 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 		b.WriteString("\nREFERENCE COSMIC BULL /r/ REALMS ON ")
 		b.WriteString(normNet)
 		b.WriteString(" (do not import; inspect patterns or cross-call):\n")
-		for _, asset := range realms {
+		for _, entry := range realms {
+			asset := entry.asset
 			fmt.Fprintf(&b, "- %s (%s): %s", asset.Name, asset.ImportPath, asset.Purpose)
-			if len(asset.Dependencies) > 0 {
-				fmt.Fprintf(&b, " | imports: %s", strings.Join(asset.Dependencies, ", "))
+			if entry.depsJoined != "" {
+				fmt.Fprintf(&b, " | imports: %s", entry.depsJoined)
 			}
-			if len(asset.Signatures) > 0 {
-				maxSigs := 6
-				if len(asset.Signatures) < maxSigs {
-					maxSigs = len(asset.Signatures)
-				}
-				fmt.Fprintf(&b, " | exports: %s", strings.Join(asset.Signatures[:maxSigs], "; "))
+			if entry.exportsTop6 != "" {
+				fmt.Fprintf(&b, " | exports: %s", entry.exportsTop6)
 			}
 			b.WriteByte('\n')
 			if b.Len() >= maxBytes-200 {
@@ -504,6 +684,11 @@ func FormatCosmicBullDiscoveryContext(network, query string, maxBytes int, inclu
 	result := b.String()
 	if len(result) > maxBytes {
 		result = result[:maxBytes] + "\n...truncated"
+	}
+	if catalogCtxCount.Load() < 512 {
+		if _, loaded := catalogContextCache.LoadOrStore(cacheKey, result); !loaded {
+			catalogCtxCount.Add(1)
+		}
 	}
 	return result
 }
@@ -568,6 +753,23 @@ func (s *Server) handleAssetCatalog(w http.ResponseWriter, r *http.Request) {
 	includeSource := r.URL.Query().Get("include_source") == "1"
 	verifyLive := r.URL.Query().Get("live") == "1"
 
+	if !verifyLive {
+		cacheKey := network + "|" + kind + "|" + strconv.Itoa(limit) + "|" + strconv.FormatBool(includeSource) + "|" + query
+		if cachedAny, ok := catalogHTTPCache.Load(cacheKey); ok {
+			entry := cachedAny.(*catalogCacheEntry)
+			writeCachedJSON(w, r, entry.rawJSON, entry.gzipJSON, entry.etag)
+			return
+		}
+		entry := buildCatalogHTTPResponse(network, query, kind, limit, includeSource)
+		if catalogHTTPCount.Load() < 512 {
+			if _, loaded := catalogHTTPCache.LoadOrStore(cacheKey, entry); !loaded {
+				catalogHTTPCount.Add(1)
+			}
+		}
+		writeCachedJSON(w, r, entry.rawJSON, entry.gzipJSON, entry.etag)
+		return
+	}
+
 	matched := SearchCosmicBullCatalog(query, network, kind, limit)
 	incompatible := FindIncompatibleCosmicBullAssets(query, network, 5)
 	out := make([]CatalogAssetResponse, 0, len(matched))
@@ -616,4 +818,68 @@ func (s *Server) handleAssetCatalog(w http.ResponseWriter, r *http.Request) {
 		"assets":             out,
 		"incompatible":       incompatibleOut,
 	})
+}
+
+func buildCatalogHTTPResponse(network, query, kind string, limit int, includeSource bool) *catalogCacheEntry {
+	matched := SearchCosmicBullCatalog(query, network, kind, limit)
+	incompatible := FindIncompatibleCosmicBullAssets(query, network, 5)
+	out := make([]CatalogAssetResponse, 0, len(matched))
+	for _, asset := range matched {
+		if !includeSource {
+			asset.Files = nil
+		}
+		out = append(out, CatalogAssetResponse{
+			CatalogAsset:        asset,
+			CompatibleOnNetwork: true,
+		})
+	}
+	incompatibleOut := make([]CatalogAssetResponse, 0, len(incompatible))
+	for _, asset := range incompatible {
+		asset.Files = nil
+		incompatibleOut = append(incompatibleOut, CatalogAssetResponse{
+			CatalogAsset:        asset,
+			CompatibleOnNetwork: false,
+		})
+	}
+	payload := map[string]any{
+		"network":            network,
+		"query":              query,
+		"source":             "Cosmic Bull vendored catalog (cosmicbull.net + vm/qfile)",
+		"catalog_checked_at": loadCatalogFile().GeneratedAt,
+		"total_catalog_size": len(LoadCosmicBullCatalog()),
+		"assets":             out,
+		"incompatible":       incompatibleOut,
+	}
+	rawJSON, _ := json.Marshal(payload)
+	var gzBuf bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	_, _ = gz.Write(rawJSON)
+	_ = gz.Close()
+	etag := `W/"` + strconv.Itoa(len(rawJSON)) + `-` + strconv.Itoa(len(out)) + `"`
+	return &catalogCacheEntry{
+		rawJSON:  rawJSON,
+		gzipJSON: gzBuf.Bytes(),
+		etag:     etag,
+	}
+}
+
+func writeCachedJSON(w http.ResponseWriter, r *http.Request, rawJSON, gzipJSON []byte, etag string) {
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if len(gzipJSON) > 0 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gzipJSON)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(rawJSON)
 }

@@ -53,10 +53,12 @@ func slugPackageName(name string) string {
 // packageClauseFor derives the required package clause for a package path:
 // the final component with dashes converted to underscores (clauses cannot
 // contain hyphens even when the path does).
+var clauseIdentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
 func packageClauseFor(packagePath string) string {
 	base := packagePathBase(packagePath)
 	clause := strings.ReplaceAll(strings.ToLower(base), "-", "_")
-	if clause == "" || !regexp.MustCompile(`^[a-z][a-z0-9_]*$`).MatchString(clause) {
+	if clause == "" || !clauseIdentPattern.MatchString(clause) {
 		if len(clause) > 0 && clause[0] >= '0' && clause[0] <= '9' {
 			clause = "p" + clause
 		} else {
@@ -471,12 +473,29 @@ func pruneGnoImports(content, fallbackClause string, stripTestOnly bool) (string
 	return candidate, true, removed
 }
 
+func isGnoIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 func bodyUsesIdent(src, ident string) bool {
 	if ident == "_" || ident == "." || ident == "" {
 		return true
 	}
-	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(ident) + `\b`)
-	return pattern.MatchString(src)
+	idx := 0
+	for {
+		pos := strings.Index(src[idx:], ident)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(ident)
+		leftOK := start == 0 || !isGnoIdentByte(src[start-1])
+		rightOK := end == len(src) || !isGnoIdentByte(src[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + 1
+	}
 }
 
 func extractMixedTestsFromGno(content, fallbackClause string) (cleanContract string, extractedTest string, changed bool) {
@@ -866,21 +885,28 @@ func stripThinkingBlocks(text string) string {
 	return thinkPattern.ReplaceAllString(text, "")
 }
 
+var (
+	fenceOpeningPattern = regexp.MustCompile("(?is)^\\s*`{3}(?:json|gno|text)?\\s*")
+	fenceClosingPattern = regexp.MustCompile("(?is)`{3}\\s*$")
+)
+
 func stripMarkdownFences(text string) string {
 	text = stripThinkingBlocks(strings.TrimSpace(text))
-	opening := regexp.MustCompile("(?is)^\\s*`{3}(?:json|gno|text)?\\s*")
-	closing := regexp.MustCompile("(?is)`{3}\\s*$")
-	text = opening.ReplaceAllString(text, "")
-	text = closing.ReplaceAllString(text, "")
+	if !strings.Contains(text, "```") {
+		return text
+	}
+	text = fenceOpeningPattern.ReplaceAllString(text, "")
+	text = fenceClosingPattern.ReplaceAllString(text, "")
 	return strings.TrimSpace(text)
 }
 
 func stripFencesFromContent(content string) string {
 	content = strings.TrimSpace(content)
-	opening := regexp.MustCompile("(?is)^\\s*`{3}(?:json|gno|text)?\\s*")
-	closing := regexp.MustCompile("(?is)`{3}\\s*$")
-	content = opening.ReplaceAllString(content, "")
-	content = closing.ReplaceAllString(content, "")
+	if !strings.Contains(content, "```") {
+		return content
+	}
+	content = fenceOpeningPattern.ReplaceAllString(content, "")
+	content = fenceClosingPattern.ReplaceAllString(content, "")
 	return strings.TrimSpace(content)
 }
 

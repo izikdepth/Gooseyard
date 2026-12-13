@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"Gooseyard/claude"
@@ -39,63 +40,113 @@ func buildDiscoveryContext(ctx context.Context, network, userPrompt string, clie
 	if len(topAssets) == 0 {
 		topAssets = SearchCosmicBullCatalog("", normNet, "package", 2)
 	}
-	for _, asset := range topAssets {
-		out, err := callReadOnlyMCPTool(discCtx, client, "cosmicbull_get_asset", map[string]any{
-			"nameOrPath":    asset.ImportPath,
-			"network":       normNet,
-			"verifyIndexed": true,
-		}, defaultDiscoveryCacheTTL)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(&b, "\nLIVE MCP VERIFICATION (%s on %s):\n%s\n", asset.ImportPath, normNet, truncateForResponse(out, 1800))
-	}
-
-	// Query the Mainnet Indexer + Catalog discovery tool for ranked Gno packages & realms.
 	idxQuery := indexerDiscoveryQuery(userPrompt)
+	realms := discoveryRealmsForNetwork(normNet)
+
+	// Run independent MCP discovery lookups concurrently to slash cold-prompt latency.
+	var (
+		assetSnippets = make([]string, len(topAssets))
+		discOut       string
+		discErr       error
+		searchOut     string
+		searchErr     error
+		realmOut      string
+		realmName     string
+		wg            sync.WaitGroup
+	)
+	for i, asset := range topAssets {
+		wg.Add(1)
+		go func(idx int, a CatalogAsset) {
+			defer wg.Done()
+			if out, err := callReadOnlyMCPTool(discCtx, client, "cosmicbull_get_asset", map[string]any{
+				"nameOrPath":    a.ImportPath,
+				"network":       normNet,
+				"verifyIndexed": true,
+			}, defaultDiscoveryCacheTTL); err == nil {
+				assetSnippets[idx] = fmt.Sprintf("\nLIVE MCP VERIFICATION (%s on %s):\n%s\n", a.ImportPath, normNet, truncateForResponse(out, 1800))
+			}
+		}(i, asset)
+	}
 	if idxQuery != "" {
-		if discOut, err := callReadOnlyMCPTool(discCtx, client, "gno_discover_contracts", map[string]any{
-			"query":   idxQuery,
-			"network": normNet,
-			"source":  "all",
-			"limit":   6,
-		}, defaultDiscoveryCacheTTL); err == nil && strings.TrimSpace(discOut) != "" {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			discOut, discErr = callReadOnlyMCPTool(discCtx, client, "gno_discover_contracts", map[string]any{
+				"query":   idxQuery,
+				"network": normNet,
+				"source":  "all",
+				"limit":   6,
+			}, defaultDiscoveryCacheTTL)
+		}()
+		go func() {
+			defer wg.Done()
+			searchOut, searchErr = callReadOnlyMCPTool(discCtx, client, "gno_indexer_search_packages", map[string]any{
+				"query":     idxQuery,
+				"min_score": 50,
+				"limit":     4,
+			}, defaultDiscoveryCacheTTL)
+		}()
+	}
+	if len(realms) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, realm := range realms {
+				out, err := callReadOnlyMCPTool(discCtx, client, "gno_list_functions", map[string]any{
+					"pkgPath": realm,
+					"network": normNet,
+				}, defaultDiscoveryCacheTTL)
+				if err == nil {
+					realmOut = out
+					realmName = realm
+					break
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, s := range assetSnippets {
+		if s != "" {
+			b.WriteString(s)
+		}
+	}
+	if idxQuery != "" {
+		if discErr == nil && strings.TrimSpace(discOut) != "" {
 			fmt.Fprintf(&b, "\nGOOSEYARD MCP DISCOVERY (%s):\n%s\n", normNet, truncateForResponse(discOut, 2200))
 		}
-
-		if searchOut, err := callReadOnlyMCPTool(discCtx, client, "gno_indexer_search_packages", map[string]any{
-			"query":     idxQuery,
-			"min_score": 50,
-			"limit":     4,
-		}, defaultDiscoveryCacheTTL); err == nil && strings.TrimSpace(searchOut) != "" {
+		if searchErr == nil && strings.TrimSpace(searchOut) != "" {
 			fmt.Fprintf(&b, "\nINDEXED MAINNET PACKAGES (reliability >= 50):\n%s\n", truncateForResponse(searchOut, 2000))
-			for i, pkgPath := range extractIndexedPackagePaths(searchOut, topAssets, 2) {
-				includeFiles := i == 0
-				if ctxOut, ctxErr := callReadOnlyMCPTool(discCtx, client, "gno_indexer_package_context", map[string]any{
-					"pkg":    pkgPath,
-					"format": "json",
-					"files":  includeFiles,
-				}, defaultDiscoveryCacheTTL); ctxErr == nil && strings.TrimSpace(ctxOut) != "" {
-					formatted := formatIndexedPackageContextSummary(ctxOut, 2400)
-					if formatted == "" {
-						formatted = truncateForResponse(ctxOut, 2000)
+			pkgPaths := extractIndexedPackagePaths(searchOut, topAssets, 2)
+			pkgSnippets := make([]string, len(pkgPaths))
+			var ctxWg sync.WaitGroup
+			for i, pkgPath := range pkgPaths {
+				ctxWg.Add(1)
+				go func(idx int, p string) {
+					defer ctxWg.Done()
+					if ctxOut, ctxErr := callReadOnlyMCPTool(discCtx, client, "gno_indexer_package_context", map[string]any{
+						"pkg":    p,
+						"format": "json",
+						"files":  idx == 0,
+					}, defaultDiscoveryCacheTTL); ctxErr == nil && strings.TrimSpace(ctxOut) != "" {
+						formatted := formatIndexedPackageContextSummary(ctxOut, 2400)
+						if formatted == "" {
+							formatted = truncateForResponse(ctxOut, 2000)
+						}
+						pkgSnippets[idx] = fmt.Sprintf("\nINDEXER PACKAGE BLUEPRINT (%s):\n%s\n", p, formatted)
 					}
-					fmt.Fprintf(&b, "\nINDEXER PACKAGE BLUEPRINT (%s):\n%s\n", pkgPath, formatted)
+				}(i, pkgPath)
+			}
+			ctxWg.Wait()
+			for _, snippet := range pkgSnippets {
+				if snippet != "" {
+					b.WriteString(snippet)
 				}
 			}
 		}
 	}
-
-	for _, realm := range discoveryRealmsForNetwork(normNet) {
-		out, err := callReadOnlyMCPTool(discCtx, client, "gno_list_functions", map[string]any{
-			"pkgPath": realm,
-			"network": normNet,
-		}, defaultDiscoveryCacheTTL)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(&b, "\nMCP Realm %s (%s) exported signatures:\n%s\n", realm, normNet, truncateForResponse(out, 1400))
-		break
+	if realmOut != "" {
+		fmt.Fprintf(&b, "\nMCP Realm %s (%s) exported signatures:\n%s\n", realmName, normNet, truncateForResponse(realmOut, 1400))
 	}
 
 	return strings.TrimSpace(b.String())

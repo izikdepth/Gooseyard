@@ -2,17 +2,40 @@ package gno
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+var (
+	gnoBinCacheMu   sync.Mutex
+	gnoBinCache     = make(map[string]string)
+	resultCacheMu   sync.Mutex
+	resultCache     = make(map[string]cachedGnoResult)
+	inFlightGnoMu   sync.Mutex
+	inFlightGnoRuns = make(map[string]*inFlightGnoCall)
+)
+
+type cachedGnoResult struct {
+	res       Result
+	expiresAt time.Time
+}
+
+type inFlightGnoCall struct {
+	done chan struct{}
+	res  Result
+}
 
 type Result struct {
 	Status  string `json:"status"`
@@ -64,39 +87,138 @@ const DefaultGnoVersion = "0.9"
 
 // resolveGnoBinary returns the configured or discovered gno executable.
 func resolveGnoBinary() (string, error) {
+	envKey := os.Getenv("GNO_BINARY") + "|" + os.Getenv("GOPATH") + "|" + os.Getenv("HOME") + "|" + os.Getenv("PATH")
+	gnoBinCacheMu.Lock()
+	if cached, ok := gnoBinCache[envKey]; ok {
+		gnoBinCacheMu.Unlock()
+		return cached, nil
+	}
+	gnoBinCacheMu.Unlock()
+
+	var resolved string
 	gnoBinary := strings.TrimSpace(os.Getenv("GNO_BINARY"))
 	if gnoBinary != "" {
-		info, err := os.Stat(gnoBinary)
-		if err != nil || info.IsDir() {
-			return "", nil
+		if info, err := os.Stat(gnoBinary); err == nil && !info.IsDir() {
+			resolved = gnoBinary
 		}
-		return gnoBinary, nil
+		gnoBinCacheMu.Lock()
+		gnoBinCache[envKey] = resolved
+		gnoBinCacheMu.Unlock()
+		return resolved, nil
 	}
 	if path, err := exec.LookPath("gno"); err == nil && path != "" {
-		return path, nil
+		resolved = path
 	}
-	var candidates []string
-	candidates = append(candidates,
-		"/usr/local/bin/gno",
-		"/sandbox-tools/bin/gno",
-		"/opt/gno/bin/gno",
-	)
-	if gopath := strings.TrimSpace(os.Getenv("GOPATH")); gopath != "" {
-		candidates = append(candidates, filepath.Join(gopath, "bin", "gno"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if resolved == "" {
+		var candidates []string
 		candidates = append(candidates,
-			filepath.Join(home, ".local", "bin", "gno"),
-			filepath.Join(home, "go", "bin", "gno"),
-			filepath.Join(home, ".gno", "bin", "gno"),
+			"/usr/local/bin/gno",
+			"/sandbox-tools/bin/gno",
+			"/opt/gno/bin/gno",
 		)
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, nil
+		if gopath := strings.TrimSpace(os.Getenv("GOPATH")); gopath != "" {
+			candidates = append(candidates, filepath.Join(gopath, "bin", "gno"))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "bin", "gno"),
+				filepath.Join(home, "go", "bin", "gno"),
+				filepath.Join(home, ".gno", "bin", "gno"),
+			)
+		}
+		for _, candidate := range candidates {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				resolved = candidate
+				break
+			}
 		}
 	}
-	return "", nil //nolint:golint // callers report "unavailable"
+	gnoBinCacheMu.Lock()
+	gnoBinCache[envKey] = resolved
+	gnoBinCacheMu.Unlock()
+	return resolved, nil //nolint:golint // callers report "unavailable"
+}
+
+func gnoResultCacheKey(op, binary, name string, files []ProjectFile) string {
+	h := sha256.New()
+	h.Write([]byte(op))
+	h.Write([]byte{0})
+	h.Write([]byte(binary))
+	if info, err := os.Stat(binary); err == nil {
+		h.Write([]byte(strconv.FormatInt(info.Size(), 10)))
+		h.Write([]byte(strconv.FormatInt(info.ModTime().UnixNano(), 10)))
+	}
+	h.Write([]byte{0})
+	h.Write([]byte(os.Getenv("GNO_SANDBOX_BACKEND")))
+	h.Write([]byte{0})
+	h.Write([]byte(name))
+	h.Write([]byte{0})
+	sorted := make([]ProjectFile, len(files))
+	copy(sorted, files)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Name < sorted[j].Name
+	})
+	for _, f := range sorted {
+		h.Write([]byte(f.Name))
+		h.Write([]byte{0})
+		h.Write([]byte(f.Body))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func runCachedFiles(ctx context.Context, op, name string, files []ProjectFile, fn func() Result) Result {
+	if strings.TrimSpace(os.Getenv("GNO_DISABLE_RESULT_CACHE")) == "1" {
+		return fn()
+	}
+	binary, err := resolveGnoBinary()
+	if err != nil || binary == "" {
+		return fn()
+	}
+	key := gnoResultCacheKey(op, binary, name, files)
+	now := time.Now()
+	resultCacheMu.Lock()
+	if entry, ok := resultCache[key]; ok && now.Before(entry.expiresAt) {
+		resultCacheMu.Unlock()
+		return entry.res
+	}
+	if len(resultCache) > 256 {
+		for k, v := range resultCache {
+			if !now.Before(v.expiresAt) || len(resultCache) > 256 {
+				delete(resultCache, k)
+			}
+		}
+	}
+	resultCacheMu.Unlock()
+
+	inFlightGnoMu.Lock()
+	if call, active := inFlightGnoRuns[key]; active {
+		inFlightGnoMu.Unlock()
+		select {
+		case <-call.done:
+			return call.res
+		case <-ctx.Done():
+			return Result{Status: "failed", Error: ctx.Err().Error()}
+		}
+	}
+	call := &inFlightGnoCall{done: make(chan struct{})}
+	inFlightGnoRuns[key] = call
+	inFlightGnoMu.Unlock()
+
+	res := fn()
+	call.res = res
+	close(call.done)
+
+	inFlightGnoMu.Lock()
+	delete(inFlightGnoRuns, key)
+	inFlightGnoMu.Unlock()
+
+	if res.Status == "passed" || (res.Status == "failed" && res.Error != "command timed out") {
+		resultCacheMu.Lock()
+		resultCache[key] = cachedGnoResult{res: res, expiresAt: time.Now().Add(5 * time.Minute)}
+		resultCacheMu.Unlock()
+	}
+	return res
 }
 
 // gnoBuildArgs returns the compile-only check. Modern gno CLI has no `build`
@@ -104,42 +226,37 @@ func resolveGnoBinary() (string, error) {
 func gnoBuildArgs() []string { return []string{"test", "-run", "^$", "."} }
 
 func Build(ctx context.Context, name, source string) Result {
-	pkgDir, err := writeSource(name, source)
-	if err != nil {
-		return Result{Status: "failed", Error: err.Error()}
-	}
-	defer func() { _ = os.RemoveAll(pkgDir) }()
-	gnoBinary, resolveErr := resolveGnoBinary()
-	if resolveErr != nil || gnoBinary == "" {
-		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runCachedFiles(ctx, "build", name, []ProjectFile{{Name: "realm.gno", Body: source}}, func() Result {
+		pkgDir, err := writeSource(name, source)
+		if err != nil {
+			return Result{Status: "failed", Error: err.Error()}
+		}
+		defer func() { _ = os.RemoveAll(pkgDir) }()
+		gnoBinary, resolveErr := resolveGnoBinary()
+		if resolveErr != nil || gnoBinary == "" {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+		return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
+	})
 }
 
 func Test(ctx context.Context, name, source string) Result {
-	pkgDir, err := writeSource(name, source)
-	if err != nil {
-		return Result{Status: "failed", Error: err.Error()}
-	}
-	defer func() { _ = os.RemoveAll(pkgDir) }()
-	gnoBinary, resolveErr := resolveGnoBinary()
-	if resolveErr != nil || gnoBinary == "" {
-		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
+	return runCachedFiles(ctx, "test", name, []ProjectFile{{Name: "realm.gno", Body: source}}, func() Result {
+		pkgDir, err := writeSource(name, source)
+		if err != nil {
+			return Result{Status: "failed", Error: err.Error()}
+		}
+		defer func() { _ = os.RemoveAll(pkgDir) }()
+		gnoBinary, resolveErr := resolveGnoBinary()
+		if resolveErr != nil || gnoBinary == "" {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+		return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
+	})
 }
 
 func Preview(ctx context.Context, name, source string) Result {
-	pkgDir, err := writeSource(name, source)
-	if err != nil {
-		return Result{Status: "failed", Error: err.Error()}
-	}
-	defer os.RemoveAll(pkgDir)
-	gnoBinary, resolveErr := resolveGnoBinary()
-	if resolveErr != nil || gnoBinary == "" {
-		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-run", "^$", ".")
+	return Build(ctx, name, source)
 }
 
 func writeFiles(name string, files []ProjectFile) (string, error) {
@@ -213,28 +330,32 @@ type ProjectFile struct {
 
 // TestFiles runs tests for the given project files.
 func TestFiles(ctx context.Context, name string, files []ProjectFile) Result {
-	pkgDir, err := writeFiles(name, files)
-	if err != nil {
-		return Result{Status: "failed", Error: err.Error()}
-	}
-	defer func() { _ = os.RemoveAll(pkgDir) }()
-	gnoBinary, resolveErr := resolveGnoBinary()
-	if resolveErr != nil || gnoBinary == "" {
-		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
+	return runCachedFiles(ctx, "test_files", name, files, func() Result {
+		pkgDir, err := writeFiles(name, files)
+		if err != nil {
+			return Result{Status: "failed", Error: err.Error()}
+		}
+		defer func() { _ = os.RemoveAll(pkgDir) }()
+		gnoBinary, resolveErr := resolveGnoBinary()
+		if resolveErr != nil || gnoBinary == "" {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+		return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, "test", "-v", ".")
+	})
 }
 
 // BuildFiles validates and builds an exact set of project files.
 func BuildFiles(ctx context.Context, name string, files []ProjectFile) Result {
-	pkgDir, err := writeFiles(name, files)
-	if err != nil {
-		return Result{Status: "failed", Error: err.Error()}
-	}
-	defer func() { _ = os.RemoveAll(pkgDir) }()
-	gnoBinary, resolveErr := resolveGnoBinary()
-	if resolveErr != nil || gnoBinary == "" {
-		return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
-	}
-	return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
+	return runCachedFiles(ctx, "build_files", name, files, func() Result {
+		pkgDir, err := writeFiles(name, files)
+		if err != nil {
+			return Result{Status: "failed", Error: err.Error()}
+		}
+		defer func() { _ = os.RemoveAll(pkgDir) }()
+		gnoBinary, resolveErr := resolveGnoBinary()
+		if resolveErr != nil || gnoBinary == "" {
+			return Result{Status: "unavailable", Error: "gno executable is not installed or GNO_BINARY is not configured"}
+		}
+		return runSandboxed(ctx, defaultTimeout, pkgDir, gnoBinary, gnoBuildArgs()...)
+	})
 }
