@@ -37,12 +37,34 @@ export function extractAffectedRegion(fullSource, { line = 0, finding = null, te
     if (match) targetLine = Number(match[1] || match[2]) || 0;
   }
   if (targetLine <= 0 && finding) {
-    const haystack = `${finding.title || ""} ${finding.description || ""} ${finding.suggested_fix || ""}`;
-    for (let i = 0; i < lines.length; i++) {
-      const decl = lines[i].text.match(/^(?:func\s+(?:\([^)]+\)\s+)?|type\s+)([A-Za-z_][A-Za-z0-9_]*)\b/);
-      if (decl && new RegExp(`\\b${decl[1]}\\b`).test(haystack)) {
-        targetLine = i + 1;
-        break;
+    const explicitFn = String(finding.function || "").trim() ||
+      (String(finding.title || "").match(/\(([A-Za-z_][A-Za-z0-9_]*)\)/)?.[1] || "");
+    if (explicitFn) {
+      const fnPat = new RegExp(`^func\\s+(?:\\([^)]+\\)\\s+)?${explicitFn}\\b`);
+      for (let i = 0; i < lines.length; i++) {
+        if (fnPat.test(lines[i].text)) {
+          targetLine = i + 1;
+          break;
+        }
+      }
+    }
+    if (targetLine <= 0) {
+      const haystack = `${finding.title || ""} ${finding.description || ""} ${finding.suggested_fix || ""}`;
+      for (let i = 0; i < lines.length; i++) {
+        const decl = lines[i].text.match(/^(?:func\s+(?:\([^)]+\)\s+)?|type\s+)([A-Za-z_][A-Za-z0-9_]*)\b/);
+        if (decl && new RegExp(`\\b${decl[1]}\\b`).test(haystack)) {
+          targetLine = i + 1;
+          break;
+        }
+      }
+    }
+    if (targetLine <= 0 && /access|control|mutat|overflow|coin|send|admin|owner|auth/i.test(`${finding.title || ""} ${finding.description || ""}`)) {
+      for (let i = 0; i < lines.length; i++) {
+        const decl = lines[i].text.match(/^func\s+(?:\([^)]+\)\s+)?([A-Z][A-Za-z0-9_]*)\b/);
+        if (decl && !/^(Read|Get|View|Render|Is|Has|List|Info|Count|Owner|Admin)/.test(decl[1])) {
+          targetLine = i + 1;
+          break;
+        }
       }
     }
   }
@@ -270,19 +292,30 @@ export async function openFixReview({
     updateSubtitle();
 
     const creds = await picker?.resolveCredentials();
+    const quickFixPreview = matchesTargetFinding ? String(finding?.suggested_fix_code || "").trim() : "";
     if (!creds) {
       if (activeController === controller) activeController = null;
-      proposed.value = activeRegion.snippet;
-      setStatus("Add an AI provider in Settings to generate fixes.", "error");
+      if (quickFixPreview) {
+        proposed.value = quickFixPreview;
+        setStatus("Instant AST quick-fix preview ready (no AI key needed). Edit if needed or add a provider in Settings.", "success");
+      } else {
+        proposed.value = activeRegion.snippet;
+        setStatus("Add an AI provider in Settings to generate fixes, or edit Proposed manually.", "error");
+      }
       syncAcceptState();
       return;
     }
     if (creds.needsKey) {
       if (activeController === controller) activeController = null;
       keyWrap.hidden = false;
-      keyInput.focus();
-      proposed.value = activeRegion.snippet;
-      setStatus("Enter a session API key or pick another provider.", "error");
+      if (quickFixPreview) {
+        proposed.value = quickFixPreview;
+        setStatus("Instant AST quick-fix preview ready. Edit and click Accept fix, or enter an AI key to regenerate.", "success");
+      } else {
+        keyInput.focus();
+        proposed.value = activeRegion.snippet;
+        setStatus("Enter a session API key or pick another provider.", "error");
+      }
       syncAcceptState();
       return;
     }
@@ -336,8 +369,13 @@ export async function openFixReview({
       }
     } catch (error) {
       if (error?.name === "AbortError" || seq !== runSeq || !dialog.isConnected) return;
-      setStatus(error.message || "Fix request failed.", "error");
-      proposed.value = `No proposed change.\n\n${error.message}`;
+      if (quickFixPreview) {
+        proposed.value = quickFixPreview;
+        setStatus(`AI request failed (${error.message || "unavailable"}); loaded instant AST quick-fix instead.`, "error");
+      } else {
+        setStatus(error.message || "Fix request failed.", "error");
+        proposed.value = `No proposed change.\n\n${error.message}`;
+      }
     } finally {
       if (activeController === controller) activeController = null;
       if (seq === runSeq && dialog.isConnected) {

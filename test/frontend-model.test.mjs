@@ -1180,3 +1180,43 @@ test('incremental appendDraft matches full parseDraftFiles across split escapes 
   const parsed = parseDraftFiles(p.generationDraft.raw);
   assert.deepEqual(incremental, parsed);
 });
+
+test('audit works without API key via static AST summary, report export, and access-control function targeting', async () => {
+  const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const { extractAffectedRegion } = await import('../frontend/js/fix-review.js');
+
+  assert.match(auditSource, /Optional for AI deep review/);
+  assert.match(auditSource, /export-audit-report/);
+  assert.match(auditSource, /buildAuditMarkdownReport/);
+  assert.match(auditSource, /renderAuditSummary/);
+  assert.equal(auditSource.includes('Enter an API key for this audit request. The key is not stored.'), false);
+
+  const counterFile = [
+    'package goose',
+    '',
+    'var count int64',
+    '',
+    '// Read returns counter.',
+    'func Read() int64 {',
+    '\treturn count',
+    '}',
+    '',
+    '// Increment updates counter.',
+    'func Increment() {',
+    '\tcount++',
+    '}',
+    '',
+    'func Render(_ string) string {',
+    '\treturn "ok"',
+    '}',
+  ].join('\n');
+
+  // Even if finding.line is 0, access-control findings should isolate Increment() instead of Read()/Render().
+  const region = extractAffectedRegion(counterFile, {
+    finding: { line: 0, title: 'Missing Access Control' },
+  });
+  assert.equal(region.isFullFile, false);
+  assert.equal(region.snippet.includes('func Increment()'), true);
+  assert.equal(region.snippet.includes('func Read()'), false);
+  assert.equal(region.snippet.includes('func Render'), false);
+});

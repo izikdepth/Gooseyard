@@ -229,3 +229,59 @@ func TestMCPPoolDiscoveryCacheAndTransportDetection(t *testing.T) {
 		t.Fatalf("unexpected transport error classification")
 	}
 }
+
+func TestNativeStaticAuditFlagsVulnerabilitiesWithQuickFixAndScore(t *testing.T) {
+	server := New(nil)
+	src := `package vault
+
+import "std"
+
+var total int64
+
+func Increment(amount int64) {
+	total += amount
+}
+
+func Read() int64 {
+	return total
+}
+`
+	body := `{"path":"vault/vault.gno","source":` + func() string { b, _ := json.Marshal(src); return string(b) }() + `}`
+	req := httptest.NewRequest(http.MethodPost, "/api/contracts/static-audit", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK       bool                 `json:"ok"`
+		Summary  StaticAuditSummary   `json:"summary"`
+		Findings []StaticAuditFinding `json:"findings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.Summary.FunctionsAnalyzed != 2 || resp.Summary.MutatingEntrypoints != 1 {
+		t.Fatalf("unexpected audit summary: %+v", resp.Summary)
+	}
+	if resp.Summary.Score >= 100 || resp.Summary.Grade == "A" {
+		t.Fatalf("expected degraded security score on vulnerable contract, got %+v", resp.Summary)
+	}
+	var sawAccess, sawStd, sawAmount bool
+	for _, f := range resp.Findings {
+		switch f.Rule {
+		case "missing-access-control":
+			sawAccess = true
+			if f.Line <= 0 || f.Function != "Increment" || !strings.Contains(f.QuickFixCode, "runtime.OriginCaller()") {
+				t.Fatalf("expected line, function, and quick-fix snippet on access control finding, got %+v", f)
+			}
+		case "legacy-std-import":
+			sawStd = true
+		case "unchecked-amount":
+			sawAmount = true
+		}
+	}
+	if !sawAccess || !sawStd || !sawAmount {
+		t.Fatalf("expected missing-access-control, legacy-std-import, and unchecked-amount; got %+v", resp.Findings)
+	}
+}

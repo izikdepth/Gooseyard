@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -315,20 +316,33 @@ func (s *Server) handleStaticAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files := make(map[string]string, len(req.Files)+1)
+	rawFiles := make(map[string]string, len(req.Files)+1)
+	mcpFiles := make(map[string]string, len(req.Files)+1)
+	baseToPath := make(map[string]string, len(req.Files)+1)
 	for k, v := range req.Files {
-		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			files[filepath.Base(k)] = v
+		trimmedPath := strings.TrimSpace(k)
+		if trimmedPath != "" && strings.TrimSpace(v) != "" {
+			rawFiles[trimmedPath] = v
+			base := filepath.Base(trimmedPath)
+			mcpFiles[base] = v
+			baseToPath[base] = trimmedPath
 		}
 	}
-	if len(files) == 0 && strings.TrimSpace(req.Source) != "" {
-		name := filepath.Base(strings.TrimSpace(req.Path))
-		if name == "" || name == "." {
-			name = "contract.gno"
+	if strings.TrimSpace(req.Source) != "" {
+		relPath := strings.TrimSpace(req.Path)
+		if relPath == "" || relPath == "." {
+			relPath = "contract.gno"
 		}
-		files[name] = req.Source
+		if _, exists := rawFiles[relPath]; !exists {
+			rawFiles[relPath] = req.Source
+		}
+		base := filepath.Base(relPath)
+		if _, exists := mcpFiles[base]; !exists {
+			mcpFiles[base] = req.Source
+		}
+		baseToPath[base] = relPath
 	}
-	if len(files) == 0 {
+	if len(rawFiles) == 0 {
 		s.writeStructuredError(w, http.StatusBadRequest, "invalid_request", "source or files required")
 		return
 	}
@@ -338,82 +352,104 @@ func (s *Server) handleStaticAudit(w http.ResponseWriter, r *http.Request) {
 		pkgPath = "gno.land/r/demo/audit"
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	nativeReport := runNativeStaticAudit(rawFiles)
+	merged := append([]StaticAuditFinding(nil), nativeReport.Findings...)
+	seen := make(map[string]struct{}, len(merged)+8)
+	for _, f := range merged {
+		seen[strings.ToLower(f.Path)+"|"+strconv.Itoa(f.Line)+"|"+strings.ToLower(f.Rule)] = struct{}{}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	out, callErr := sharedMCPPool.callTool(ctx, "gno_indexer_audit", map[string]any{
 		"pkg_path": pkgPath,
-		"files":    files,
+		"files":    mcpFiles,
 		"format":   "json",
 	}, 0)
 
-	w.Header().Set("Content-Type", "application/json")
-	setNoStoreHeaders(w)
-	if callErr != nil || strings.TrimSpace(out) == "" {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":       true,
-			"used_mcp": false,
-			"findings": []any{},
-		})
-		return
+	usedMCP := false
+	if callErr == nil && strings.TrimSpace(out) != "" {
+		var parsed struct {
+			Findings []struct {
+				Rule     string `json:"rule"`
+				Severity string `json:"severity"`
+				Function string `json:"function"`
+				File     string `json:"file"`
+				Line     int    `json:"line"`
+				Message  string `json:"message"`
+			} `json:"findings"`
+			SecurityFindings []struct {
+				Rule     string `json:"rule"`
+				Severity string `json:"severity"`
+				Function string `json:"function"`
+				File     string `json:"file"`
+				Line     int    `json:"line"`
+				Message  string `json:"message"`
+			} `json:"security_findings"`
+		}
+		if json.Unmarshal([]byte(out), &parsed) == nil {
+			usedMCP = true
+			rawFindings := parsed.Findings
+			if len(rawFindings) == 0 {
+				rawFindings = parsed.SecurityFindings
+			}
+			for _, f := range rawFindings {
+				title := strings.TrimSpace(f.Rule)
+				if title == "" {
+					title = "Static security check"
+				}
+				if f.Function != "" {
+					title = title + " (" + f.Function + ")"
+				}
+				sev := strings.ToLower(strings.TrimSpace(f.Severity))
+				if sev == "" {
+					sev = "medium"
+				}
+				resolvedPath := strings.TrimSpace(f.File)
+				if mapped, ok := baseToPath[filepath.Base(resolvedPath)]; ok {
+					resolvedPath = mapped
+				}
+				dedupKey := strings.ToLower(resolvedPath) + "|" + strconv.Itoa(f.Line) + "|" + strings.ToLower(strings.TrimSpace(f.Rule))
+				if _, dup := seen[dedupKey]; dup {
+					continue
+				}
+				seen[dedupKey] = struct{}{}
+				merged = append(merged, StaticAuditFinding{
+					Rule:        f.Rule,
+					Severity:    sev,
+					Function:    f.Function,
+					Title:       title,
+					Description: strings.TrimSpace(f.Message),
+					Line:        f.Line,
+					Path:        resolvedPath,
+					Source:      "indexer_static",
+				})
+			}
+		}
 	}
 
-	var parsed struct {
-		Findings []struct {
-			Rule     string `json:"rule"`
-			Severity string `json:"severity"`
-			Function string `json:"function"`
-			File     string `json:"file"`
-			Line     int    `json:"line"`
-			Message  string `json:"message"`
-		} `json:"findings"`
-		SecurityFindings []struct {
-			Rule     string `json:"rule"`
-			Severity string `json:"severity"`
-			Function string `json:"function"`
-			File     string `json:"file"`
-			Line     int    `json:"line"`
-			Message  string `json:"message"`
-		} `json:"security_findings"`
+	summary := StaticAuditSummary{
+		Counts: map[string]int{
+			"critical": 0,
+			"high":     0,
+			"medium":   0,
+			"low":      0,
+			"info":     0,
+		},
+		FilesAnalyzed:        nativeReport.Summary.FilesAnalyzed,
+		FunctionsAnalyzed:    nativeReport.Summary.FunctionsAnalyzed,
+		MutatingEntrypoints:  nativeReport.Summary.MutatingEntrypoints,
+		ProtectedEntrypoints: nativeReport.Summary.ProtectedEntrypoints,
+		HasUnitTests:         nativeReport.Summary.HasUnitTests,
 	}
-	if json.Unmarshal([]byte(out), &parsed) != nil {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":       true,
-			"used_mcp": false,
-			"findings": []any{},
-		})
-		return
-	}
-	rawFindings := parsed.Findings
-	if len(rawFindings) == 0 {
-		rawFindings = parsed.SecurityFindings
-	}
-	normalized := make([]map[string]any, 0, len(rawFindings))
-	for _, f := range rawFindings {
-		title := strings.TrimSpace(f.Rule)
-		if title == "" {
-			title = "Static security check"
-		}
-		if f.Function != "" {
-			title = title + " (" + f.Function + ")"
-		}
-		sev := strings.ToLower(strings.TrimSpace(f.Severity))
-		if sev == "" {
-			sev = "medium"
-		}
-		normalized = append(normalized, map[string]any{
-			"rule":          f.Rule,
-			"severity":      sev,
-			"title":         title,
-			"description":   strings.TrimSpace(f.Message),
-			"line":          f.Line,
-			"path":          f.File,
-			"suggested_fix": "",
-			"source":        "indexer_static",
-		})
-	}
+	finalizeAuditSummary(&summary, merged)
+
+	w.Header().Set("Content-Type", "application/json")
+	setNoStoreHeaders(w)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":       true,
-		"used_mcp": true,
-		"findings": normalized,
+		"used_mcp": usedMCP,
+		"summary":  summary,
+		"findings": merged,
 	})
 }
