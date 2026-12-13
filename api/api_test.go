@@ -604,6 +604,9 @@ func TestFixEndpointDisablesDiscoverAndAutoTestAndInfersPackageClause(t *testing
 		if req.Discover {
 			t.Fatalf("expected /api/contracts/fix to skip discovery phase, got Discover=true")
 		}
+		if !req.DisableTools || !req.DisableAuthoring {
+			t.Fatalf("expected /api/contracts/fix to disable MCP tools and heavy authoring template, got DisableTools=%v DisableAuthoring=%v", req.DisableTools, req.DisableAuthoring)
+		}
 		if req.PackagePath != "gno.land/r/demo/goose" {
 			t.Fatalf("expected inferred package path gno.land/r/demo/goose, got %q", req.PackagePath)
 		}
@@ -618,6 +621,34 @@ func TestFixEndpointDisablesDiscoverAndAutoTestAndInfersPackageClause(t *testing
 	}
 	if calls != 1 {
 		t.Fatalf("expected single fast LLM call without auto-test repair loops, got %d calls", calls)
+	}
+}
+
+func TestFixEndpointSnippetModeReturnsTargetedCodeOnly(t *testing.T) {
+	var seenPrompt string
+	server := New(func(ctx context.Context, req Request) (Response, error) {
+		seenPrompt = req.Prompt
+		return Response{Message: `{"summary":"Added caller access check","operations":[{"op":"update","path":"goose/counter.gno","content":"func Increment(cur realm) {\n\tassertOwner()\n\tcount++\n}","reason":"restricted caller"}]}`}, nil
+	})
+	payload := `{"path":"goose/counter.gno","source":"package goose\nvar count int64\nfunc Increment(cur realm) {\n\tcount++\n}\nfunc GetCount() int64 {\n\treturn count\n}","affected_code":"func Increment(cur realm) {\n\tcount++\n}","start_line":3,"end_line":5,"provider":"gemini","api_key":"fake","finding":{"id":"f1","severity":"high","path":"goose/counter.gno","startLine":4,"endLine":4,"message":"Missing Access Control"}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/contracts/fix", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var out ContractGenerationResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(seenPrompt, "lines 3-5") || !strings.Contains(seenPrompt, "AFFECTED CODE SNIPPET TO FIX") {
+		t.Fatalf("expected snippet-scoped prompt, got: %s", seenPrompt)
+	}
+	if len(out.Operations) != 1 || strings.Contains(out.Operations[0].Content, "package goose") {
+		t.Fatalf("expected snippet-only operation without full file or gnomod.toml, got %#v", out.Operations)
+	}
+	if !strings.Contains(out.Source, "assertOwner()") {
+		t.Fatalf("expected proposed snippet in response.Source, got %q", out.Source)
 	}
 }
 

@@ -1114,3 +1114,49 @@ test('fix-review marks accepted audit findings as fixed and layout.css hides emp
   assert.match(layoutCss, /\.prompt-empty-provider\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
   assert.match(layoutCss, /\.button:disabled/);
 });
+
+test('extractAffectedRegion and applyAffectedPatch scope fixes and splice edited snippet cleanly', async () => {
+  const { extractAffectedRegion, applyAffectedPatch } = await import('../frontend/js/fix-review.js');
+  const fullFile = [
+    'package goose',
+    '',
+    'var count int64',
+    '',
+    '// Increment bumps the counter.',
+    'func Increment(cur realm) {',
+    '\tcount++',
+    '}',
+    '',
+    'func Render(_ string) string {',
+    '\treturn "ok"',
+    '}',
+  ].join('\n');
+
+  const region = extractAffectedRegion(fullFile, {
+    finding: { line: 7, title: 'Missing Access Control' },
+  });
+  assert.equal(region.isFullFile, false);
+  assert.equal(region.startLine, 5);
+  assert.equal(region.endLine, 8);
+  assert.equal(region.snippet.includes('package goose'), false);
+  assert.equal(region.snippet.includes('func Render'), false);
+  assert.equal(region.snippet.includes('func Increment(cur realm)'), true);
+
+  const editedSnippet = [
+    '// Increment bumps the counter safely.',
+    'func Increment(cur realm) {',
+    '\tassertAdmin()',
+    '\tcount++',
+    '}',
+  ].join('\n');
+  const patched = applyAffectedPatch(fullFile, region, editedSnippet);
+  assert.equal(patched.includes('package goose\n\nvar count int64\n\n// Increment bumps the counter safely.\nfunc Increment(cur realm)'), true);
+  assert.equal(patched.endsWith('func Render(_ string) string {\n\treturn "ok"\n}'), true);
+
+  const fromTest = extractAffectedRegion(fullFile, {
+    testFailure: 'goose/counter.gno:11:2: expected panic',
+  });
+  assert.equal(fromTest.isFullFile, false);
+  assert.equal(fromTest.startLine, 10);
+  assert.equal(fromTest.endLine, 12);
+});

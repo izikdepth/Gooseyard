@@ -115,13 +115,16 @@ type ContractGenerationRequest struct {
 // ContractFixRequest asks the AI to fix one supplied file from an audit
 // finding or a test failure. It reuses the edit-mode generation pipeline.
 type ContractFixRequest struct {
-	Network     string             `json:"network"`
-	PackagePath string             `json:"package_path"`
-	Path        string             `json:"path"`
-	Source      string             `json:"source"`
-	Finding     *GenerationFinding `json:"finding,omitempty"`
-	TestFailure string             `json:"test_failure,omitempty"`
-	Instruction string             `json:"instruction,omitempty"`
+	Network           string                 `json:"network"`
+	PackagePath       string                 `json:"package_path"`
+	Path              string                 `json:"path"`
+	Source            string                 `json:"source"`
+	AffectedCode      string                 `json:"affected_code,omitempty"`
+	StartLine         int                    `json:"start_line,omitempty"`
+	EndLine           int                    `json:"end_line,omitempty"`
+	Finding           *GenerationFinding     `json:"finding,omitempty"`
+	TestFailure       string                 `json:"test_failure,omitempty"`
+	Instruction       string                 `json:"instruction,omitempty"`
 	Provider          string                 `json:"provider"`
 	APIKey            string                 `json:"api_key"`
 	Model             string                 `json:"model"`
@@ -187,6 +190,8 @@ type Request struct {
 	Mode              string                 `json:"mode,omitempty"`
 	EditContext       string                 `json:"-"`
 	DiscoveryContext  string                 `json:"-"`
+	DisableTools      bool                   `json:"-"`
+	DisableAuthoring  bool                   `json:"-"`
 }
 
 func (r Request) normalizePrompt() string {
@@ -769,10 +774,10 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 	if rawUserPrompt == "" {
 		rawUserPrompt = prompt
 	}
-	isAuthoring := shouldUseContractAuthoringPrompt(prompt)
+	isAuthoring := !req.DisableAuthoring && shouldUseContractAuthoringPrompt(prompt)
 	if isAuthoring {
 		prompt = buildContractAuthoringPromptForNetwork(prompt, network, "")
-	} else {
+	} else if !req.DisableAuthoring {
 		prompt = buildGooseyardWorkflowPrompt(prompt)
 	}
 
@@ -784,22 +789,25 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 	userPrompt := req.normalizePrompt()
 	isAudit := isSecurityAuditPrompt(userPrompt)
 
-	client, mcpErr := sharedMCPPool.acquire(ctx)
-	if mcpErr != nil {
-		fmt.Fprintf(os.Stderr, "gooseyard: MCP unavailable (%v); continuing with embedded Cosmic Bull catalog\n", mcpErr)
-	}
-
+	var client *mcp.Client
 	var modelTools []llm.Tool
-	if client != nil {
-		toolList, toolsErr := client.Tools(ctx)
-		if toolsErr == nil && len(toolList) > 0 {
-			modelTools = make([]llm.Tool, 0, len(toolList))
-			for _, tool := range toolList {
-				modelTools = append(modelTools, llm.Tool{
-					Name:        tool.Name,
-					Description: tool.Description,
-					InputSchema: tool.InputSchema,
-				})
+	if !req.DisableTools {
+		var mcpErr error
+		client, mcpErr = sharedMCPPool.acquire(ctx)
+		if mcpErr != nil {
+			fmt.Fprintf(os.Stderr, "gooseyard: MCP unavailable (%v); continuing with embedded Cosmic Bull catalog\n", mcpErr)
+		}
+		if client != nil {
+			toolList, toolsErr := client.Tools(ctx)
+			if toolsErr == nil && len(toolList) > 0 {
+				modelTools = make([]llm.Tool, 0, len(toolList))
+				for _, tool := range toolList {
+					modelTools = append(modelTools, llm.Tool{
+						Name:        tool.Name,
+						Description: tool.Description,
+						InputSchema: tool.InputSchema,
+					})
+				}
 			}
 		}
 	}
