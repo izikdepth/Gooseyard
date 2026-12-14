@@ -2,7 +2,6 @@ package groq
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -27,6 +26,7 @@ type Provider struct {
 	Model         string
 	BaseURL       string
 	CompactPrompt bool
+	FastMode      bool
 }
 
 // NewProvider initializes a Groq client, honoring GOOSEYARD_GROQ_BASE_URL and
@@ -81,6 +81,7 @@ func (p Provider) Client() openaiprovider.Provider {
 		Model:         p.Name(),
 		BaseURL:       openaiprovider.PresetBaseURL(p.BaseURL, "GOOSEYARD_GROQ_BASE_URL", DefaultBaseURL),
 		CompactPrompt: p.CompactPrompt,
+		FastMode:      p.FastMode,
 		Label:         "groq",
 		PreferredModels: []string{
 			"llama-3.3-70b-versatile",
@@ -92,25 +93,11 @@ func (p Provider) Client() openaiprovider.Provider {
 	}
 }
 
-func sanitizeToolSchema(schema any) any {
-	raw, err := json.Marshal(schema)
-	if err != nil || len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return schema
-	}
-	delete(obj, "$schema")
-	delete(obj, "additionalProperties")
-	return obj
-}
-
 func (p Provider) ConvertTools(tools []llm.Tool) any {
 	sanitized := make([]llm.Tool, 0, len(tools))
 	for _, tool := range tools {
 		t := tool
-		t.InputSchema = sanitizeToolSchema(tool.InputSchema)
+		t.InputSchema = openaiprovider.SanitizeToolSchema(tool.InputSchema)
 		sanitized = append(sanitized, t)
 	}
 	return openaiprovider.ConvertTools(sanitized)
@@ -134,7 +121,7 @@ func (p Provider) Chat(ctx context.Context, prompt string, tools []llm.Tool, cli
 	sanitized := make([]llm.Tool, 0, len(tools))
 	for _, tool := range tools {
 		t := tool
-		t.InputSchema = sanitizeToolSchema(tool.InputSchema)
+		t.InputSchema = openaiprovider.SanitizeToolSchema(tool.InputSchema)
 		sanitized = append(sanitized, t)
 	}
 	return p.Client().Chat(ctx, prompt, sanitized, client, maxTurns)

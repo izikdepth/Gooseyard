@@ -28,6 +28,8 @@ import {
   PROVIDER_PRESETS,
   isKeyOptionalProvider,
   list as listProviders,
+  listConfigured as listConfiguredProviders,
+  getConfigurationStatus as getProviderConfigStatus,
   saveProvider,
   getActive as getActiveProvider,
   setKey as setProviderKey,
@@ -201,6 +203,20 @@ test('providers can be added, persisted, keyed, and recovered even if stored val
 
     await deleteProvider(ollama.id);
     assert.equal((await getActiveProvider())?.id, gemini.id);
+
+    // Cloud provider without key must be excluded from listConfigured while local key-optional stays ready.
+    const openaiNoKey = await saveProvider({ label: 'Unkeyed ChatGPT', kind: 'openai' });
+    const configured = await listConfiguredProviders();
+    assert.deepEqual(configured.map((p) => p.id), [gemini.id]);
+    const cfgStatus = await getProviderConfigStatus();
+    assert.equal(cfgStatus.totalSaved, 2);
+    assert.equal(cfgStatus.readyProviders.length, 1);
+
+    await setProviderKey(gemini.id, '', 'session');
+    const missingStatus = await getProviderConfigStatus();
+    assert.equal(missingStatus.totalSaved, 2);
+    assert.equal(missingStatus.readyProviders.length, 0);
+    await deleteProvider(openaiNoKey.id);
   } finally {
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocal;
@@ -1181,15 +1197,23 @@ test('incremental appendDraft matches full parseDraftFiles across split escapes 
   assert.deepEqual(incremental, parsed);
 });
 
-test('audit works without API key via static AST summary, report export, and access-control function targeting', async () => {
+test('audit works without API key via static AST summary, pre-ready Accept fix, and cached Settings providers', async () => {
   const auditSource = fs.readFileSync(new URL('../frontend/js/views/audit.js', import.meta.url), 'utf8');
+  const fixReviewSource = fs.readFileSync(new URL('../frontend/js/fix-review.js', import.meta.url), 'utf8');
+  const promptModalSource = fs.readFileSync(new URL('../frontend/js/prompt-modal.js', import.meta.url), 'utf8');
   const { extractAffectedRegion } = await import('../frontend/js/fix-review.js');
 
-  assert.match(auditSource, /Optional for AI deep review/);
+  assert.equal(auditSource.includes('id="audit-api-key"'), false);
+  assert.equal(fixReviewSource.includes('id="fix-api-key"'), false);
+  assert.equal(promptModalSource.includes('id="prompt-api-key"'), false);
+  assert.match(auditSource, /suggested_fix_code/);
+  assert.match(auditSource, /finding-accept-action/);
+  assert.match(auditSource, /audit-open-settings/);
+  assert.match(fixReviewSource, /initialQuickFix/);
+  assert.match(promptModalSource, /getConfigurationStatus/);
   assert.match(auditSource, /export-audit-report/);
   assert.match(auditSource, /buildAuditMarkdownReport/);
   assert.match(auditSource, /renderAuditSummary/);
-  assert.equal(auditSource.includes('Enter an API key for this audit request. The key is not stored.'), false);
 
   const counterFile = [
     'package goose',

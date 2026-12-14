@@ -307,6 +307,34 @@ func ResolveProvider(cfg llm.ProviderConfig) (llm.Provider, error) {
 
 // DefaultStreamHandler streams supported providers directly with automatic
 // ranked model + backup provider failover.
+func withFastMode(provider llm.Provider, fast bool) llm.Provider {
+	if !fast {
+		return provider
+	}
+	switch p := provider.(type) {
+	case claude.Provider:
+		p.FastMode = true
+		return p
+	case openaiprovider.Provider:
+		p.FastMode = true
+		return p
+	case deepseek.Provider:
+		p.FastMode = true
+		return p
+	case groq.Provider:
+		p.FastMode = true
+		return p
+	case ollama.Provider:
+		p.FastMode = true
+		return p
+	case gemini.Provider:
+		p.FastMode = true
+		return p
+	default:
+		return provider
+	}
+}
+
 func DefaultStreamHandler() StreamHandler {
 	return func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
 		prompt := req.normalizePrompt()
@@ -340,6 +368,7 @@ func DefaultStreamHandler() StreamHandler {
 			if providerErr != nil {
 				return Response{}, false, providerErr
 			}
+			provider = withFastMode(provider, req.DisableTools || strings.EqualFold(req.Mode, "fix"))
 			emitted := false
 			seq := 0
 			next := func(text string) error {
@@ -1082,6 +1111,7 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 		if err != nil {
 			return Response{}, false, err
 		}
+		provider = withFastMode(provider, req.DisableTools || strings.EqualFold(req.Mode, "fix") || isAudit)
 
 		analysis := ""
 		switch typedProvider := provider.(type) {
@@ -1116,10 +1146,6 @@ func Execute(ctx context.Context, req Request) (Response, error) {
 			response.Analysis = analysis
 			return response, false, nil
 		case chatStreamProvider:
-			if gp, ok := typedProvider.(gemini.Provider); ok && req.DisableTools {
-				gp.FastMode = true
-				typedProvider = gp
-			}
 			planText := ""
 			if req.Discover && isAuthoring {
 				planCtx, planCancel := context.WithTimeout(attemptCtx, 150*time.Second)

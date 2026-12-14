@@ -279,9 +279,60 @@ func Read() int64 {
 			sawStd = true
 		case "unchecked-amount":
 			sawAmount = true
+			if !strings.Contains(f.QuickFixCode, "if amount <= 0") {
+				t.Fatalf("expected deterministic quick-fix snippet on unchecked-amount finding, got %+v", f)
+			}
 		}
 	}
 	if !sawAccess || !sawStd || !sawAmount {
 		t.Fatalf("expected missing-access-control, legacy-std-import, and unchecked-amount; got %+v", resp.Findings)
+	}
+}
+
+func TestStreamingDoneSwitchMetadataChatTimeoutAndFastModePropagation(t *testing.T) {
+	t.Setenv("GOOSEYARD_AUTO_TEST", "0")
+
+	server := New(nil)
+	server.StreamHandler = func(ctx context.Context, req Request, onChunk func(StreamChunk) error) (Response, error) {
+		msg := `{"summary":"ok","operations":[{"op":"create","path":"dao/dao.gno","content":"package dao\nfunc Ping() string { return \"ok\" }","reason":"realm"}]}`
+		_ = onChunk(StreamChunk{Text: msg, Index: 1})
+		return Response{
+			Message:          msg,
+			SwitchedProvider: "deepseek",
+			SwitchedModel:    "deepseek-chat",
+			SwitchNotice:     "Switched from openai to deepseek (deepseek-chat).",
+		}, nil
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/contracts/generate?stream=1", strings.NewReader(`{"provider":"openai","api_key":"sk-test","prompt":"write dao","auto_test":false}`))
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 SSE stream, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"switched_provider":"deepseek"`) || !strings.Contains(body, `"switched_model":"deepseek-chat"`) || !strings.Contains(body, `"switch_notice":"Switched from openai to deepseek (deepseek-chat)."`) {
+		t.Fatalf("expected switch metadata in SSE done event, got:\n%s", body)
+	}
+
+	timeoutServer := New(nil)
+	timeoutServer.Handler = func(ctx context.Context, req Request) (Response, error) {
+		return Response{}, context.DeadlineExceeded
+	}
+	chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"provider":"openai","api_key":"sk-test","prompt":"audit"}`))
+	chatRec := httptest.NewRecorder()
+	timeoutServer.ServeHTTP(chatRec, chatReq)
+	if chatRec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504 Gateway Timeout on DeadlineExceeded in /api/chat, got %d: %s", chatRec.Code, chatRec.Body.String())
+	}
+
+	oa, err := ResolveProvider(llm.ProviderConfig{Name: "openai", APIKey: "sk-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastOA := withFastMode(oa, true)
+	if typed, ok := fastOA.(interface{ StreamText(context.Context, string, func(string) error) (string, error) }); !ok || typed == nil {
+		t.Fatalf("expected streaming provider preserved after withFastMode")
 	}
 }

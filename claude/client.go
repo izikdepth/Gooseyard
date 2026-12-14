@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"Gooseyard/llm"
 	mcpclient "Gooseyard/mcp"
@@ -33,9 +37,29 @@ func anthropicBaseURL() string {
 }
 
 type Provider struct {
-	APIKey string
-	Model  string
+	APIKey   string
+	Model    string
+	FastMode bool
 }
+
+var (
+	resolvedModelMu sync.Mutex
+	resolvedModels  = make(map[string]string)
+
+	sharedHTTPClient = &http.Client{
+		Timeout: 180 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+	}
+	sharedDiscoveryClient = &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: sharedHTTPClient.Transport,
+	}
+)
 
 func (p Provider) Name() string {
 	if strings.TrimSpace(p.Model) == "" {
@@ -44,8 +68,113 @@ func (p Provider) Name() string {
 	return p.Model
 }
 
+func (p Provider) baseURL() string {
+	if base := anthropicBaseURL(); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	return "https://api.anthropic.com"
+}
+
+func (p Provider) cacheKey() string {
+	keyPrefix := p.APIKey
+	if len(keyPrefix) > 8 {
+		keyPrefix = keyPrefix[:4] + ".." + keyPrefix[len(keyPrefix)-4:]
+	}
+	return p.baseURL() + "|" + keyPrefix + "|" + p.Name()
+}
+
+func (p Provider) EffectiveModel() string {
+	resolvedModelMu.Lock()
+	defer resolvedModelMu.Unlock()
+	if cached, ok := resolvedModels[p.cacheKey()]; ok && cached != "" {
+		return cached
+	}
+	return p.Name()
+}
+
+func (p Provider) RememberModel(resolved string) {
+	resolvedModelMu.Lock()
+	defer resolvedModelMu.Unlock()
+	resolvedModels[p.cacheKey()] = resolved
+}
+
+func IsModelNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "404") ||
+		strings.Contains(lower, "not_found") ||
+		strings.Contains(lower, "model_not_found") ||
+		strings.Contains(lower, "does not exist") ||
+		strings.Contains(lower, "not found")
+}
+
+// DiscoverAvailableModel queries GET /v1/models on Anthropic to resolve a live
+// Claude model if a preset ID returns 404 on the caller's account.
+func (p Provider) DiscoverAvailableModel(ctx context.Context, failedModel string) (string, error) {
+	endpoint := p.baseURL() + "/v1/models"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("x-api-key", strings.TrimSpace(p.APIKey))
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := sharedDiscoveryClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("list Anthropic models returned %d", resp.StatusCode)
+	}
+
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return "", err
+	}
+
+	var candidates []string
+	for _, item := range list.Data {
+		id := strings.TrimSpace(item.ID)
+		if id != "" && !strings.EqualFold(id, failedModel) && strings.HasPrefix(strings.ToLower(id), "claude-") {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("no available Claude models returned by %s", endpoint)
+	}
+
+	preferred := []string{
+		"claude-sonnet-4-6",
+		"claude-sonnet-4-5",
+		"claude-opus-4-6",
+		"claude-3-7-sonnet-latest",
+		"claude-3-5-sonnet-latest",
+		"claude-3-5-haiku-latest",
+	}
+	for _, want := range preferred {
+		for _, c := range candidates {
+			if strings.EqualFold(c, want) {
+				return c, nil
+			}
+		}
+	}
+	return candidates[0], nil
+}
+
 func (p Provider) Client() anthropic.Client {
-	options := []option.RequestOption{option.WithAPIKey(p.APIKey)}
+	options := []option.RequestOption{
+		option.WithAPIKey(p.APIKey),
+		option.WithHTTPClient(sharedHTTPClient),
+	}
 	if base := anthropicBaseURL(); base != "" {
 		options = append(options, option.WithBaseURL(base))
 	}
@@ -152,49 +281,67 @@ func ExecuteMCPToolCall(ctx context.Context, client *mcpclient.Client, block ant
 	return client.CallTool(ctx, block.Name, args)
 }
 
-// StreamText streams Anthropic text deltas and verifies message_stop.
+// StreamText streams Anthropic text deltas and verifies message_stop,
+// auto-discovering a live Claude model if the configured model returns 404.
 func (p Provider) StreamText(ctx context.Context, prompt string, onChunk func(string) error) (string, error) {
 	client := p.Client()
-	stream := client.Messages.NewStreaming(ctx, anthropic.MessageNewParams{
-		Model:     anthropic.Model(p.Name()),
-		MaxTokens: 8192,
-		System:    []anthropic.TextBlockParam{{Text: DefaultSystemPrompt}},
-		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))},
-	})
-	var full strings.Builder
-	sawStop := false
-	for stream.Next() {
-		event := stream.Current()
-		if event.Type == "message_stop" {
-			sawStop = true
-			continue
-		}
-		if event.Type != "content_block_delta" {
-			continue
-		}
-		if event.Delta.Text != "" {
-			if err := onChunk(event.Delta.Text); err != nil {
-				stream.Close()
-				return "", err
+	model := p.EffectiveModel()
+	maxTokens := int64(16384)
+	if p.FastMode {
+		maxTokens = 4096
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		stream := client.Messages.NewStreaming(ctx, anthropic.MessageNewParams{
+			Model:     anthropic.Model(model),
+			MaxTokens: maxTokens,
+			System:    []anthropic.TextBlockParam{{Text: DefaultSystemPrompt}},
+			Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(prompt))},
+		})
+		var full strings.Builder
+		sawStop := false
+		for stream.Next() {
+			event := stream.Current()
+			if event.Type == "message_stop" {
+				sawStop = true
+				continue
 			}
-			full.WriteString(event.Delta.Text)
+			if event.Type != "content_block_delta" {
+				continue
+			}
+			if event.Delta.Text != "" {
+				if err := onChunk(event.Delta.Text); err != nil {
+					stream.Close()
+					return "", err
+				}
+				full.WriteString(event.Delta.Text)
+			}
 		}
+		streamErr := stream.Err()
+		stream.Close()
+		if streamErr != nil {
+			if attempt == 0 && full.Len() == 0 && IsModelNotFoundError(streamErr) {
+				if fallback, discErr := p.DiscoverAvailableModel(ctx, model); discErr == nil && fallback != "" {
+					p.RememberModel(fallback)
+					model = fallback
+					continue
+				}
+			}
+			return full.String(), streamErr
+		}
+		if ctx.Err() != nil {
+			return full.String(), ctx.Err()
+		}
+		if !sawStop {
+			return full.String(), fmt.Errorf("provider stream ended before completion")
+		}
+		text := strings.TrimSpace(full.String())
+		if text == "" {
+			return "", fmt.Errorf("Anthropic API returned no text")
+		}
+		return text, nil
 	}
-	if err := stream.Err(); err != nil {
-		return full.String(), err
-	}
-	stream.Close()
-	if ctx.Err() != nil {
-		return full.String(), ctx.Err()
-	}
-	if !sawStop {
-		return full.String(), fmt.Errorf("provider stream ended before completion")
-	}
-	text := strings.TrimSpace(full.String())
-	if text == "" {
-		return "", fmt.Errorf("Anthropic API returned no text")
-	}
-	return text, nil
+	return "", fmt.Errorf("Anthropic streaming request failed")
 }
 
 func PrintTextBlocks(blocks []anthropic.ContentBlockUnion) {

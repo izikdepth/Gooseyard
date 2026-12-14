@@ -384,43 +384,30 @@ export async function renderWorkspace(app, projectId) {
         modelInput.className = "form-control generation-model-input";
         modelInput.setAttribute("aria-label", "Model for continuation");
         modelInput.placeholder = "Model";
-        const keyInput = document.createElement("input");
-        keyInput.type = "password";
-        keyInput.className = "form-control generation-key-input";
-        keyInput.setAttribute("aria-label", "Session API key");
-        keyInput.placeholder = "API key (session)";
-        keyInput.hidden = true;
         const continueBtn = document.createElement("button");
         continueBtn.type = "button";
         continueBtn.className = "button button-primary button-small";
         continueBtn.textContent = "Continue";
-        continueWrap.append(providerSelect, modelInput, keyInput, continueBtn);
+        continueWrap.append(providerSelect, modelInput, continueBtn);
         actions.append(continueWrap);
 
         providers.bindProviderPicker({
           selectEl: providerSelect,
           modelInput,
-          keyInput,
           preferredId: continuation.providerId,
           preferredModel: continuation.model,
           isAlive: () => seq === draftRenderSeq && continueWrap.isConnected,
           onEmpty: () => {
             providerSelect.hidden = true;
             modelInput.hidden = true;
-            continueBtn.textContent = "Add provider to continue";
+            continueBtn.textContent = "Add provider key in Settings";
             continueBtn.onclick = () => openSettingsDrawer("providers");
           },
         }).then((picker) => {
           if (seq !== draftRenderSeq || !continueWrap.isConnected || !picker.hasProviders()) return;
           continueBtn.onclick = async () => {
             const creds = await picker.resolveCredentials();
-            if (!creds) return openSettingsDrawer("providers");
-            if (creds.needsKey) {
-              keyInput.hidden = false;
-              keyInput.focus();
-              window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: "Enter an API key to continue with this provider." }));
-              return;
-            }
+            if (!creds || creds.needsKey) return openSettingsDrawer("providers");
             await setActiveStage("create");
             window.dispatchEvent(
               new CustomEvent("gooseyard:continue-generation", { detail: { ...continuation, ...creds } }),

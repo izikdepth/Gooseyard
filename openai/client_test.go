@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"Gooseyard/llm"
 )
 
 func TestWrapToolResultDataNeutralizesClosingTag(t *testing.T) {
@@ -176,5 +178,136 @@ func TestParseAPIErrorFormatsAnd404ModelDiscoveryFallback(t *testing.T) {
 	compOut, err := or.Complete(context.Background(), "prompt")
 	if err != nil || compOut != "complete ok" {
 		t.Fatalf("expected cached fallback Complete to succeed, got out=%q err=%v", compOut, err)
+	}
+}
+
+func TestOpenAIProviderParityAndSchemaSanitization(t *testing.T) {
+	oa, err := OpenAIProvider("sk-test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !oa.CompactPrompt || len(oa.PreferredModels) == 0 {
+		t.Fatalf("expected OpenAIProvider CompactPrompt and PreferredModels, got %#v", oa)
+	}
+
+	rawSchema := map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"filter": map[string]any{
+				"type":                 []any{"string", "null"},
+				"additionalProperties": false,
+			},
+			"items": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type":                 "object",
+					"additionalProperties": true,
+				},
+			},
+		},
+	}
+	sanitized, ok := SanitizeToolSchema(rawSchema).(map[string]any)
+	if !ok {
+		t.Fatalf("expected sanitized map, got %T", SanitizeToolSchema(rawSchema))
+	}
+	if _, has := sanitized["$schema"]; has {
+		t.Fatalf("expected top-level $schema removed")
+	}
+	if _, has := sanitized["additionalProperties"]; has {
+		t.Fatalf("expected top-level additionalProperties removed")
+	}
+	props := sanitized["properties"].(map[string]any)
+	filter := props["filter"].(map[string]any)
+	if filter["type"] != "string" {
+		t.Fatalf("expected nullable type array collapsed to 'string', got %#v", filter["type"])
+	}
+	items := props["items"].(map[string]any)["items"].(map[string]any)
+	if _, has := items["additionalProperties"]; has {
+		t.Fatalf("expected nested additionalProperties removed")
+	}
+}
+
+func TestFastModeReasoningEffortFallbackInCompleteAndStreamChat(t *testing.T) {
+	var seenEfforts []any
+	var seenStreamEfforts []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["stream"] == true {
+			seenStreamEfforts = append(seenStreamEfforts, body["reasoning_effort"])
+			if _, hasEffort := body["reasoning_effort"]; hasEffort {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model."}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"stream ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+			return
+		}
+		seenEfforts = append(seenEfforts, body["reasoning_effort"])
+		if _, hasEffort := body["reasoning_effort"]; hasEffort {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model."}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"fast fallback ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	p, err := OpenAIProvider("sk-test", "o4-mini", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.FastMode = true
+
+	comp, err := p.Complete(context.Background(), "audit")
+	if err != nil || comp != "fast fallback ok" {
+		t.Fatalf("expected FastMode Complete fallback to succeed, got %q err=%v", comp, err)
+	}
+	if len(seenEfforts) != 2 || seenEfforts[0] != "low" || seenEfforts[1] != nil {
+		t.Fatalf("expected reasoning_effort 'low' followed by nil retry, got %#v", seenEfforts)
+	}
+
+	streamOut, err := p.StreamChat(context.Background(), "hello", func(string) error { return nil })
+	if err != nil || streamOut != "stream ok" {
+		t.Fatalf("expected StreamChat reasoning_effort fallback to succeed, got %q err=%v", streamOut, err)
+	}
+	if len(seenStreamEfforts) != 2 || seenStreamEfforts[0] != "low" || seenStreamEfforts[1] != nil {
+		t.Fatalf("expected stream reasoning_effort 'low' followed by nil retry, got %#v", seenStreamEfforts)
+	}
+}
+
+func TestChatPreservesReasoningContentAcrossToolLoop(t *testing.T) {
+	turn := 0
+	var secondTurnReasoning any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		turn++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if turn == 1 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","reasoning_content":"step 1","tool_calls":[{"id":"call_1","type":"function","function":{"name":"gno_info","arguments":"{}"}}]}}]}`))
+			return
+		}
+		msgs := body["messages"].([]any)
+		assistant := msgs[2].(map[string]any)
+		secondTurnReasoning = assistant["reasoning_content"]
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"done"}}]}`))
+	}))
+	defer srv.Close()
+
+	p, err := DeepSeekProvider("ds-test", "deepseek-reasoner", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Chat(context.Background(), "check", []llm.Tool{{Name: "gno_info"}}, nil, 3)
+	if err != nil || out != "done" {
+		t.Fatalf("expected Chat tool loop to succeed, got %q err=%v", out, err)
+	}
+	if secondTurnReasoning != "step 1" {
+		t.Fatalf("expected reasoning_content preserved on follow-up turn, got %#v", secondTurnReasoning)
 	}
 }

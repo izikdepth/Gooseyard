@@ -143,7 +143,7 @@ export function getRankedModels(kind, primaryModel = "", customFallback = []) {
 
 export function isKeyOptionalProvider(kind) {
   const normalized = String(kind || "").trim().toLowerCase();
-  return Boolean(PROVIDER_PRESETS[normalized]?.keyOptional);
+  return Boolean(getPreset(normalized)?.keyOptional);
 }
 
 export async function list() {
@@ -274,16 +274,51 @@ export async function buildFailoverPayload({
   };
 }
 
+export async function listConfigured() {
+  const providers = await list();
+  const ready = [];
+  for (const provider of providers) {
+    const key = (await getKey(provider.id)) || "";
+    if (key || isKeyOptionalProvider(provider.kind)) {
+      ready.push({ ...provider, apiKey: key });
+    }
+  }
+  return ready;
+}
+
+export async function getConfigurationStatus() {
+  const [all, ready] = await Promise.all([list(), listConfigured()]);
+  let vaultLocked = false;
+  try {
+    const mode = await storage.get(MODE_KEY, "session");
+    const protection = await storage.get("providers.protection", "session");
+    if (all.length && !ready.length && (mode === "passphrase" || protection === "passphrase")) {
+      vaultLocked = true;
+    }
+  } catch (_error) {}
+  return {
+    totalSaved: all.length,
+    readyProviders: ready,
+    vaultLocked,
+  };
+}
+
 export async function setKey(id, apiKey, mode = "session") {
   if (!apiKey) {
     await removeKey(id);
     return;
   }
   if (mode === "session") {
+    memoryKeys.delete(id);
+    await storage.remove(`provider.key.${id}`);
     await storage.sessionSet(`provider-key:${id}`, apiKey);
     sessionKeys.set(id, apiKey);
   } else {
+    try {
+      await storage.sessionRemove(`provider-key:${id}`);
+    } catch (_error) {}
     memoryKeys.set(id, apiKey);
+    sessionKeys.set(id, apiKey);
     await storage.set(`provider.key.${id}`, apiKey);
   }
 }
@@ -343,8 +378,9 @@ export function maskKey(apiKey) {
   return `${apiKey.slice(0, 3)}-...${apiKey.slice(-4)}`;
 }
 
-// Populates a provider <select>, syncs a model input + optional session key input,
-// and returns { refresh(), readSelection() } for modal/bar pickers.
+// Populates a provider <select> ONLY with providers that have an API key cached in
+// Settings (or key-optional local runtimes), syncs model input, and calls onEmpty
+// when no ready provider is configured so callers can direct the user to Settings.
 export async function bindProviderPicker({
   selectEl,
   modelInput,
@@ -355,47 +391,51 @@ export async function bindProviderPicker({
   isAlive = () => true,
   onEmpty = () => {},
 } = {}) {
-  let savedList = [];
+  let readyList = [];
   const syncSelection = async () => {
-    const chosen = savedList.find((p) => p.id === selectEl.value) || savedList[0];
+    const chosen = readyList.find((p) => p.id === selectEl.value) || readyList[0];
     if (!chosen) return null;
     if (modelInput) {
       modelInput.value = chosen.id === preferredId && preferredModel ? preferredModel : chosen.modelId || "";
     }
-    const savedKey = await getKey(chosen.id);
     if (!isAlive()) return chosen;
-    if (keyContainer) keyContainer.hidden = Boolean(savedKey || isKeyOptionalProvider(chosen.kind));
+    if (keyContainer) keyContainer.hidden = true;
     return chosen;
   };
   const refresh = async () => {
-    const [items, active] = await Promise.all([list(), getActive()]);
+    const [status, active] = await Promise.all([getConfigurationStatus(), getActive()]);
     if (!isAlive()) return [];
-    savedList = items;
+    readyList = status.readyProviders;
     selectEl.replaceChildren();
-    if (!savedList.length) {
+    if (!readyList.length) {
       selectEl.disabled = true;
       if (modelInput) modelInput.disabled = true;
       if (keyContainer) keyContainer.hidden = true;
-      onEmpty();
-      return savedList;
+      const reason = status.vaultLocked
+        ? "vault_locked"
+        : status.totalSaved > 0
+          ? "missing_keys"
+          : "no_providers";
+      onEmpty({ ...status, reason });
+      return readyList;
     }
     selectEl.disabled = false;
     if (modelInput) modelInput.disabled = false;
     const prevId = selectEl.value;
-    for (const item of savedList) {
+    for (const item of readyList) {
       const opt = document.createElement("option");
       opt.value = item.id;
-      const kindLabel = PROVIDER_PRESETS[item.kind]?.label || item.kind;
+      const kindLabel = getPreset(item.kind)?.label || PROVIDER_PRESETS[item.kind]?.label || item.kind;
       opt.textContent = item.label && item.label !== kindLabel ? `${item.label} (${kindLabel})` : kindLabel;
       selectEl.append(opt);
     }
     const target =
-      savedList.find((p) => p.id === (prevId || preferredId)) ||
-      active ||
-      savedList[0];
+      readyList.find((p) => p.id === (prevId || preferredId)) ||
+      (active && readyList.find((p) => p.id === active.id)) ||
+      readyList[0];
     selectEl.value = target.id;
     await syncSelection();
-    return savedList;
+    return readyList;
   };
   selectEl.addEventListener("change", () => {
     syncSelection().catch(() => {});
@@ -403,18 +443,17 @@ export async function bindProviderPicker({
   await refresh();
   return {
     refresh,
-    hasProviders: () => savedList.length > 0,
+    hasProviders: () => readyList.length > 0,
     async resolveCredentials() {
-      const chosen = savedList.find((p) => p.id === selectEl.value) || savedList[0];
+      const chosen = readyList.find((p) => p.id === selectEl.value) || readyList[0];
       if (!chosen) return null;
-      const storedKey = await getKey(chosen.id);
-      const sessionKey = keyContainer && !keyContainer.hidden ? keyInput?.value.trim() || "" : "";
+      const storedKey = (await getKey(chosen.id)) || chosen.apiKey || "";
       return {
         providerId: chosen.id,
         provider: chosen.kind,
         model: modelInput?.value.trim() || chosen.modelId || "",
-        apiKey: sessionKey || storedKey || "",
-        needsKey: !storedKey && !sessionKey && !isKeyOptionalProvider(chosen.kind),
+        apiKey: storedKey,
+        needsKey: !storedKey && !isKeyOptionalProvider(chosen.kind),
       };
     },
   };

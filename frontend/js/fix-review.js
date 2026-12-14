@@ -181,9 +181,8 @@ export async function openFixReview({
           <div id="fix-file-wrap" class="field-stack"><label for="fix-file">File</label><select id="fix-file" class="form-control"></select></div>
           <div class="field-stack"><label for="fix-provider">Provider</label><select id="fix-provider" class="form-control"></select></div>
           <div class="field-stack"><label for="fix-model">Model</label><input id="fix-model" class="form-control" type="text" placeholder="Provider default" /></div>
-          <div id="fix-api-key-wrap" class="field-stack" hidden><label for="fix-api-key">API key <span>(session)</span></label><input id="fix-api-key" class="form-control" type="password" autocomplete="off" placeholder="Enter session key" /></div>
         </div>
-        <div id="fix-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><button id="fix-open-settings" class="text-button prompt-settings-link" type="button">Add a provider in Settings</button></div>
+        <div id="fix-empty-provider" class="prompt-empty-provider" hidden><span id="fix-empty-provider-text">No AI provider key configured.</span><button id="fix-open-settings" class="text-button prompt-settings-link" type="button">Add provider key in Settings</button></div>
         <div class="fix-instruction-row">
           <div class="field-stack fix-instruction-field"><label for="fix-instruction">Instructions <span class="fix-optional">(optional)</span></label><input id="fix-instruction" class="form-control" type="text" placeholder="Describe the fix or ask another provider to refine this file…" /></div>
           <button id="regenerate-fix" class="button button-secondary" type="button">Regenerate</button>
@@ -206,9 +205,8 @@ export async function openFixReview({
   const fileSelect = q("#fix-file");
   const providerSelect = q("#fix-provider");
   const modelInput = q("#fix-model");
-  const keyWrap = q("#fix-api-key-wrap");
-  const keyInput = q("#fix-api-key");
   const emptyNotice = q("#fix-empty-provider");
+  const emptyNoticeText = q("#fix-empty-provider-text");
   const instructionInput = q("#fix-instruction");
   const regenerateBtn = q("#regenerate-fix");
   const statusLine = q("#fix-status");
@@ -293,28 +291,14 @@ export async function openFixReview({
 
     const creds = await picker?.resolveCredentials();
     const quickFixPreview = matchesTargetFinding ? String(finding?.suggested_fix_code || "").trim() : "";
-    if (!creds) {
+    if (!creds || creds.needsKey) {
       if (activeController === controller) activeController = null;
       if (quickFixPreview) {
         proposed.value = quickFixPreview;
-        setStatus("Instant AST quick-fix preview ready (no AI key needed). Edit if needed or add a provider in Settings.", "success");
+        setStatus("Suggested fix ready. Edit if needed or click Accept fix, or add a provider key in Settings to regenerate.", "success");
       } else {
         proposed.value = activeRegion.snippet;
-        setStatus("Add an AI provider in Settings to generate fixes, or edit Proposed manually.", "error");
-      }
-      syncAcceptState();
-      return;
-    }
-    if (creds.needsKey) {
-      if (activeController === controller) activeController = null;
-      keyWrap.hidden = false;
-      if (quickFixPreview) {
-        proposed.value = quickFixPreview;
-        setStatus("Instant AST quick-fix preview ready. Edit and click Accept fix, or enter an AI key to regenerate.", "success");
-      } else {
-        keyInput.focus();
-        proposed.value = activeRegion.snippet;
-        setStatus("Enter a session API key or pick another provider.", "error");
+        setStatus("Add a provider API key in Settings to generate a fix, or edit Proposed manually.", "error");
       }
       syncAcceptState();
       return;
@@ -474,15 +458,37 @@ export async function openFixReview({
   });
 
   dialog.showModal();
+  const applyEmptyNotice = ({ reason } = {}) => {
+    emptyNotice.hidden = false;
+    regenerateBtn.disabled = true;
+    if (emptyNoticeText) {
+      emptyNoticeText.textContent = reason === "vault_locked"
+        ? "Provider key vault is locked."
+        : reason === "missing_keys"
+          ? "No saved provider has an API key cached yet."
+          : "No AI provider key configured.";
+    }
+  };
   picker = await bindProviderPicker({
     selectEl: providerSelect,
     modelInput,
-    keyInput,
-    keyContainer: keyWrap,
     isAlive: () => dialog.isConnected,
-    onEmpty: () => { emptyNotice.hidden = false; regenerateBtn.disabled = true; },
+    onEmpty: applyEmptyNotice,
   });
   emptyNotice.hidden = picker.hasProviders();
   regenerateBtn.disabled = !picker.hasProviders();
-  runFixRequest();
+
+  const matchesInitialFinding = finding && (!finding.path || finding.path === activeFile?.path);
+  const initialQuickFix = matchesInitialFinding ? String(finding?.suggested_fix_code || "").trim() : "";
+  if (initialQuickFix) {
+    proposed.value = initialQuickFix;
+    setStatus("Suggested fix ready from audit. Edit if needed, then click Accept fix.", "success");
+    syncAcceptState();
+  } else if (picker.hasProviders()) {
+    runFixRequest();
+  } else {
+    proposed.value = activeRegion.snippet;
+    setStatus("Add a provider API key in Settings to generate a fix, or edit Proposed manually.", "error");
+    syncAcceptState();
+  }
 }

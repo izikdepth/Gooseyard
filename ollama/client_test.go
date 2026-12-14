@@ -111,3 +111,48 @@ func TestOllamaChatObjectToolArguments(t *testing.T) {
 		t.Fatalf("expected Ollama Chat object tool_calls to succeed, got out=%q err=%v", out, err)
 	}
 }
+
+func TestOllamaFastModeThinkFallbackAndToolSanitization(t *testing.T) {
+	var seenThink []any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if v, ok := body["think"]; ok {
+			seenThink = append(seenThink, v)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"registry model does not support think"}`))
+			return
+		}
+		seenThink = append(seenThink, nil)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"fast ollama ok"},"done":true}`))
+	}))
+	defer srv.Close()
+
+	p, err := NewProvider("", "qwen3:8b", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.FastMode = true
+
+	converted := p.ConvertTools([]llm.Tool{{
+		Name: "gno_info",
+		InputSchema: map[string]any{
+			"$schema":              "https://json-schema.org/draft/2020-12/schema",
+			"type":                 "object",
+			"additionalProperties": false,
+		},
+	}}).([]ollamaTool)
+	params := converted[0].Function.Parameters.(map[string]any)
+	if _, has := params["$schema"]; has {
+		t.Fatalf("expected sanitized Ollama tool schema without $schema")
+	}
+
+	out, err := p.Complete(context.Background(), "hello")
+	if err != nil || out != "fast ollama ok" {
+		t.Fatalf("expected Ollama FastMode retry to succeed, got %q err=%v", out, err)
+	}
+	if len(seenThink) != 2 || seenThink[0] != false || seenThink[1] != nil {
+		t.Fatalf("expected think=false followed by nil retry, got %#v", seenThink)
+	}
+}
