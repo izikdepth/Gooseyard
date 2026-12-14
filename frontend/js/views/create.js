@@ -250,10 +250,12 @@ export async function renderCreate(container, project) {
     }
     let requestId = "";
     try {
-      const allProviders = await providers.list();
+      const readyProviders = await providers.listConfigured();
+      const allProviders = readyProviders.length ? readyProviders : await providers.list();
       const active =
         (detail.providerId && allProviders.find((p) => p.id === detail.providerId)) ||
         (detail.provider && allProviders.find((p) => p.kind === detail.provider)) ||
+        readyProviders[0] ||
         (await providers.getActive());
       const selectedKind = detail.provider || active?.kind || "claude";
       const selectedModel = detail.model || active?.modelId || "";
@@ -262,7 +264,7 @@ export async function renderCreate(container, project) {
         (active ? await providers.getKey(active.id) : "");
       if (!apiKey && !providers.isKeyOptionalProvider(selectedKind))
         throw new Error(
-          "Enter an API key in AI provider settings for this request.",
+          "No API key configured. Add a provider key in Settings first.",
         );
       consolePanel.add(
         "AI",

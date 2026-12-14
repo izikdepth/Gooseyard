@@ -237,16 +237,18 @@ export async function requestContractFix(payload, { signal } = {}) {
     import("./storage.js"),
     import("./config/networks.js"),
   ]);
-  const savedList = await providersModule.list();
+  const readyList = await providersModule.listConfigured();
+  const savedList = readyList.length ? readyList : await providersModule.list();
   const active =
     (payload.providerId && savedList.find((p) => p.id === payload.providerId)) ||
     (payload.provider && savedList.find((p) => p.kind === payload.provider)) ||
+    readyList[0] ||
     (await providersModule.getActive());
   const providerKind = payload.provider || active?.kind || "claude";
   const apiKey = payload.apiKey || (active ? await providersModule.getKey(active.id) : "");
   if (!apiKey && !providersModule.isKeyOptionalProvider(providerKind))
     throw new Error(
-      "Enter an API key in AI provider settings or provide a session key for this request.",
+      "Add a provider API key in Settings to use AI fixes.",
     );
   const modelId = payload.model || active?.modelId || "";
   const failover = providersModule.buildFailoverPayload

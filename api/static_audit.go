@@ -164,7 +164,8 @@ func runNativeStaticAudit(files map[string]string) staticAuditReport {
 			isReadOnlyMethod := isLikelyReadOnlyFunc(fnName, fnMeta)
 			isInitOrRender := fnName == "init" || fnName == "Render" || strings.HasPrefix(fnName, "New")
 
-			// Exported state mutator checks (top-level functions or exported methods).
+			// Inspect imports to know whether chain packages are already imported.
+			_ = fnMeta
 			if ast.IsExported(fnName) && !isInitOrRender && fnMeta.mutatesState && !isReadOnlyMethod {
 				summary.MutatingEntrypoints++
 				if fnMeta.hasAuthCheck {
@@ -189,6 +190,7 @@ func runNativeStaticAudit(files map[string]string) staticAuditReport {
 				}
 
 				if fn.Recv == nil && !fnMeta.hasCurRealmParam {
+					snippet := sliceLineRange(srcLines, startLine, endLine)
 					findings = append(findings, StaticAuditFinding{
 						Rule:         "missing-crossing-realm",
 						Severity:     "medium",
@@ -200,6 +202,7 @@ func runNativeStaticAudit(files map[string]string) staticAuditReport {
 						EndLine:      endLine,
 						Path:         p,
 						SuggestedFix: "Add `cur realm` as the first parameter of `" + fnName + "` when meant to be called via MsgCall or cross-realm transactions.",
+						QuickFixCode: buildCrossingRealmQuickFix(snippet),
 						Source:       "ast_static",
 					})
 				}
@@ -255,6 +258,11 @@ func runNativeStaticAudit(files map[string]string) staticAuditReport {
 				})
 			}
 			if fnMeta.amountParamCheckNeeded && fnMeta.amountLine > 0 {
+				snippet := sliceLineRange(srcLines, startLine, endLine)
+				paramName := fnMeta.firstAmountParam
+				if paramName == "" {
+					paramName = "amount"
+				}
 				findings = append(findings, StaticAuditFinding{
 					Rule:         "unchecked-amount",
 					Severity:     "high",
@@ -265,7 +273,8 @@ func runNativeStaticAudit(files map[string]string) staticAuditReport {
 					Line:         fnMeta.amountLine,
 					EndLine:      endLine,
 					Path:         p,
-					SuggestedFix: "Validate `if amount <= 0 { panic(\"amount must be positive\") }` at the top of `" + fnName + "`.",
+					SuggestedFix: "Validate `if " + paramName + " <= 0 { panic(\"" + paramName + " must be positive\") }` at the top of `" + fnName + "`.",
+					QuickFixCode: buildAmountValidationQuickFix(snippet, paramName),
 					Source:       "ast_static",
 				})
 			}
@@ -317,6 +326,7 @@ type funcSecurityMeta struct {
 	lastMutateLine          int
 	amountParamCheckNeeded  bool
 	amountLine              int
+	firstAmountParam        string
 	predictableRandomLine   int
 }
 
@@ -344,6 +354,9 @@ func inspectFuncSecurity(fset *token.FileSet, fn *ast.FuncDecl, pkgGlobals map[s
 				lower := strings.ToLower(id.Name)
 				if lower == "amount" || lower == "amt" || lower == "deposit" || lower == "fee" || lower == "price" {
 					amountParams[id.Name] = struct{}{}
+					if meta.firstAmountParam == "" {
+						meta.firstAmountParam = id.Name
+					}
 				}
 			}
 		}
@@ -546,6 +559,39 @@ func buildAccessControlQuickFix(snippet string) string {
 	tail := snippet[idx+1:]
 	guard := "\n\tcaller := runtime.OriginCaller()\n\tif caller != owner { // TODO: replace `owner` with your authorized admin address\n\t\tpanic(\"unauthorized caller\")\n\t}"
 	return head + guard + tail
+}
+
+func buildAmountValidationQuickFix(snippet, paramName string) string {
+	if strings.TrimSpace(snippet) == "" || strings.TrimSpace(paramName) == "" {
+		return ""
+	}
+	idx := strings.Index(snippet, "{")
+	if idx < 0 {
+		return ""
+	}
+	head := snippet[:idx+1]
+	tail := snippet[idx+1:]
+	guard := "\n\tif " + paramName + " <= 0 {\n\t\tpanic(\"" + paramName + " must be positive\")\n\t}"
+	return head + guard + tail
+}
+
+func buildCrossingRealmQuickFix(snippet string) string {
+	if strings.TrimSpace(snippet) == "" {
+		return ""
+	}
+	openParen := strings.Index(snippet, "(")
+	closeParen := -1
+	if openParen >= 0 {
+		closeParen = strings.Index(snippet[openParen+1:], ")")
+	}
+	if openParen < 0 || closeParen < 0 {
+		return ""
+	}
+	params := strings.TrimSpace(snippet[openParen+1 : openParen+1+closeParen])
+	if params == "" {
+		return snippet[:openParen+1] + "cur realm" + snippet[openParen+1:]
+	}
+	return snippet[:openParen+1] + "cur realm, " + snippet[openParen+1:]
 }
 
 func finalizeAuditSummary(summary *StaticAuditSummary, findings []StaticAuditFinding) {

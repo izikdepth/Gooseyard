@@ -3,7 +3,8 @@ import { assertSavedCode } from "../generation-stream.js";
 import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as storage from "../storage.js";
 import * as providers from "../providers.js";
-import { openFixReview } from "../fix-review.js";
+import { openFixReview, extractAffectedRegion, applyAffectedPatch } from "../fix-review.js";
+import { openSettingsDrawer } from "./settings.js";
 import { openPromptDialog } from "../ui/confirm-dialog.js";
 import { ensureTree, isTestFile, primaryContractFile, syncLegacySource } from "../files/model.js";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
@@ -35,8 +36,8 @@ export function renderAudit(container, project) {
         <div class="findings-heading"><span>Findings</span><span id="finding-count" class="finding-count">0</span></div>
         <div id="audit-summary" class="audit-summary" hidden></div>
         <div class="finding-filters"><label>Severity <select id="finding-severity-filter"><option value="all">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label><label>Status <select id="finding-status-filter"><option value="all">All</option><option value="open">Open</option><option value="dismissed">Dismissed</option><option value="fixed">Fixed</option></select></label></div>
-        <div class="audit-provider"><label for="audit-provider">AI review</label><select id="audit-provider"></select><label for="audit-api-key">API key <span>optional · session</span></label><input id="audit-api-key" type="password" autocomplete="off" placeholder="Optional for AI deep review" /><div class="pane-resize-handle horizontal bottom" data-resize="provider-height" role="separator" aria-orientation="horizontal" aria-label="Resize audit provider section" tabindex="0" title="Drag to resize; double-click to reset"></div></div>
-        <div id="audit-results" class="audit-results empty-state"><div class="empty-icon">◇</div><h3>No audit yet</h3><p>Run a free static + AST security check anytime, or add an API key for deep AI review.</p></div>
+        <div class="audit-provider"><label for="audit-provider">AI review</label><div class="audit-provider-picker"><select id="audit-provider" aria-label="AI review provider"></select><div id="audit-empty-provider" class="audit-empty-provider" hidden><span id="audit-empty-provider-text">No AI provider key configured.</span><button id="audit-open-settings" class="text-button prompt-settings-link" type="button">Add provider key in Settings</button></div></div><div class="pane-resize-handle horizontal bottom" data-resize="provider-height" role="separator" aria-orientation="horizontal" aria-label="Resize audit provider section" tabindex="0" title="Drag to resize; double-click to reset"></div></div>
+        <div id="audit-results" class="audit-results empty-state"><div class="empty-icon">◇</div><h3>No audit yet</h3><p>Run a free static + AST security check anytime, or select a configured provider above for AI deep review and ready fixes.</p></div>
       </aside>
     </div>
   `;
@@ -104,9 +105,15 @@ export function renderAudit(container, project) {
   const source = container.querySelector("#audit-source");
   const count = container.querySelector("#finding-count");
   const providerSelect = container.querySelector("#audit-provider");
-  const providerKey = container.querySelector("#audit-api-key");
+  const emptyProviderBox = container.querySelector("#audit-empty-provider");
+  const emptyProviderText = container.querySelector("#audit-empty-provider-text");
+  const openSettingsBtn = container.querySelector("#audit-open-settings");
   const severityFilter = container.querySelector("#finding-severity-filter");
   const statusFilter = container.querySelector("#finding-status-filter");
+
+  openSettingsBtn?.addEventListener("click", () => {
+    openSettingsDrawer({ section: "providers", trigger: openSettingsBtn });
+  });
 
   const normalizeFindingList = (rawList, defaultPath) =>
     rawList.map((finding, index) => ({
@@ -115,6 +122,9 @@ export function renderAudit(container, project) {
         finding.id ||
         `finding-${index}-${Number(finding.line) || 0}-${String(finding.title || "").slice(0, 20)}`,
       path: finding.path || defaultPath || "",
+      function: typeof finding.function === "string" ? finding.function.trim() : "",
+      suggested_fix_code:
+        typeof finding.suggested_fix_code === "string" ? finding.suggested_fix_code.trim() : "",
     }));
 
   const refreshSummaryAndExport = (findings, summaryMeta = null, modeNote = "") => {
@@ -156,45 +166,50 @@ export function renderAudit(container, project) {
     window.dispatchEvent(new CustomEvent("gooseyard:source-changed"));
   });
 
-  let savedProviders = [];
+  let readyProviders = [];
   const syncAuditProvider = async () => {
     if (!providerSelect.isConnected) {
       window.removeEventListener("gooseyard:providers-changed", syncAuditProvider);
       return;
     }
-    savedProviders = await providers.list();
+    const status = await providers.getConfigurationStatus();
     if (!providerSelect.isConnected) return;
+    readyProviders = status.readyProviders;
     const activeProvider = await providers.getActive();
     providerSelect.replaceChildren();
-    if (savedProviders.length) {
-      savedProviders.forEach((item) => {
-        const kindLabel = providers.PROVIDER_PRESETS[item.kind]?.label || item.kind;
+    if (readyProviders.length) {
+      providerSelect.hidden = false;
+      emptyProviderBox.hidden = true;
+      readyProviders.forEach((item) => {
+        const kindLabel = providers.getPreset(item.kind)?.label || providers.PROVIDER_PRESETS[item.kind]?.label || item.kind;
         const text = item.label && item.label !== kindLabel ? `${item.label} (${kindLabel})` : kindLabel;
         const opt = new Option(text, item.id);
         opt.dataset.kind = item.kind;
         providerSelect.append(opt);
       });
-      if (activeProvider) providerSelect.value = activeProvider.id;
-      const chosen = savedProviders.find((p) => p.id === providerSelect.value) || activeProvider;
-      providerKey.value = chosen ? (await providers.getKey(chosen.id)) || "" : "";
+      if (activeProvider && readyProviders.some((p) => p.id === activeProvider.id)) {
+        providerSelect.value = activeProvider.id;
+      }
     } else {
-      Object.entries(providers.PROVIDER_PRESETS).forEach(([kind, meta]) => {
-        const opt = new Option(meta.label, kind);
-        opt.dataset.kind = kind;
-        providerSelect.append(opt);
-      });
-      providerKey.value = "";
+      providerSelect.hidden = true;
+      emptyProviderBox.hidden = false;
+      if (emptyProviderText) {
+        emptyProviderText.textContent = status.vaultLocked
+          ? "Provider key vault is locked. Free AST checks still run."
+          : status.totalSaved > 0
+            ? "No saved provider has an API key set yet. Free AST checks still run."
+            : "No AI provider key configured. Free AST checks still run.";
+      }
     }
   };
   syncAuditProvider();
   window.addEventListener("gooseyard:providers-changed", syncAuditProvider);
 
   providerSelect.addEventListener("change", async () => {
-    const matching = savedProviders.find((item) => item.id === providerSelect.value)
-      || savedProviders.find((item) => item.kind === providerSelect.value);
-    if (!matching) { providerKey.value = ""; return; }
-    await providers.setActive(matching.id);
-    providerKey.value = (await providers.getKey(matching.id)) || "";
+    const matching = readyProviders.find((item) => item.id === providerSelect.value);
+    if (matching) {
+      await providers.setActive(matching.id);
+    }
   });
 
   async function runAudit() {
@@ -210,11 +225,10 @@ export function renderAudit(container, project) {
       return;
     }
 
-    const selectedOption = providerSelect.selectedOptions?.[0];
-    const selectedSaved = savedProviders.find((item) => item.id === providerSelect.value);
-    const provider = selectedSaved?.kind || selectedOption?.dataset.kind || providerSelect.value;
-    const apiKey = container.querySelector("#audit-api-key").value.trim();
-    const canRunAI = Boolean(apiKey || providers.isKeyOptionalProvider(provider));
+    const selectedSaved = readyProviders.find((item) => item.id === providerSelect.value) || readyProviders[0] || null;
+    const provider = selectedSaved?.kind || "";
+    const apiKey = selectedSaved ? ((await providers.getKey(selectedSaved.id)) || selectedSaved.apiKey || "") : "";
+    const canRunAI = Boolean(selectedSaved && (apiKey || providers.isKeyOptionalProvider(provider)));
 
     const auditStarted = performance.now();
     runButton.disabled = true;
@@ -268,9 +282,10 @@ export function renderAudit(container, project) {
       refreshSummaryAndExport(
         immediateFindings,
         staticSummary,
-        `Static AST${usedMCPStatic ? " + Indexer" : ""} check complete (no API key needed). Add an AI key for deep business-logic review.`,
+        `Static AST${usedMCPStatic ? " + Indexer" : ""} check complete. Ready fixes can be accepted below — add a provider key in Settings for AI deep review.`,
       );
       renderFindings(results, filterFindings(immediateFindings), source, count, project, {
+        auditedFile: () => auditedFile,
         onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || staticSummary),
       });
       window.clearInterval(auditTimer);
@@ -285,7 +300,9 @@ export function renderAudit(container, project) {
         staticSummary,
         `Static AST${usedMCPStatic ? " + Indexer" : ""} found ${immediateFindings.length} item(s); running AI deep review…`,
       );
-      renderFindings(results, filterFindings(immediateFindings), source, count, project);
+      renderFindings(results, filterFindings(immediateFindings), source, count, project, {
+        auditedFile: () => auditedFile,
+      });
     }
 
     const staticSection = staticFindings.length
@@ -302,8 +319,11 @@ export function renderAudit(container, project) {
       : "";
     const prompt = `Audit the following Gno smart contract source as a security reviewer.
 Return ONLY valid JSON in this exact shape:
-{"findings":[{"severity":"critical|high|medium|low|info","title":"short title","description":"specific explanation","line":12,"suggested_fix":"recommended fix"}]}
-Use exact 1-based line numbers against Contract Source (${currentPath}). Do not include markdown fences or any text outside the JSON object.
+{"findings":[{"severity":"critical|high|medium|low|info","title":"short title","description":"specific explanation","line":12,"function":"FuncName","suggested_fix":"concise fix summary","suggested_fix_code":"exact replacement Go/Gno function or affected block ready to apply, or empty string if only informational"}]}
+Rules:
+- Use exact 1-based line numbers against Contract Source (${currentPath}).
+- For every actionable finding (critical, high, medium, low), ALWAYS include "suggested_fix_code" with the complete, compilable fixed Go/Gno function (or affected import/block) so the user can accept it directly in one click.
+- Do not include markdown fences or any text outside the JSON object.
 
 Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}`;
 
@@ -322,8 +342,19 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
       }
       const raw = typeof response.message === "string" ? response.message : "";
       const aiFindings = extractFindings(raw).map((f) => ({ ...f, source: f.source || "ai_review" }));
-      const seenKey = new Set(aiFindings.map((f) => `${Number(f.line) || 0}:${String(f.title || "").toLowerCase()}`));
-      const findings = [...aiFindings];
+      const staticByKey = new Map(
+        staticFindings.map((sf) => [`${Number(sf.line) || 0}:${String(sf.title || "").toLowerCase()}`, sf]),
+      );
+      const seenKey = new Set();
+      const findings = aiFindings.map((af) => {
+        const key = `${Number(af.line) || 0}:${String(af.title || "").toLowerCase()}`;
+        seenKey.add(key);
+        const matchStatic = staticByKey.get(key);
+        if (matchStatic && !String(af.suggested_fix_code || "").trim() && matchStatic.suggested_fix_code) {
+          return { ...af, suggested_fix_code: matchStatic.suggested_fix_code, function: af.function || matchStatic.function };
+        }
+        return af;
+      });
       for (const sf of staticFindings) {
         const key = `${Number(sf.line) || 0}:${String(sf.title || "").toLowerCase()}`;
         if (!seenKey.has(key)) {
@@ -345,9 +376,9 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
         `AST${usedMCPStatic ? " + Indexer" : ""} + AI review complete`,
       );
       renderFindings(results, filterFindings(normalizedFindings), source, count, project, {
+        auditedFile: () => auditedFile,
         onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || staticSummary),
       });
-      container.querySelector("#audit-api-key").value = "";
     } catch (error) {
       if (immediateFindings.length > 0) {
         project.auditFindings = immediateFindings;
@@ -358,6 +389,7 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
           `Static AST${usedMCPStatic ? " + Indexer" : ""} results shown (AI review failed: ${error.message || "unavailable"}).`,
         );
         renderFindings(results, filterFindings(immediateFindings), source, count, project, {
+          auditedFile: () => auditedFile,
           onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || staticSummary),
         });
       } else {
@@ -391,6 +423,7 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
     const findings = project.auditFindings || [];
     const filtered = filterFindings(findings);
     renderFindings(results, filtered, source, count, project, {
+      auditedFile: () => auditedFile,
       onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || null),
     });
   });
@@ -399,6 +432,7 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
     const findings = project.auditFindings || [];
     const filtered = filterFindings(findings);
     renderFindings(results, filtered, source, count, project, {
+      auditedFile: () => auditedFile,
       onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || null),
     });
   });
@@ -406,6 +440,7 @@ Contract Source (${currentPath}):\n${source.value}${staticSection}${testSection}
   if (Array.isArray(project.auditFindings)) {
     refreshSummaryAndExport(project.auditFindings, project.auditSummary || null);
     renderFindings(results, filterFindings(project.auditFindings), source, count, project, {
+      auditedFile: () => auditedFile,
       onStatusChanged: () => refreshSummaryAndExport(project.auditFindings || [], project.auditSummary || null),
     });
   }
@@ -601,25 +636,75 @@ function renderFindings(container, findings, source, count, project, options = {
       card.append(fix);
 
       const status = projectFindingStatus(project, finding);
+      const readyFixCode = String(finding.suggested_fix_code || "").trim();
+      const targetFile =
+        (finding.path && project?.tree?.files?.find((f) => f.path === finding.path)) ||
+        primaryContractFile(project) ||
+        project?.tree?.files?.[0] ||
+        null;
+
       const statusLabel = document.createElement("div");
       statusLabel.className = "finding-status";
       statusLabel.textContent = `Status: ${status}`;
       card.append(statusLabel);
 
+      if (readyFixCode && status !== "fixed") {
+        const preview = document.createElement("pre");
+        preview.className = "finding-code-preview";
+        const codeEl = document.createElement("code");
+        codeEl.textContent = readyFixCode;
+        preview.append(codeEl);
+        card.append(preview);
+      }
+
       const actionsRow = document.createElement("div");
       actionsRow.className = "finding-actions-row";
 
+      if (readyFixCode && status !== "fixed") {
+        const acceptButton = document.createElement("button");
+        acceptButton.type = "button";
+        acceptButton.className = "button button-primary button-small finding-accept-action";
+        acceptButton.textContent = "Accept fix";
+        acceptButton.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          const currentAudited = options.auditedFile?.() || null;
+          const isCurrentEditorFile = Boolean(source && (!targetFile || !currentAudited || targetFile.path === currentAudited.path));
+          const fullSource = isCurrentEditorFile ? source.value : (targetFile?.content ?? project?.source ?? "");
+          const region = extractAffectedRegion(fullSource, {
+            line: Number(finding.line) || 0,
+            finding,
+          });
+          const nextValue = applyAffectedPatch(fullSource, region, readyFixCode);
+          if (targetFile) {
+            targetFile.content = nextValue;
+            targetFile.modified = true;
+            targetFile.updatedAt = Date.now();
+          }
+          syncLegacySource(project);
+          project.updatedAt = Date.now();
+          if (isCurrentEditorFile && source) {
+            source.value = nextValue;
+            source.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          setFindingStatus(project, finding, "fixed", "Accepted suggested audit fix");
+          await storage.projects.save(project).catch(() => {});
+          window.dispatchEvent(new CustomEvent("gooseyard:source-changed", { detail: { project } }));
+          window.dispatchEvent(new CustomEvent("gooseyard:toast", { detail: `Fix applied to ${targetFile?.path || "contract"}.` }));
+          renderFindings(container, findings, source, count, project, options);
+        });
+        actionsRow.append(acceptButton);
+      }
+
       const fixButton = document.createElement("button");
       fixButton.type = "button";
-      fixButton.className = "button button-secondary finding-action";
-      fixButton.textContent = finding.suggested_fix_code ? "Review & apply fix" : "Fix with AI";
+      fixButton.className = "button button-secondary button-small finding-action";
+      fixButton.textContent = readyFixCode ? "Review & edit" : "Generate fix";
       fixButton.addEventListener("click", (event) => {
         event.stopPropagation();
-        const file = (finding.path && project?.tree?.files?.find((f) => f.path === finding.path)) || primaryContractFile(project);
         openFixReview({
           project,
           source,
-          file,
+          file: targetFile,
           finding,
           onApplied: () => renderFindings(container, findings, source, count, project, options),
         });

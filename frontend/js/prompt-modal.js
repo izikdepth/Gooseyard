@@ -9,7 +9,7 @@ export async function openPromptModal(project, onSubmit) {
   if (document.querySelector("#prompt-modal")) return;
   const opener = document.activeElement;
   const history = await storage.get("activity.promptHistory", []);
-  const providerList = await providers.list();
+  const { totalSaved, readyProviders: providerList, vaultLocked } = await providers.getConfigurationStatus();
   const activeProvider = await providers.getActive();
 
   const backdrop = document.createElement("dialog");
@@ -26,13 +26,12 @@ export async function openPromptModal(project, onSubmit) {
         <label id="selected-code-chip" class="checkbox-chip" hidden><input id="prompt-selected-code" type="checkbox" /><span>Selected code</span></label>
         <label id="audit-chip" class="checkbox-chip" hidden><input id="prompt-audit" type="checkbox" /><span>Audit findings</span></label>
       </div>
-      <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span>No AI providers saved.</span><button id="prompt-open-settings" class="text-button prompt-settings-link" type="button">Add a provider in Settings</button></div>
+      <div id="prompt-empty-provider" class="prompt-empty-provider" hidden><span id="prompt-empty-provider-text">No AI provider key configured.</span><button id="prompt-open-settings" class="text-button prompt-settings-link" type="button">Add provider key in Settings</button></div>
       <div class="prompt-options">
         <div class="field-stack"><label for="prompt-provider">Provider</label><select id="prompt-provider" class="form-control"></select></div>
         <div class="field-stack"><label for="prompt-model">Model</label><input id="prompt-model" class="form-control" type="text" list="prompt-model-options" placeholder="Provider default" /><datalist id="prompt-model-options"></datalist></div>
       </div>
       <div id="prompt-key-status" class="prompt-key-status"></div>
-      <div id="prompt-api-key-wrap" class="field-stack" hidden><label for="prompt-api-key">API key <span>(session only)</span></label><input id="prompt-api-key" class="form-control" type="password" autocomplete="off" /></div>
       <div id="prompt-error" class="prompt-error" role="alert" hidden><p id="prompt-error-message"></p><button id="copy-prompt-error" class="button button-secondary button-small" type="button">Copy error details</button></div>
       <div id="recent-popover" class="recent-popover" hidden><div class="recent-heading"><strong>Recent prompts</strong><button id="clear-prompt-history" class="text-button" type="button">Clear history</button></div><div id="prompt-history" class="prompt-history-list"></div></div>
     </div>
@@ -45,9 +44,9 @@ export async function openPromptModal(project, onSubmit) {
   const providerSelect = backdrop.querySelector("#prompt-provider");
   const modelInput = backdrop.querySelector("#prompt-model");
   const modelOptions = backdrop.querySelector("#prompt-model-options");
-  const keyWrap = backdrop.querySelector("#prompt-api-key-wrap");
-  const keyInput = backdrop.querySelector("#prompt-api-key");
   const keyStatus = backdrop.querySelector("#prompt-key-status");
+  const emptyProviderBox = backdrop.querySelector("#prompt-empty-provider");
+  const emptyProviderText = backdrop.querySelector("#prompt-empty-provider-text");
   const submit = backdrop.querySelector("#submit-ai-prompt");
   const historyBox = backdrop.querySelector("#prompt-history");
   const recent = backdrop.querySelector("#recent-popover");
@@ -92,13 +91,19 @@ export async function openPromptModal(project, onSubmit) {
     if (!selected) {
       providerSelect.disabled = true;
       modelInput.disabled = true;
-      keyWrap.hidden = true;
       keyStatus.textContent = "";
       submit.disabled = true;
-      backdrop.querySelector("#prompt-empty-provider").hidden = false;
+      emptyProviderBox.hidden = false;
+      if (emptyProviderText) {
+        emptyProviderText.textContent = vaultLocked
+          ? "Provider key vault is locked."
+          : totalSaved > 0
+            ? "No saved provider has an API key cached yet."
+            : "No AI provider key configured.";
+      }
       return;
     }
-    backdrop.querySelector("#prompt-empty-provider").hidden = true;
+    emptyProviderBox.hidden = true;
     providerSelect.disabled = false;
     modelInput.disabled = false;
     modelInput.value = selected.modelId || "";
@@ -110,19 +115,16 @@ export async function openPromptModal(project, onSubmit) {
         modelOptions.append(opt);
       }
     }
-    const key = await providers.getKey(selected.id);
+    const key = (await providers.getKey(selected.id)) || selected.apiKey || "";
     if (key) {
-      keyWrap.hidden = true;
-      keyStatus.textContent = "Key saved";
+      keyStatus.textContent = "API key ready from Settings";
       submit.disabled = false;
     } else if (providers.isKeyOptionalProvider(selected.kind)) {
-      keyWrap.hidden = true;
       keyStatus.textContent = "Local runtime (no API key needed)";
       submit.disabled = false;
     } else {
-      keyWrap.hidden = false;
       keyStatus.textContent = "";
-      submit.disabled = !keyInput.value.trim();
+      submit.disabled = true;
     }
   }
 
@@ -132,13 +134,11 @@ export async function openPromptModal(project, onSubmit) {
     option.textContent = `${item.label || item.kind} · ${item.modelId || "Provider default"}`;
     providerSelect.append(option);
   });
-  if (activeProvider) providerSelect.value = activeProvider.id;
+  if (activeProvider && providerList.some((p) => p.id === activeProvider.id)) {
+    providerSelect.value = activeProvider.id;
+  }
   await refreshProvider();
   providerSelect.addEventListener("change", refreshProvider);
-  keyInput.addEventListener(
-    "input",
-    () => (submit.disabled = !keyInput.value.trim()),
-  );
 
   function autoGrow() {
     prompt.style.height = "auto";
@@ -201,8 +201,7 @@ export async function openPromptModal(project, onSubmit) {
     }
     const selected = providerList.find((p) => p.id === providerSelect.value);
     if (!selected) return;
-    let apiKey = await providers.getKey(selected.id);
-    if (!apiKey) apiKey = keyInput.value.trim();
+    const apiKey = (await providers.getKey(selected.id)) || selected.apiKey || "";
     if (!apiKey && !providers.isKeyOptionalProvider(selected.kind)) {
       const box = backdrop.querySelector("#prompt-error");
       box.hidden = false;

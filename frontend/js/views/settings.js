@@ -622,6 +622,14 @@ async function renderProviderListIn(root, refreshStorage) {
       }, 10000);
     });
     keyRow.append(keyText, eye);
+    if (!key && !providers.isKeyOptionalProvider(providerItem.kind)) {
+      const addKeyBtn = document.createElement('button');
+      addKeyBtn.type = 'button';
+      addKeyBtn.className = 'text-button prompt-settings-link';
+      addKeyBtn.textContent = 'Add API key';
+      addKeyBtn.addEventListener('click', () => openProviderEditor(providerItem, rerender));
+      keyRow.append(addKeyBtn);
+    }
 
     const menuWrap = document.createElement('div');
     menuWrap.className = 'provider-menu-wrap';
@@ -796,7 +804,7 @@ function openProviderEditor(existing, onSave) {
         <small id="provider-key-note" class="provider-key-note"></small>
       </div>
       <label class="provider-session-choice" for="provider-default-choice"><input id="provider-default-choice" name="makeDefault" type="checkbox" ${isEditing ? '' : 'checked'} /><span>Make this my default provider</span></label>
-      <label class="provider-session-choice" for="provider-session-key"><input id="provider-session-key" name="sessionOnly" type="checkbox" checked /><span>Keep key only for this browser session</span></label>
+      <label class="provider-session-choice" for="provider-session-key"><input id="provider-session-key" name="sessionOnly" type="checkbox" /><span>Clear key when this browser tab closes (session only)</span></label>
       <label class="provider-session-choice" for="provider-passphrase-key"><input id="provider-passphrase-key" name="usePassphrase" type="checkbox" /><span>Protect this key with a passphrase</span></label>
       <div id="provider-passphrase-field" class="provider-field" hidden>
         <label for="provider-passphrase">Passphrase <span aria-hidden="true">*</span></label>
@@ -918,7 +926,7 @@ function openProviderEditor(existing, onSave) {
       keyInput.placeholder = 'Optional (local runtime)';
       keyNote.textContent = `Runs locally against ${preset.label} (${preset.baseUrl}). No API key is required.`;
     } else {
-      keyInput.placeholder = isEditing ? 'Leave blank to keep existing key' : 'Paste API key (optional until generating)';
+      keyInput.placeholder = isEditing ? 'Leave blank to keep existing key' : 'Paste API key (saved in browser cache)';
       keyNote.textContent = preset
         ? `Your key is sent through the Gooseyard backend to ${preset.label} for each request and isn't stored on the server.`
         : '';

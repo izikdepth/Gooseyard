@@ -279,6 +279,9 @@ func Read() int64 {
 			sawStd = true
 		case "unchecked-amount":
 			sawAmount = true
+			if !strings.Contains(f.QuickFixCode, "if amount <= 0") {
+				t.Fatalf("expected deterministic quick-fix snippet on unchecked-amount finding, got %+v", f)
+			}
 		}
 	}
 	if !sawAccess || !sawStd || !sawAmount {
