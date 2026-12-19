@@ -312,3 +312,15 @@ export async function requestContractFix(payload, { signal } = {}) {
     explanation: response.summary || match?.reason || "",
   };
 }
+
+export function getContractAbi(network, pkgpath) {
+  return request(
+    `/chain/abi?network=${encodeURIComponent(network)}&pkgpath=${encodeURIComponent(pkgpath)}`,
+  );
+}
+
+export function evalContract(network, pkgpath, expr) {
+  return request(
+    `/chain/eval?network=${encodeURIComponent(network)}&pkgpath=${encodeURIComponent(pkgpath)}&expr=${encodeURIComponent(expr)}`,
+  );
+}

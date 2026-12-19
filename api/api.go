@@ -564,6 +564,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/chain/status":
 		s.handleChainStatus(w, r)
 		return
+	case "/chain/abi":
+		s.handleChainABI(w, r)
+		return
+	case "/chain/eval":
+		s.handleChainEval(w, r)
+		return
 	case "/fees/estimate":
 		s.handleFeeEstimate(w, r)
 		return

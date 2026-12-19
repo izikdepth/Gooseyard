@@ -4,6 +4,7 @@ import { isBackendFailure, showBackendFailure } from "../backend-errors.js";
 import * as wallet from "../wallet.js";
 import * as storage from "../storage.js";
 import { ensureTree, packageDirectories, contractFiles, primaryContractFile, slugName, resolveDeployPackagePath } from "../files/model.js";
+import { mountContractLoader } from "./contract-loader.js";
 import { bindResizableHandles, clampSize, setCssPx } from "../ui/resizable.js";
 import { openConfirmDialog } from "../ui/confirm-dialog.js";
 import {
@@ -119,6 +120,7 @@ export function renderDeploy(container, project) {
           <div class="pane-resize-handle vertical right" data-resize="card-width" role="separator" aria-orientation="vertical" aria-label="Resize deploy card width" tabindex="0" title="Drag to resize; double-click to reset"></div>
           <div class="pane-resize-handle horizontal bottom" data-resize="card-height" role="separator" aria-orientation="horizontal" aria-label="Resize deploy card height" tabindex="0" title="Drag to resize; double-click to reset"></div>
         </div>
+        <div class="deploy-card abi-panel" id="contract-loader"></div>
       </section>
 
       <aside class="deploy-status-pane" aria-label="Deployment status"><div class="pane-resize-handle vertical left" data-resize="status-width" role="separator" aria-orientation="vertical" aria-label="Resize pre-flight and deployment status panel" tabindex="0" title="Drag to resize; double-click to reset"></div><div class="deploy-status-heading"><span>Pre-flight</span><span id="job-status-dot" class="status-dot"></span></div><div class="preflight-panel"><dl class="preflight-checks"><div><dt>Tests passed</dt><dd id="preflight-tests" class="preflight-neutral">Not run</dd></div><div><dt>No critical audit findings</dt><dd id="preflight-audit" class="preflight-neutral">Not run</dd></div><div><dt>Code unchanged since checks</dt><dd id="preflight-stale" class="preflight-neutral">Unknown</dd></div><div><dt>Wallet network</dt><dd id="preflight-wallet" class="preflight-neutral">Checking</dd></div></dl><div class="fee-note"><strong>Estimated fee</strong><span>Unavailable — the backend/RPC does not return a fee estimate.</span></div><div class="deploy-history"><h3>Deploy history</h3><div id="deploy-history-list"></div></div><div class="pane-resize-handle horizontal bottom" data-resize="preflight-height" role="separator" aria-orientation="horizontal" aria-label="Resize pre-flight section" tabindex="0" title="Drag to resize; double-click to reset"></div></div><div id="deploy-result" class="deploy-result empty-state"><div class="empty-icon">↑</div><h3>No deployment yet</h3><p>Configure the target and queue a deployment request.</p></div></aside>
@@ -207,6 +209,9 @@ export function renderDeploy(container, project) {
   });
 
   let selectedNetwork = initialNetwork;
+  const contractLoader = mountContractLoader(container.querySelector("#contract-loader"), {
+    getNetworkKey: () => selectedNetwork,
+  });
   let deployingInFlight = false;
   const networkSelect = container.querySelector("#deploy-network");
   const deployButton = container.querySelector("#deploy-button");
@@ -337,6 +342,7 @@ export function renderDeploy(container, project) {
     await wallet.switchNetwork(next);
     refreshBalance();
     refreshPreparedDeploy();
+    contractLoader.onNetworkChange();
   });
 
   deployButton.addEventListener("click", () => {
@@ -719,6 +725,7 @@ export function renderDeploy(container, project) {
             time: Date.now(),
           }).then(renderDeployHistory);
           showConfirmedResult(packagePath, txHash, networkKey);
+          contractLoader.setPath(packagePath, { autoload: true });
           return;
         }
       } catch (_error) {
